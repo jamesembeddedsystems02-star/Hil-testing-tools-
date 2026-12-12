@@ -1,4 +1,4 @@
-HIL Testing Tools - Windows x64 portable package
+Global Scalar HIL Testing Setup - Windows x64 portable package
 
 Extract the complete ZIP to a local folder. Double-click Run-HIL.bat or Hil.Desktop.exe.
 No .NET SDK, Git or administrator installation is required on a supported Windows x64 system.

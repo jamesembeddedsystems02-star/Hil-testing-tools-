@@ -30,3 +30,19 @@ public sealed class Simulation
         return Current=new(s.Time+StepSeconds,v,LeadSpeed,gap,a,RadarValid,mode);
     }
 }
+
+// Deterministic visualization kinematics, independent of ADAS physics.
+// Velocities are in the ego-relative display axes, not world-space traffic dynamics.
+public static class SceneMotion
+{
+    public static (double X, double Z) Position(double x,double z,double signal,double gain,
+        double time,double start,double duration,double vx,double vz)
+    {
+        if (!double.IsFinite(x)||!double.IsFinite(z)||!double.IsFinite(signal)||!double.IsFinite(gain)
+            ||!double.IsFinite(time)||!double.IsFinite(start)||!double.IsFinite(duration)
+            ||!double.IsFinite(vx)||!double.IsFinite(vz)||start<0||duration<0)
+            throw new ArgumentOutOfRangeException(nameof(time),"Scene motion requires finite values and nonnegative start/duration.");
+        double elapsed=Math.Clamp(time-start,0,duration);
+        return (x+vx*elapsed,z+gain*signal+vz*elapsed);
+    }
+}

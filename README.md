@@ -24,14 +24,17 @@ dotnet run --project tests/Hil.SmokeTests/Hil.SmokeTests.csproj -- results.csv
 - [Test catalog](docs/TEST_CATALOG.md) — seven automated tests, expected outcomes and evidence.
 - [Hardware roadmap](docs/HARDWARE_ROADMAP.md) — proposed architecture and safety/acceptance gates.
 - [Virtual bench quick reference](docs/VIRTUAL_BENCH.md).
+- [dSPACE interface reference and roadmap](docs/DSPACE_UI_REFERENCE.md).
+- [Integrated workspace guide](docs/INTEGRATED_WORKSPACES.md).
 
 ## Current functionality
 
-- Basic Configuration, Measurement, Scenario and Automation workspaces.
+- Integrated launcher and six workspaces: Configuration, Measurement, Automation, Scenario, Motion (schematic), Bus Manager (read-only virtual signal catalog).
+- Resizable side panels, command toolbar and context-sensitive menus.
 - Educational ACC/AEB longitudinal simulation and virtual radar validity control.
 - Seven independent regression tests and console CSV reporting.
 - Windows build and test workflow; last verified source merge 931d0d1 passed CI.
-- Live trend buffers and an export command in the view model, pending UI integration.
+- Live speed and gap trends plus GUI CSV test-report export.
 
 No physical I/O, CAN drivers, hard real-time target, actual dSPACE project compatibility, full graphical mapping or graphical test editor is implemented. Do not use the model for production ECU validation or road testing.
 

@@ -2,4 +2,39 @@
 
 Independent dSPACE-inspired C#/.NET 10 WPF engineering workbench for virtual ADAS training and future validated physical ECU testing. Not affiliated with dSPACE.
 
-Initial scope: signal configuration, virtual ADAS plant, measurements, automated test sequences and reports. Physical outputs are not supported in the starter.
+## Quick start (Windows)
+
+Install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) and Git, then run in PowerShell:
+
+```powershell
+git clone https://github.com/jamesembeddedsystems02-star/Hil-testing-tools-.git
+cd Hil-testing-tools-
+dotnet run --project src/Hil.Desktop/Hil.Desktop.csproj
+dotnet run --project tests/Hil.SmokeTests/Hil.SmokeTests.csproj -- results.csv
+```
+
+## Documentation
+
+- [User guide](docs/USER_GUIDE.md) — installation, interface tour, experiments and troubleshooting.
+- [Developer guide](docs/DEVELOPER_GUIDE.md) — architecture diagram, file inventory, signal dictionary and simulation equations.
+- [Test catalog](docs/TEST_CATALOG.md) — seven automated tests, expected outcomes and evidence.
+- [Hardware roadmap](docs/HARDWARE_ROADMAP.md) — proposed architecture and safety/acceptance gates.
+- [Virtual bench quick reference](docs/VIRTUAL_BENCH.md).
+
+## Current functionality
+
+- Basic Configuration, Measurement, Scenario and Automation workspaces.
+- Educational ACC/AEB longitudinal simulation and virtual radar validity control.
+- Seven independent regression tests and console CSV reporting.
+- Windows build and test workflow; last verified source merge 931d0d1 passed CI.
+- Live trend buffers and an export command in the view model, pending UI integration.
+
+No physical I/O, CAN drivers, hard real-time target, actual dSPACE project compatibility, full graphical mapping or graphical test editor is implemented. Do not use the model for production ECU validation or road testing.
+
+## Repository layout
+
+- `src/Hil.Core`: simulation and test library.
+- `src/Hil.Desktop`: Windows WPF application.
+- `tests/Hil.SmokeTests`: console test runner.
+- `docs`: documentation.
+- `.github/workflows`: automated Windows build and regression tests.

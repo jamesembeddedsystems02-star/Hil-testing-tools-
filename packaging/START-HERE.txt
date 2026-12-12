@@ -1,0 +1,7 @@
+HIL Testing Tools - Windows x64 portable package
+
+Extract the complete ZIP to a local folder. Double-click Run-HIL.bat or Hil.Desktop.exe.
+No .NET SDK, Git or administrator installation is required on a supported Windows x64 system.
+Keep the executable and any accompanying files together.
+The application is unsigned; verify the source and download origin before running it.
+Virtual ADAS training only. No physical ECU connections, production testing or real-time guarantees.

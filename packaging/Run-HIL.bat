@@ -1,4 +1,5 @@
 @echo off
+title Global Scalar HIL Testing Setup
 setlocal
 cd /d "%~dp0"
 if not exist "Hil.Desktop.exe" (
@@ -6,4 +7,4 @@ if not exist "Hil.Desktop.exe" (
   pause
   exit /b 1
 )
-start "" "%~dp0Hil.Desktop.exe"
+start "Global Scalar HIL Testing Setup" "%~dp0Hil.Desktop.exe"

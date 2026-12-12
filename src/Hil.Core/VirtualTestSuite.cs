@@ -32,6 +32,18 @@ public static class VirtualTestSuite
         Test("SIM-002","Repeatable reset",()=>{
             var s=new Simulation(); var first=s.Step(); s.Reset(); var second=s.Step();
             return (first==second,"First sample equality after reset"); });
+        Test("MOT-001","Ego travel integration",()=>{
+            var s=new Simulation(); var initial=s.Current.EgoSpeed; var sample=s.Step();
+            var expected=(initial+sample.EgoSpeed)*0.5*Simulation.StepSeconds;
+            return (Math.Abs(s.EgoTravel-expected)<1e-9 && s.EgoTravel>0,$"travel={s.EgoTravel:F6} m; expected={expected:F6} m"); });
+        Test("MOT-002","Travel reset and repeatability",()=>{
+            var s=new Simulation(); for(int i=0;i<100;i++)s.Step(); var travel=s.EgoTravel;
+            s.Reset(); var reset=s.EgoTravel==0; for(int i=0;i<100;i++)s.Step();
+            return (reset && travel>0 && Math.Abs(s.EgoTravel-travel)<1e-9,$"travel={travel:F6} m; reset={reset}"); });
+        Test("MOT-003","Gap changes consistently with travel",()=>{
+            var s=new Simulation(); var initial=s.Current.Gap; var x=s.Step();
+            var expected=initial+x.LeadSpeed*Simulation.StepSeconds-s.EgoTravel;
+            return (Math.Abs(x.Gap-expected)<1e-9,$"gap={x.Gap:F6} m; expected={expected:F6} m"); });
         return results;
     }
     public static string ToCsv(IEnumerable<TestResult> results)

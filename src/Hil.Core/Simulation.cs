@@ -7,11 +7,12 @@ public sealed class Simulation
     public double SetSpeed { get; set; } = 22.22;
     public double LeadSpeed { get; set; } = 13.89;
     public bool RadarValid { get; set; } = true;
+    public double EgoTravel { get; private set; }
     public Sample Current { get; private set; } = new(0,22.22,13.89,40,0,true,"Ready");
     public void Reset() => Reset(new VirtualBenchConfig());
     public void Reset(VirtualBenchConfig config)
     {
-        config.Validate(); SetSpeed=config.SetSpeed; LeadSpeed=config.LeadSpeed;
+        config.Validate(); EgoTravel=0; SetSpeed=config.SetSpeed; LeadSpeed=config.LeadSpeed;
         RadarValid=config.RadarValid;
         Current=new(0,config.EgoSpeed,config.LeadSpeed,config.Gap,0,RadarValid,"Ready");
     }
@@ -24,6 +25,7 @@ public sealed class Simulation
         var mode=RadarValid ? "ACC" : "Radar unavailable";
         if(RadarValid && relative>0 && s.Gap/relative<1.5) { a=-6; mode="AEB demo"; }
         var v=Math.Max(0,s.EgoSpeed+a*StepSeconds);
+        EgoTravel+=(s.EgoSpeed+v)*0.5*StepSeconds;
         var gap=Math.Max(0,s.Gap+(LeadSpeed-(s.EgoSpeed+v)/2)*StepSeconds);
         return Current=new(s.Time+StepSeconds,v,LeadSpeed,gap,a,RadarValid,mode);
     }

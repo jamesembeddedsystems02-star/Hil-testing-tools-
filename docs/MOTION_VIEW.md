@@ -13,3 +13,16 @@ MOT-001 checks trapezoidal travel integration; MOT-002 checks reset and repeatab
 Manual GUI checks: launch the packaged EXE, select Motion, Run, verify lane movement and lead distance agree with Measurement; switch all three cameras; disable radar in Scenario and verify the cone disappears; Stop and verify motion freezes; Reset and verify original pose. Check right-click actions. Capture actual screenshots of each view.
 
 No 3D sensor physics, camera image synthesis, lateral dynamics, traffic intersections, recording/playback, physical ECU output or production-grade safety validation.
+
+## Editable scene workspace
+The scene explorer and object properties editor support insertion and removal of schematic cars, pedestrians, cones and traffic lights via toolbar or context menu. Select an object, edit name, lateral offset X, forward offset Z (negative is ahead), heading in degrees, Z signal and gain, and click Apply properties. The X offset is relative to the ego lane center. Z = base Z + gain × signal; choose Fixed, Following gap (m), or Ego travel (m). Default lead car uses base Z = -4.4 m, gain = -1, Following gap. Fixed ignores gain. The original ego vehicle and straight road remain fixed scene components. Save/Open scene persists editable objects in an original JSON format, not a dSPACE format; invalid values and unknown object types are rejected. Scene objects are visual only: insertion or editing does not add physical traffic actors or change the ADAS model, detection, or collision behavior. Traffic light is a static schematic.
+
+### Additional Windows acceptance checklist (not yet executed)
+- Add each object type and verify it appears in the scene explorer and viewport.
+- Select a cone and apply X = -3.6, Z = -15, heading = 90, Fixed; verify its pose. Reject NaN and out-of-range inputs.
+- Add a car with Following gap, gain -1, Z -4.4; run, pause and reset, verify mapped movement follows measured gap.
+- Bind a cone to Ego travel with gain +1; verify movement toward the camera as ego travel increases.
+- Save scene, delete an object, reopen scene, verify names, transforms and mappings restore. Try a malformed JSON file and confirm the existing scene is retained.
+- Verify existing camera, radar overlay, simulation and regression behavior. Actual rendering requires Windows execution.
+
+References: [MotionDesk live signal assignment](https://www.dspace.com/fr/fra/home/support/documentation.cfm?Language=en-us&Release=RLS2023-A&externalid=Topic_ov-00000004-0000-1347-1104-00000000008b_--_&helpsetid=MotionDeskTutorial), [AURELION successor announcement](https://www.dspace.com/en/pub/home/support/pli/elas/elassw/elamotiondesk.cfm).

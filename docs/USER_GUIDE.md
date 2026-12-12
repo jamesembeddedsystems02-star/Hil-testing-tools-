@@ -1,9 +1,12 @@
-# HIL Testing Tools — User Guide
+# Global Scalar HIL Testing Setup — User Guide
 
 ## 1. Purpose and scope
 This is an independent dSPACE-inspired Windows engineering workbench for learning virtual ECU testing. It is not an official dSPACE product or a replacement for SCALEXIO. The current version is a software simulation containing an educational ACC/AEB controller and simplified longitudinal vehicle plant. There is no physical ECU connection.
 
 ## 2. Installation on Windows
+For ordinary users, download the latest Global-Scalar-HIL-Testing-Setup-win-x64.zip from [GitHub Releases](https://github.com/jamesembeddedsystems02-star/Hil-testing-tools-/releases), extract the complete archive and double-click Run-HIL.bat or Hil.Desktop.exe. The portable package requires no separate SDK or Git on supported Windows x64. Earlier builds may retain the previous name.
+
+### Developer installation
 Install the .NET 10 SDK (not just the runtime) from https://dotnet.microsoft.com/download/dotnet/10.0 and Git from https://git-scm.com/download/win. Open PowerShell:
 
 ```powershell

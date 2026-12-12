@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using Hil.Core;
 using System.Globalization;
 using System.Text.Json;
 using System.Windows;
@@ -18,9 +19,10 @@ public sealed class MotionView : UserControl
     readonly List<SceneEntry> entries = new();
     readonly ListBox explorer = new() { MinHeight=180 };
     readonly TextBox nameBox = new(), xBox = new(), zBox = new(), headingBox = new(), gainBox = new();
+    readonly TextBox vxBox=new(), vzBox=new(), startBox=new(), durationBox=new();
     readonly ComboBox bindingBox = new() { ItemsSource=new[]{"Fixed","Following gap","Ego travel"} };
     readonly TextBlock objectStatus = new() { TextWrapping=TextWrapping.Wrap, Margin=new Thickness(4) };
-    public sealed record SceneSpec(string Name, string Kind, double X, double Z, double Heading, string Binding, double Gain);
+    public sealed record SceneSpec(string Name, string Kind, double X, double Z, double Heading, string Binding, double Gain, double Vx=0, double Vz=0, double Start=0, double Duration=0);
     sealed record SceneEntry(SceneSpec Spec, Model3DGroup Model, TranslateTransform3D Pose);
     readonly Model3DGroup radar = new();
     readonly ModelVisual3D radarVisual = new();
@@ -43,6 +45,7 @@ public sealed class MotionView : UserControl
         Button("Reset",()=>vm?.Reset.Execute(null));
         Button("Add car",()=>Insert("Car")); Button("Add pedestrian",()=>Insert("Pedestrian"));
         Button("Add cone",()=>Insert("Cone")); Button("Add traffic light",()=>Insert("Traffic light"));
+        Button("Crossing demo",AddCrossing); Button("Cut-in demo",AddCutIn);
         Button("Save scene",SaveScene); Button("Open scene",OpenScene);
         DockPanel.SetDock(bar,Dock.Top);root.Children.Add(bar);
         DockPanel.SetDock(telemetry,Dock.Bottom);root.Children.Add(telemetry);
@@ -58,6 +61,8 @@ public sealed class MotionView : UserControl
         void Field(string title,Control control){props.Children.Add(new TextBlock{Text=title,Margin=new Thickness(3,6,3,1)});control.Margin=new Thickness(3);props.Children.Add(control);}
         Field("Name",nameBox); Field("Lateral offset X (m)",xBox);Field("Forward offset Z (m, negative ahead)",zBox);
         Field("Heading (deg)",headingBox);Field("Z signal",bindingBox);Field("Signal gain",gainBox);
+        Field("Lateral velocity (m/s)",vxBox);Field("Relative Z velocity (m/s)",vzBox);
+        Field("Motion start (s)",startBox);Field("Motion duration (s)",durationBox);
         var apply=new Button{Content="Apply properties",Margin=new Thickness(3)};apply.Click+=(_,_)=>ApplyProperties();props.Children.Add(apply);
         var remove=new Button{Content="Remove object",Margin=new Thickness(3)};remove.Click+=(_,_)=>RemoveSelected();props.Children.Add(remove);
         props.Children.Add(objectStatus);DockPanel.SetDock(right,Dock.Right);root.Children.Add(right);
@@ -66,6 +71,7 @@ public sealed class MotionView : UserControl
         void ObjectItem(string label,Action action){var item=new MenuItem{Header=label};item.Click+=(_,_)=>action();objectMenu.Items.Add(item);}
         ObjectItem("Add car",()=>Insert("Car"));ObjectItem("Add pedestrian",()=>Insert("Pedestrian"));
         ObjectItem("Add cone",()=>Insert("Cone"));ObjectItem("Add traffic light",()=>Insert("Traffic light"));
+        ObjectItem("Insert crossing demo",AddCrossing);ObjectItem("Insert cut-in demo",AddCutIn);
         ObjectItem("Apply selected properties",ApplyProperties);ObjectItem("Remove selected object",RemoveSelected);
         explorer.ContextMenu=objectMenu;
         root.Children.Add(sky); Content=root;
@@ -131,12 +137,27 @@ public sealed class MotionView : UserControl
         &&s.Kind is ("Car" or "Pedestrian" or "Cone" or "Traffic light")
         &&s.Binding is ("Fixed" or "Following gap" or "Ego travel")
         &&double.IsFinite(s.X)&&Math.Abs(s.X)<=1000&&double.IsFinite(s.Z)&&Math.Abs(s.Z)<=10000
-        &&double.IsFinite(s.Heading)&&Math.Abs(s.Heading)<=3600&&double.IsFinite(s.Gain)&&Math.Abs(s.Gain)<=100;
+        &&double.IsFinite(s.Heading)&&Math.Abs(s.Heading)<=3600&&double.IsFinite(s.Gain)&&Math.Abs(s.Gain)<=100
+        &&double.IsFinite(s.Vx)&&Math.Abs(s.Vx)<=100&&double.IsFinite(s.Vz)&&Math.Abs(s.Vz)<=100
+        &&double.IsFinite(s.Start)&&s.Start>=0&&s.Start<=3600
+        &&double.IsFinite(s.Duration)&&s.Duration>=0&&s.Duration<=3600;
     void Insert(string kind)
     {
         if(entries.Count>=100){objectStatus.Text="Maximum 100 scene objects.";return;}
         AddEntry(new SceneSpec($"{kind} {entries.Count+1}",kind,0,-20-entries.Count*6,0,"Fixed",0));
         explorer.SelectedIndex=entries.Count-1;Refresh();
+    }
+    void AddCrossing()
+    {
+        if(entries.Count>=100){objectStatus.Text="Maximum 100 scene objects.";return;}
+        AddEntry(new SceneSpec("Pedestrian crossing","Pedestrian",-5.5,-25,90,"Fixed",0,1.5,0,(vm?.VirtualTime??0)+2,6));
+        Refresh();
+    }
+    void AddCutIn()
+    {
+        if(entries.Count>=100){objectStatus.Text="Maximum 100 scene objects.";return;}
+        AddEntry(new SceneSpec("Vehicle cut-in","Car",-3.6,-20,0,"Fixed",0,1.2,0,(vm?.VirtualTime??0)+2,3));
+        Refresh();
     }
     void AddEntry(SceneSpec spec)
     {
@@ -152,23 +173,26 @@ public sealed class MotionView : UserControl
     {
         var spec=entry.Spec;
         double signal=spec.Binding switch {"Following gap"=>vm?.Gap??0,"Ego travel"=>vm?.EgoTravel??0,_=>0};
-        entry.Pose.OffsetX=spec.X;entry.Pose.OffsetZ=spec.Z+spec.Gain*signal;
+        var position=SceneMotion.Position(spec.X,spec.Z,signal,spec.Gain,vm?.VirtualTime??0,spec.Start,spec.Duration,spec.Vx,spec.Vz);
+        entry.Pose.OffsetX=position.X;entry.Pose.OffsetZ=position.Z;
     }
     void ShowProperties()
     {
         int i=explorer.SelectedIndex;
-        if(i<0||i>=entries.Count){nameBox.Text=xBox.Text=zBox.Text=headingBox.Text=gainBox.Text="";bindingBox.SelectedIndex=-1;return;}
+        if(i<0||i>=entries.Count){nameBox.Text=xBox.Text=zBox.Text=headingBox.Text=gainBox.Text=vxBox.Text=vzBox.Text=startBox.Text=durationBox.Text="";bindingBox.SelectedIndex=-1;return;}
         var s=entries[i].Spec;
         nameBox.Text=s.Name;xBox.Text=Number(s.X);zBox.Text=Number(s.Z);headingBox.Text=Number(s.Heading);
         gainBox.Text=Number(s.Gain);bindingBox.SelectedItem=s.Binding;
+        vxBox.Text=Number(s.Vx);vzBox.Text=Number(s.Vz);startBox.Text=Number(s.Start);durationBox.Text=Number(s.Duration);
         objectStatus.Text=$"{s.Kind}: visualization only; edits do not change ADAS physics.";
     }
     void ApplyProperties()
     {
         int i=explorer.SelectedIndex;if(i<0||i>=entries.Count)return;
-        if(!Parse(xBox.Text,out var x)||!Parse(zBox.Text,out var z)||!Parse(headingBox.Text,out var h)||!Parse(gainBox.Text,out var g))
+        if(!Parse(xBox.Text,out var x)||!Parse(zBox.Text,out var z)||!Parse(headingBox.Text,out var h)||!Parse(gainBox.Text,out var g)
+            ||!Parse(vxBox.Text,out var vx)||!Parse(vzBox.Text,out var vz)||!Parse(startBox.Text,out var start)||!Parse(durationBox.Text,out var duration))
         {objectStatus.Text="Enter finite numbers using a decimal point.";return;}
-        var old=entries[i];var spec=old.Spec with {Name=nameBox.Text.Trim(),X=x,Z=z,Heading=h,Gain=g,Binding=bindingBox.SelectedItem as string??""};
+        var old=entries[i];var spec=old.Spec with {Name=nameBox.Text.Trim(),X=x,Z=z,Heading=h,Gain=g,Binding=bindingBox.SelectedItem as string??"",Vx=vx,Vz=vz,Start=start,Duration=duration};
         if(!Valid(spec)){objectStatus.Text="Invalid name, mapping or numeric range.";return;}
         ((AxisAngleRotation3D)((RotateTransform3D)((Transform3DGroup)old.Model.Transform).Children[0]).Rotation).Angle=h;
         var updated=old with {Spec=spec};entries[i]=updated;explorer.Items[i]=spec.Name;explorer.SelectedIndex=i;UpdatePose(updated);

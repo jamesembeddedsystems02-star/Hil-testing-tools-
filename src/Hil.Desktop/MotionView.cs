@@ -1,4 +1,6 @@
 using System.ComponentModel;
+using System.Globalization;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -11,7 +13,15 @@ public sealed class MotionView : UserControl
 {
     readonly Viewport3D viewport = new();
     readonly PerspectiveCamera camera = new() { FieldOfView=65, NearPlaneDistance=0.1, FarPlaneDistance=500 };
-    readonly TranslateTransform3D leadPose = new(), roadPose = new();
+    readonly TranslateTransform3D roadPose = new();
+    readonly Model3DGroup objects = new();
+    readonly List<SceneEntry> entries = new();
+    readonly ListBox explorer = new() { MinHeight=180 };
+    readonly TextBox nameBox = new(), xBox = new(), zBox = new(), headingBox = new(), gainBox = new();
+    readonly ComboBox bindingBox = new() { ItemsSource=new[]{"Fixed","Following gap","Ego travel"} };
+    readonly TextBlock objectStatus = new() { TextWrapping=TextWrapping.Wrap, Margin=new Thickness(4) };
+    public sealed record SceneSpec(string Name, string Kind, double X, double Z, double Heading, string Binding, double Gain);
+    sealed record SceneEntry(SceneSpec Spec, Model3DGroup Model, TranslateTransform3D Pose);
     readonly Model3DGroup radar = new();
     readonly ModelVisual3D radarVisual = new();
     readonly TextBlock telemetry = new() { Margin=new Thickness(8), TextWrapping=TextWrapping.Wrap };
@@ -31,10 +41,33 @@ public sealed class MotionView : UserControl
         Button("Overhead",()=>SetCamera(2)); Button("Radar overlay",()=>{showRadar=!showRadar; Refresh();});
         Button("Run",()=>vm?.Start.Execute(null)); Button("Stop / pause",()=>vm?.Stop.Execute(null));
         Button("Reset",()=>vm?.Reset.Execute(null));
+        Button("Add car",()=>Insert("Car")); Button("Add pedestrian",()=>Insert("Pedestrian"));
+        Button("Add cone",()=>Insert("Cone")); Button("Add traffic light",()=>Insert("Traffic light"));
+        Button("Save scene",SaveScene); Button("Open scene",OpenScene);
         DockPanel.SetDock(bar,Dock.Top);root.Children.Add(bar);
         DockPanel.SetDock(telemetry,Dock.Bottom);root.Children.Add(telemetry);
         viewport.Camera=camera;
         var sky=new Border { Background=new SolidColorBrush(Color.FromRgb(155,194,218)), Child=viewport, MinHeight=230 };
+        var left=new DockPanel { Width=175, Margin=new Thickness(5) };
+        var leftTitle=new TextBlock {Text="Scene explorer",FontWeight=FontWeights.Bold,Margin=new Thickness(4)};
+        DockPanel.SetDock(leftTitle,Dock.Top);left.Children.Add(leftTitle);
+        left.Children.Add(explorer); DockPanel.SetDock(left,Dock.Left);root.Children.Add(left);
+        var props=new StackPanel {Margin=new Thickness(5)};
+        var right=new ScrollViewer {Width=220,Content=props,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+        props.Children.Add(new TextBlock{Text="Object properties",FontWeight=FontWeights.Bold,Margin=new Thickness(4)});
+        void Field(string title,Control control){props.Children.Add(new TextBlock{Text=title,Margin=new Thickness(3,6,3,1)});control.Margin=new Thickness(3);props.Children.Add(control);}
+        Field("Name",nameBox); Field("Lateral offset X (m)",xBox);Field("Forward offset Z (m, negative ahead)",zBox);
+        Field("Heading (deg)",headingBox);Field("Z signal",bindingBox);Field("Signal gain",gainBox);
+        var apply=new Button{Content="Apply properties",Margin=new Thickness(3)};apply.Click+=(_,_)=>ApplyProperties();props.Children.Add(apply);
+        var remove=new Button{Content="Remove object",Margin=new Thickness(3)};remove.Click+=(_,_)=>RemoveSelected();props.Children.Add(remove);
+        props.Children.Add(objectStatus);DockPanel.SetDock(right,Dock.Right);root.Children.Add(right);
+        explorer.SelectionChanged+=(_,_)=>ShowProperties();
+        var objectMenu=new ContextMenu();
+        void ObjectItem(string label,Action action){var item=new MenuItem{Header=label};item.Click+=(_,_)=>action();objectMenu.Items.Add(item);}
+        ObjectItem("Add car",()=>Insert("Car"));ObjectItem("Add pedestrian",()=>Insert("Pedestrian"));
+        ObjectItem("Add cone",()=>Insert("Cone"));ObjectItem("Add traffic light",()=>Insert("Traffic light"));
+        ObjectItem("Apply selected properties",ApplyProperties);ObjectItem("Remove selected object",RemoveSelected);
+        explorer.ContextMenu=objectMenu;
         root.Children.Add(sky); Content=root;
         var world=new Model3DGroup();
         world.Children.Add(new AmbientLight(Color.FromRgb(175,175,175)));
@@ -47,7 +80,8 @@ public sealed class MotionView : UserControl
         for(int i=-20;i<8;i++) markings.Children.Add(Box(-0.06,0.01,i*10,0.12,0.02,4,Colors.White));
         world.Children.Add(markings);
         world.Children.Add(Car(Colors.RoyalBlue));
-        var lead=Car(Colors.OrangeRed); lead.Transform=leadPose; world.Children.Add(lead);
+        world.Children.Add(objects);
+        AddEntry(new SceneSpec("Lead vehicle","Car",0,-4.4,0,"Following gap",-1));
         viewport.Children.Add(new ModelVisual3D { Content=world });
         // Visual cone is illustrative, not a calibrated radar model.
         var mesh=new MeshGeometry3D();
@@ -62,6 +96,7 @@ public sealed class MotionView : UserControl
         void Item(string name,Action a){var m=new MenuItem{Header=name};m.Click+=(_,_)=>a();menu.Items.Add(m);}
         Item("Chase camera",()=>SetCamera(0));Item("Driver camera",()=>SetCamera(1));Item("Overhead camera",()=>SetCamera(2));
         Item("Toggle radar overlay",()=>{showRadar=!showRadar;Refresh();});
+        Item("Insert car",()=>Insert("Car"));Item("Insert pedestrian",()=>Insert("Pedestrian"));Item("Insert cone",()=>Insert("Cone"));Item("Insert traffic light",()=>Insert("Traffic light"));
         Item("Run simulation",()=>vm?.Start.Execute(null));Item("Pause simulation",()=>vm?.Stop.Execute(null));
         sky.ContextMenu=menu;
         Loaded+=(_,_)=>Attach(); Unloaded+=(_,_)=>Detach(); DataContextChanged+=(_,_)=>{if(IsLoaded) Attach();};
@@ -84,10 +119,108 @@ public sealed class MotionView : UserControl
     {
         if(vm==null) return;
         // Gap is bumper-to-bumper in this schematic: cars are 4.4 m long.
-        leadPose.OffsetZ=-(vm.Gap+4.4);
+        foreach(var entry in entries) UpdatePose(entry);
         roadPose.OffsetZ=vm.EgoTravel%10;
         radarVisual.Content=showRadar&&vm.RadarValid?radar:null;
         telemetry.Text=$"{vm.RunState} | t={vm.VirtualTime:F2} s | Ego {vm.EgoKph:F1} km/h | Gap {vm.Gap:F1} m | {vm.Mode}\nCamera: {new[]{"Chase","Driver","Overhead"}[cameraMode]} | virtual pose updates at 10 Hz; radar cone illustrative";
+    }
+
+    static string Number(double value)=>value.ToString("G",CultureInfo.InvariantCulture);
+    static bool Parse(string text,out double value)=>double.TryParse(text,NumberStyles.Float,CultureInfo.InvariantCulture,out value)&&double.IsFinite(value);
+    static bool Valid(SceneSpec? s)=>s!=null&&!string.IsNullOrWhiteSpace(s.Name)&&s.Name.Length<=80
+        &&s.Kind is ("Car" or "Pedestrian" or "Cone" or "Traffic light")
+        &&s.Binding is ("Fixed" or "Following gap" or "Ego travel")
+        &&double.IsFinite(s.X)&&Math.Abs(s.X)<=1000&&double.IsFinite(s.Z)&&Math.Abs(s.Z)<=10000
+        &&double.IsFinite(s.Heading)&&Math.Abs(s.Heading)<=3600&&double.IsFinite(s.Gain)&&Math.Abs(s.Gain)<=100;
+    void Insert(string kind)
+    {
+        if(entries.Count>=100){objectStatus.Text="Maximum 100 scene objects.";return;}
+        AddEntry(new SceneSpec($"{kind} {entries.Count+1}",kind,0,-20-entries.Count*6,0,"Fixed",0));
+        explorer.SelectedIndex=entries.Count-1;Refresh();
+    }
+    void AddEntry(SceneSpec spec)
+    {
+        var model=CreateObject(spec.Kind);
+        var pose=new TranslateTransform3D();
+        var transforms=new Transform3DGroup();
+        transforms.Children.Add(new RotateTransform3D(new AxisAngleRotation3D(new Vector3D(0,1,0),spec.Heading),new Point3D(1.8,0,0)));
+        transforms.Children.Add(pose);model.Transform=transforms;
+        var entry=new SceneEntry(spec,model,pose);entries.Add(entry);objects.Children.Add(model);explorer.Items.Add(spec.Name);
+        UpdatePose(entry);explorer.SelectedIndex=entries.Count-1;
+    }
+    void UpdatePose(SceneEntry entry)
+    {
+        var spec=entry.Spec;
+        double signal=spec.Binding switch {"Following gap"=>vm?.Gap??0,"Ego travel"=>vm?.EgoTravel??0,_=>0};
+        entry.Pose.OffsetX=spec.X;entry.Pose.OffsetZ=spec.Z+spec.Gain*signal;
+    }
+    void ShowProperties()
+    {
+        int i=explorer.SelectedIndex;
+        if(i<0||i>=entries.Count){nameBox.Text=xBox.Text=zBox.Text=headingBox.Text=gainBox.Text="";bindingBox.SelectedIndex=-1;return;}
+        var s=entries[i].Spec;
+        nameBox.Text=s.Name;xBox.Text=Number(s.X);zBox.Text=Number(s.Z);headingBox.Text=Number(s.Heading);
+        gainBox.Text=Number(s.Gain);bindingBox.SelectedItem=s.Binding;
+        objectStatus.Text=$"{s.Kind}: visualization only; edits do not change ADAS physics.";
+    }
+    void ApplyProperties()
+    {
+        int i=explorer.SelectedIndex;if(i<0||i>=entries.Count)return;
+        if(!Parse(xBox.Text,out var x)||!Parse(zBox.Text,out var z)||!Parse(headingBox.Text,out var h)||!Parse(gainBox.Text,out var g))
+        {objectStatus.Text="Enter finite numbers using a decimal point.";return;}
+        var old=entries[i];var spec=old.Spec with {Name=nameBox.Text.Trim(),X=x,Z=z,Heading=h,Gain=g,Binding=bindingBox.SelectedItem as string??""};
+        if(!Valid(spec)){objectStatus.Text="Invalid name, mapping or numeric range.";return;}
+        ((AxisAngleRotation3D)((RotateTransform3D)((Transform3DGroup)old.Model.Transform).Children[0]).Rotation).Angle=h;
+        var updated=old with {Spec=spec};entries[i]=updated;explorer.Items[i]=spec.Name;explorer.SelectedIndex=i;UpdatePose(updated);
+        objectStatus.Text="Properties applied (visualization only).";
+    }
+    void RemoveSelected()
+    {
+        int i=explorer.SelectedIndex;if(i<0||i>=entries.Count)return;
+        objects.Children.Remove(entries[i].Model);entries.RemoveAt(i);explorer.Items.RemoveAt(i);
+        explorer.SelectedIndex=entries.Count==0?-1:Math.Min(i,entries.Count-1);objectStatus.Text="Object removed.";
+    }
+    void SaveScene()
+    {
+        var dialog=new Microsoft.Win32.SaveFileDialog{Filter="Global Scalar scene (*.json)|*.json",FileName="motion-scene.json"};
+        if(dialog.ShowDialog()!=true)return;
+        try{System.IO.File.WriteAllText(dialog.FileName,JsonSerializer.Serialize(entries.Select(e=>e.Spec).ToArray(),new JsonSerializerOptions{WriteIndented=true}));objectStatus.Text="Scene saved.";}
+        catch(Exception ex){objectStatus.Text=ex.Message;}
+    }
+    void OpenScene()
+    {
+        var dialog=new Microsoft.Win32.OpenFileDialog{Filter="Global Scalar scene (*.json)|*.json"};
+        if(dialog.ShowDialog()!=true)return;
+        try{
+            if(new System.IO.FileInfo(dialog.FileName).Length>1000000)throw new InvalidOperationException("Scene file too large.");
+            var specs=JsonSerializer.Deserialize<SceneSpec[]>(System.IO.File.ReadAllText(dialog.FileName));
+            if(specs==null||specs.Length>100||specs.Any(s=>!Valid(s)))throw new InvalidOperationException("Invalid scene file.");
+            objects.Children.Clear();entries.Clear();explorer.Items.Clear();
+            foreach(var spec in specs)AddEntry(spec);
+            Refresh();objectStatus.Text="Scene loaded.";
+        }catch(Exception ex){objectStatus.Text=ex.Message;}
+    }
+    static Model3DGroup CreateObject(string kind)
+    {
+        if(kind=="Car")return Car(Colors.OrangeRed);
+        var g=new Model3DGroup();
+        if(kind=="Pedestrian"){
+            g.Children.Add(Box(1.6,0.7,-0.16,0.4,0.65,0.32,Colors.DarkBlue));
+            g.Children.Add(Box(1.67,1.35,-0.12,0.26,0.28,0.24,Colors.Bisque));
+            g.Children.Add(Box(1.62,0,-0.1,0.15,0.7,0.2,Colors.Black));g.Children.Add(Box(1.83,0,-0.1,0.15,0.7,0.2,Colors.Black));
+        }else if(kind=="Cone"){
+            g.Children.Add(Box(1.55,0,-0.25,0.5,0.1,0.5,Colors.Black));
+            g.Children.Add(Box(1.63,0.1,-0.17,0.34,0.28,0.34,Colors.Orange));
+            g.Children.Add(Box(1.69,0.38,-0.11,0.22,0.12,0.22,Colors.White));
+            g.Children.Add(Box(1.73,0.5,-0.07,0.14,0.2,0.14,Colors.Orange));
+        }else{
+            g.Children.Add(Box(1.74,0,-0.06,0.12,2.5,0.12,Colors.Gray));
+            g.Children.Add(Box(1.57,2.5,-0.14,0.46,0.95,0.28,Colors.Black));
+            g.Children.Add(Box(1.68,3.15,0.15,0.24,0.2,0.03,Colors.Red));
+            g.Children.Add(Box(1.68,2.85,0.15,0.24,0.2,0.03,Colors.DarkGoldenrod));
+            g.Children.Add(Box(1.68,2.55,0.15,0.24,0.2,0.03,Colors.DarkGreen));
+        }
+        return g;
     }
 
     static Model3DGroup Car(Color color)

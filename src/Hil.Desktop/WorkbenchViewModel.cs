@@ -17,6 +17,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
     public double EgoKph=>sim.Current.EgoSpeed*3.6;
     public double Gap=>sim.Current.Gap;
     public double Accel=>sim.Current.Accel;
+    public double EgoTravel=>sim.EgoTravel;
     public double VirtualTime=>sim.Current.Time;
     public string Mode=>sim.Current.Mode;
     public string RunState=>timer.IsEnabled?"RUNNING":"STOPPED";
@@ -61,7 +62,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         return points;
     }
     void Notify(string name)=>PropertyChanged?.Invoke(this,new(name));
-    void Refresh(){foreach(var n in new[]{nameof(EgoKph),nameof(Gap),nameof(Accel),nameof(Mode),nameof(VirtualTime),nameof(TimeWindow),nameof(EgoTrace),nameof(LeadTrace),nameof(GapTrace)})Notify(n);}
+    void Refresh(){foreach(var n in new[]{nameof(EgoKph),nameof(Gap),nameof(Accel),nameof(Mode),nameof(VirtualTime),nameof(EgoTravel),nameof(TimeWindow),nameof(EgoTrace),nameof(LeadTrace),nameof(GapTrace)})Notify(n);}
     public void Dispose()=>timer.Stop();
     sealed class ActionCommand(Action action):ICommand
     {

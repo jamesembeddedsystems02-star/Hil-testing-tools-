@@ -44,6 +44,18 @@ public static class VirtualTestSuite
             var s=new Simulation(); var initial=s.Current.Gap; var x=s.Step();
             var expected=initial+x.LeadSpeed*Simulation.StepSeconds-s.EgoTravel;
             return (Math.Abs(x.Gap-expected)<1e-9,$"gap={x.Gap:F6} m; expected={expected:F6} m"); });
+        Test("MOT-004","Timed pedestrian crossing",()=>{
+            var before=SceneMotion.Position(-4,-25,0,0,1,2,4,2,0);
+            var middle=SceneMotion.Position(-4,-25,0,0,4,2,4,2,0);
+            var after=SceneMotion.Position(-4,-25,0,0,10,2,4,2,0);
+            return (before==(-4d,-25d)&&middle==(0d,-25d)&&after==(4d,-25d),$"before={before}; middle={middle}; after={after}"); });
+        Test("MOT-005","Signal and trajectory composition",()=>{
+            var pose=SceneMotion.Position(0,-4.4,30,-1,3,1,5,0,2);
+            return (Math.Abs(pose.Z+30.4)<1e-9&&pose.X==0,$"pose={pose}"); });
+        Test("MOT-006","Trajectory reset and invalid input",()=>{
+            var reset=SceneMotion.Position(0,-20,0,0,0,0,5,1,2);
+            try { SceneMotion.Position(0,0,0,0,1,0,-1,0,0); return (false,"Negative duration accepted"); }
+            catch(ArgumentOutOfRangeException){return (reset==(0d,-20d),"Reset pose restored; invalid duration rejected");} });
         return results;
     }
     public static string ToCsv(IEnumerable<TestResult> results)

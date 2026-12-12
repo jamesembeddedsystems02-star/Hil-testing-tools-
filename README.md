@@ -2,7 +2,11 @@
 
 Independent dSPACE-inspired C#/.NET 10 WPF engineering workbench for virtual ADAS training and future validated physical ECU testing. Not affiliated with dSPACE.
 
-## Quick start (Windows)
+## Run without installing development tools (Windows x64)
+
+Download the latest **HIL-Testing-Tools-win-x64.zip** from [Releases](https://github.com/jamesembeddedsystems02-star/Hil-testing-tools-/releases). Extract the entire ZIP and double-click `Run-HIL.bat` or `Hil.Desktop.exe`. The portable package is self-contained, unsigned, and requires no separate .NET SDK or Git on supported Windows x64. A release appears only after the packaging workflow succeeds; see [Actions](https://github.com/jamesembeddedsystems02-star/Hil-testing-tools-/actions) for build status.
+
+## Developer quick start (Windows)
 
 Install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) and Git, then run in PowerShell:
 

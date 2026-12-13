@@ -110,9 +110,76 @@ internal static class Ui
             foreach (var g in groups) panel.Children.Add(g);
             tc.Items.Add(new TabItem { Header = header, Content = panel, Style = tabStyle });
         }
+        // The View tab is shared by all workspaces. Pane visibility is resolved when
+        // the command is executed, after the workspace visual tree is actually loaded.
+        var windowsButton = Command("Tool windows", Glyph.Settings, () => { });
+        windowsButton.Name = "PaneWindowsButton";
+        windowsButton.ToolTip = "Show or hide individual navigator, properties and editor panes";
+        windowsButton.Click += (_, _) => Safe(() =>
+        {
+            var menu = new ContextMenu { PlacementTarget = windowsButton,
+                Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+            var panes = WorkspacePanes(tc);
+            if (panes.Count == 0)
+                menu.Items.Add(new MenuItem { Header = "No tool windows available", IsEnabled = false });
+            foreach (var pane in panes)
+            {
+                var target = pane;
+                var item = new MenuItem
+                {
+                    Header = PaneTitle(target),
+                    IsCheckable = true,
+                    IsChecked = target.Visibility == Visibility.Visible
+                };
+                item.Click += (_, _) => target.Visibility = item.IsChecked ? Visibility.Visible : Visibility.Collapsed;
+                menu.Items.Add(item);
+            }
+            menu.Items.Add(new Separator());
+            var show = new MenuItem { Header = "Show all tool windows" };
+            show.Click += (_, _) => { foreach (var pane in WorkspacePanes(tc)) pane.Visibility = Visibility.Visible; };
+            menu.Items.Add(show);
+            menu.IsOpen = true;
+        });
+        var showAll = Command("Show all panes", Glyph.Check, () =>
+        {
+            foreach (var pane in WorkspacePanes(tc)) pane.Visibility = Visibility.Visible;
+        }, "Restore all hidden panes in the current workspace");
+        showAll.Name = "PaneShowAllButton";
+        var viewPanel = new WrapPanel();
+        viewPanel.Children.Add(Group("Tool windows", windowsButton, showAll));
+        tc.Items.Add(new TabItem { Header = "View", Content = viewPanel, Style = tabStyle });
         tc.SelectedIndex = tabs.Length > 0 ? 1 : 0;
         return tc;
     }
+
+    /// <summary>Find managed panes in this ribbon's own workspace (not other open tools).</summary>
+    static IReadOnlyList<Border> WorkspacePanes(DependencyObject ribbon)
+    {
+        DependencyObject root = ribbon;
+        for (DependencyObject? parent = ribbon; parent != null;)
+        {
+            if (parent is UserControl) { root = parent; break; }
+            parent = LogicalTreeHelper.GetParent(parent) ?? VisualTreeHelper.GetParent(parent);
+        }
+        var panes = new List<Border>();
+        void Visit(DependencyObject current)
+        {
+            if (current is Border pane && pane.Tag is string marker &&
+                marker.StartsWith("ToolPane:", StringComparison.Ordinal))
+            {
+                panes.Add(pane);
+                return;
+            }
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(current); i++)
+                Visit(VisualTreeHelper.GetChild(current, i));
+        }
+        Visit(root);
+        return panes;
+    }
+
+    static string PaneTitle(Border pane) =>
+        pane.Tag is string name && name.StartsWith("ToolPane:", StringComparison.Ordinal)
+            ? name["ToolPane:".Length..] : "Tool window";
 
     /// <summary>
     /// A docked tool pane that can float into an owned window and return without rebuilding
@@ -149,8 +216,19 @@ internal static class Ui
         var pane = new Border
         {
             Child = dock, BorderBrush = Line, BorderThickness = new Thickness(1),
-            Background = Brushes.White, Margin = new Thickness(2)
+            Background = Brushes.White, Margin = new Thickness(2),
+            Tag = "ToolPane:" + title
         };
+
+        var hideButton = new Button
+        {
+            Name = "PaneHideButton", Content = "×", FontSize = 14,
+            ToolTip = "Hide this pane (View → Tool windows to restore)",
+            Margin = new Thickness(2), Padding = new Thickness(5, 0, 5, 0),
+            MinWidth = 28
+        };
+        DockPanel.SetDock(hideButton, Dock.Right);
+        header.Children.Insert(0, hideButton);
 
         Window? floating = null;
         Button? dockButton = null;
@@ -166,6 +244,12 @@ internal static class Ui
             floating = null;
             floatButton.Content = "Float";
         }
+
+        hideButton.Click += (_, _) =>
+        {
+            if (floating != null) floating.Close();
+            pane.Visibility = Visibility.Collapsed;
+        };
 
         floatButton.Click += (_, _) => Safe(() =>
         {

@@ -12,6 +12,21 @@ public static partial class VirtualTestSuite
 
     static void AddToolchainTests(Action<string, string, Func<(bool, string)>> Test)
     {
+        Test("INT-002", "Successful calibration write is journaled; rejected writes are not", () =>
+        {
+            var b = new Bench();
+            b.Run(0.04);
+            b.Variables.Write("Parameters/TimeGap", 2.5);
+            var e = b.Events.Entries[^1];
+            bool recorded = e.Kind == "CalibrationWrite" && e.Path == "Parameters/TimeGap"
+                && e.Value == 2.5 && Math.Abs(e.VirtualTime - b.Time) < 1e-8;
+            int count = b.Events.Entries.Count;
+            bool rejected = Throws<ArgumentOutOfRangeException>(() => b.Variables.Write("Parameters/TimeGap", -1))
+                && Throws<InvalidOperationException>(() => b.Variables.Write("Plant/EgoSpeed", 20));
+            bool noSpuriousEvents = b.Events.Entries.Count == count;
+            return (recorded && rejected && noSpuriousEvents,
+                $"recorded={recorded}; rejected={rejected}; unchanged={noSpuriousEvents}");
+        });
         Test("INT-001", "Platform journal follows the virtual clock", () =>
         {
             var b = new Bench();

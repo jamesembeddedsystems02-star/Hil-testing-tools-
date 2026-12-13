@@ -126,6 +126,7 @@ public sealed class ScenarioView : UserControl, ISelfCheck
         {
             vm = model;
             vm.ProjectLoaded += () => FillList(vm.Project.ActiveScenario);
+            vm.ScenarioAdded += FillList;
             vm.Ticked += UpdateOnline;
             FillList(vm.Project.ActiveScenario);
         }

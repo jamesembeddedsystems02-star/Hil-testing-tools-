@@ -78,3 +78,5 @@ Do not connect ECU pins, power supplies, actuators or fault-injection relays. Th
 Pull requests and pushes to main still run the repository CI workflow. Publishing a Windows ZIP requires an explicit, unused `build-*` tag or a reviewed version change in `packaging/release-version.txt` on main. Both routes run virtual and Windows GUI checks before publication. A manual package workflow run produces an Actions artifact only.
 
 - [dSPACE workflow and file-format parity audit](DSPACE_WORKFLOW_FILE_FORMAT_AUDIT.md)
+
+- [Motion traffic: place props, create model actors, and validate scenarios](MOTION_TRAFFIC.md)

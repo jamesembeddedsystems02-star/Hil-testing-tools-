@@ -15,6 +15,9 @@ public sealed class MotionView : UserControl, ISelfCheck
     readonly Viewport3D viewport = new();
     readonly PerspectiveCamera camera = new() { FieldOfView=65, NearPlaneDistance=0.1, FarPlaneDistance=500 };
     readonly TranslateTransform3D roadPose = new();
+    readonly TranslateTransform3D roadsidePose = new();
+    readonly ComboBox scenarioPicker = new() { MinWidth=172, Margin=new Thickness(4,14,4,0) };
+    static readonly string[] CameraNames = { "Chase", "Driver", "Ego overhead", "Road-fixed overhead" };
     readonly Model3DGroup objects = new();
     // Scenario traffic from the simulation model (detected by the radar, can be hit) — not editable here.
     readonly Model3DGroup traffic = new();
@@ -23,7 +26,7 @@ public sealed class MotionView : UserControl, ISelfCheck
     readonly ListBox explorer = new() { MinHeight=180 };
     readonly TextBox nameBox = new(), xBox = new(), zBox = new(), headingBox = new(), gainBox = new();
     readonly TextBox vxBox=new(), vzBox=new(), startBox=new(), durationBox=new();
-    readonly ComboBox bindingBox = new() { ItemsSource=new[]{"Fixed","Following gap","Ego travel"} };
+    readonly ComboBox bindingBox = new() { ItemsSource=new[]{"Road-fixed","Fixed","Following gap","Ego travel"} };
     readonly TextBlock objectStatus = new() { TextWrapping=TextWrapping.Wrap, Margin=new Thickness(4) };
     public sealed record SceneSpec(string Name, string Kind, double X, double Z, double Heading, string Binding, double Gain, double Vx=0, double Vz=0, double Start=0, double Duration=0);
     sealed record SceneEntry(SceneSpec Spec, Model3DGroup Model, TranslateTransform3D Pose);
@@ -35,6 +38,7 @@ public sealed class MotionView : UserControl, ISelfCheck
         double TargetDistance, string Target, bool Collided, string CollisionWith, double ImpactKph);
     readonly List<MotionFrame> frames = new();
     List<TrafficObject> recordedTraffic = new();
+    string recordedScenarioName = "";
     bool recordingMotion;
     int playbackIndex = -1;
     readonly Slider timeline = new() { Minimum=0, Maximum=0, Width=240, Margin=new Thickness(4,16,4,0), IsEnabled=false, IsSnapToTickEnabled=true, TickFrequency=1 };
@@ -58,11 +62,13 @@ public sealed class MotionView : UserControl, ISelfCheck
                 Ui.Group("Observer",
                     Ui.Command("Chase",Glyph.Car,()=>SetCamera(0)),
                     Ui.Command("Driver",Glyph.Car,()=>SetCamera(1)),
-                    Ui.Command("Overhead",Glyph.Car,()=>SetCamera(2)),
+                    Ui.Command("Ego overhead",Glyph.Car,()=>SetCamera(2)),
+                    Ui.Command("Road overhead",Glyph.Car,()=>SetCamera(3)),
                     Ui.Command("Radar overlay",Glyph.Network,()=>{showRadar=!showRadar; Refresh();})),
                 Ui.Group("Scenario (model traffic)",
-                    Ui.Command("Crossing scenario",Glyph.Download,()=>LoadScenario("Pedestrian crossing")),
-                    Ui.Command("Cut-in scenario",Glyph.Download,()=>LoadScenario("Cut-in")))
+                    scenarioPicker,
+                    Ui.Command("Load scenario",Glyph.Download,LoadSelectedScenario,"Reset the virtual bench and load the selected scenario"),
+                    Ui.Command("Load & run",Glyph.Play,()=>{if(LoadSelected()) vm?.Start.Execute(null);}))
             }),
             ("Playback",new[]
             {
@@ -82,6 +88,8 @@ public sealed class MotionView : UserControl, ISelfCheck
                     Ui.Command("Add pedestrian",Glyph.Add,()=>Insert("Pedestrian")),
                     Ui.Command("Add cone",Glyph.Add,()=>Insert("Cone")),
                     Ui.Command("Add traffic light",Glyph.Add,()=>Insert("Traffic light"))),
+                Ui.Group("Model traffic",
+                    Ui.Command("Use selected as actor",Glyph.Add,PromoteSelectedActor,"Copy a placed road-fixed car or pedestrian into a new runnable scenario variant")),
                 Ui.Group("Scene file",
                     Ui.Command("Save scene",Glyph.Save,SaveScene),
                     Ui.Command("Open scene",Glyph.Open,OpenScene))
@@ -100,8 +108,8 @@ public sealed class MotionView : UserControl, ISelfCheck
         props.Children.Add(new TextBlock{Text="Properties",FontWeight=FontWeights.SemiBold,Padding=new Thickness(6,3,6,3),Background=Ui.PaneHeader});
         void Field(string title,Control control){props.Children.Add(new TextBlock{Text=title,Margin=new Thickness(3,6,3,1)});control.Margin=new Thickness(3);props.Children.Add(control);}
         Field("Name",nameBox); Field("Lateral offset X (m)",xBox);Field("Forward offset Z (m, negative ahead)",zBox);
-        Field("Heading (deg)",headingBox);Field("Z signal",bindingBox);Field("Signal gain",gainBox);
-        Field("Lateral velocity (m/s)",vxBox);Field("Relative Z velocity (m/s)",vzBox);
+        Field("Heading (deg, visual only)",headingBox);Field("Reference: Fixed = ego-relative (legacy)",bindingBox);Field("Signal gain",gainBox);
+        Field("Lateral velocity (m/s)",vxBox);Field("Z velocity (m/s; negative = forward)",vzBox);
         Field("Motion start (s)",startBox);Field("Motion duration (s)",durationBox);
         var apply=new Button{Content="Apply properties",Margin=new Thickness(3)};apply.Click+=(_,_)=>ApplyProperties();props.Children.Add(apply);
         var remove=new Button{Content="Remove object",Margin=new Thickness(3)};remove.Click+=(_,_)=>RemoveSelected();props.Children.Add(remove);
@@ -114,18 +122,24 @@ public sealed class MotionView : UserControl, ISelfCheck
         ObjectItem("Add car",()=>Insert("Car"));ObjectItem("Add pedestrian",()=>Insert("Pedestrian"));
         ObjectItem("Add cone",()=>Insert("Cone"));ObjectItem("Add traffic light",()=>Insert("Traffic light"));
         ObjectItem("Load crossing scenario",()=>LoadScenario("Pedestrian crossing"));ObjectItem("Load cut-in scenario",()=>LoadScenario("Cut-in"));
-        ObjectItem("Apply selected properties",ApplyProperties);ObjectItem("Remove selected object",RemoveSelected);
+        ObjectItem("Apply selected properties",ApplyProperties);ObjectItem("Use selected as actor",()=>Ui.Safe(PromoteSelectedActor));ObjectItem("Remove selected object",RemoveSelected);
         explorer.ContextMenu=objectMenu;
         root.Children.Add(sky); Content=root;
         var world=new Model3DGroup();
         world.Children.Add(new AmbientLight(Color.FromRgb(175,175,175)));
         world.Children.Add(new DirectionalLight(Colors.White,new Vector3D(-0.5,-1,-0.4)));
-        world.Children.Add(Box(-30,-0.2,-190,60,0.1,240,Colors.DarkSeaGreen));
-        world.Children.Add(Box(-4,-0.1,-190,8,0.1,240,Color.FromRgb(58,63,72)));
-        world.Children.Add(Box(-3.95,0,-190,0.12,0.02,240,Colors.White));
-        world.Children.Add(Box(3.83,0,-190,0.12,0.02,240,Colors.White));
+        var roadway=new Model3DGroup { Transform=roadsidePose };
+        roadway.Children.Add(Box(-30,-0.2,-230,60,0.1,280,Colors.DarkSeaGreen));
+        roadway.Children.Add(Box(-3.6,-0.1,-230,10.8,0.1,280,Color.FromRgb(58,63,72)));
+        roadway.Children.Add(Box(-3.6,0,-230,0.12,0.02,280,Colors.White));
+        roadway.Children.Add(Box(7.08,0,-230,0.12,0.02,280,Colors.White));
+        for(int i=-20;i<=0;i+=2)
+            roadway.Children.Add(Box(8.0,0,i*10,0.4,0.8,0.4,Colors.Khaki));
+        world.Children.Add(roadway);
         var markings=new Model3DGroup { Transform=roadPose };
-        for(int i=-20;i<8;i++) markings.Children.Add(Box(-0.06,0.01,i*10,0.12,0.02,4,Colors.White));
+        for(int i=-23;i<6;i++)
+            foreach(double x in new[]{-0.06,3.54})
+                markings.Children.Add(Box(x,0.01,i*10,0.12,0.02,4,Colors.White));
         world.Children.Add(markings);
         world.Children.Add(Car(Colors.RoyalBlue));
         world.Children.Add(objects);
@@ -143,7 +157,7 @@ public sealed class MotionView : UserControl, ISelfCheck
         viewport.Children.Add(radarVisual);
         var menu=new ContextMenu();
         void Item(string name,Action a){var m=new MenuItem{Header=name};m.Click+=(_,_)=>a();menu.Items.Add(m);}
-        Item("Chase camera",()=>SetCamera(0));Item("Driver camera",()=>SetCamera(1));Item("Overhead camera",()=>SetCamera(2));
+        Item("Chase camera",()=>SetCamera(0));Item("Driver camera",()=>SetCamera(1));Item("Ego overhead",()=>SetCamera(2));Item("Road-fixed overhead",()=>SetCamera(3));
         Item("Toggle radar overlay",()=>{showRadar=!showRadar;Refresh();});
         Item("Insert car",()=>Insert("Car"));Item("Insert pedestrian",()=>Insert("Pedestrian"));Item("Insert cone",()=>Insert("Cone"));Item("Insert traffic light",()=>Insert("Traffic light"));
         Item("Run simulation",()=>vm?.Start.Execute(null));Item("Pause simulation",()=>vm?.Stop.Execute(null));
@@ -152,16 +166,38 @@ public sealed class MotionView : UserControl, ISelfCheck
         SetCamera(0);
     }
 
-    void Attach(){Detach();vm=DataContext as WorkbenchViewModel;if(vm!=null){vm.PropertyChanged+=Changed;vm.PlatformReset+=OnPlatformReset;}RebuildTraffic();}
+    void Attach(){Detach();vm=DataContext as WorkbenchViewModel;if(vm!=null){vm.PropertyChanged+=Changed;vm.PlatformReset+=OnPlatformReset;RefreshScenarioPicker();}RebuildTraffic();}
     void Detach(){if(vm!=null){vm.PropertyChanged-=Changed;vm.PlatformReset-=OnPlatformReset;}vm=null;playTimer.Stop();}
-    void OnPlatformReset(){ if(playbackIndex<0) RebuildTraffic(); }
+    void OnPlatformReset()
+    {
+        if(vm is null) return;
+        RefreshScenarioPicker();
+        if(playbackIndex<0) RebuildTraffic();
+    }
+
+    void RefreshScenarioPicker()
+    {
+        if(vm is null) return;
+        var names=vm.Project.Scenarios.Select(s=>s.Name)
+            .Concat(ScenarioLibrary.BuiltIn().Select(s=>s.Name)).Distinct(StringComparer.Ordinal).ToArray();
+        scenarioPicker.ItemsSource=names;
+        scenarioPicker.SelectedItem=vm.Bench.Scenario.Name;
+    }
+
+    void LoadSelectedScenario()=>LoadSelected();
+    bool LoadSelected()
+    {
+        if(scenarioPicker.SelectedItem is not string name) return false;
+        LoadScenario(name);
+        return true;
+    }
     bool updatingTimeline;
 
     void StartMotionRecording()
     {
         if(vm==null) return;
         BackToLive();
-        frames.Clear(); recordedTraffic=vm.Bench.Model.Traffic.ToList(); recordingMotion=true;
+        frames.Clear(); recordedTraffic=vm.Bench.Model.Traffic.ToList(); recordedScenarioName=vm.ScenarioName; recordingMotion=true;
         frames.Add(Live());
         UpdateTimeline();
         vm.Log("Motion: animation recording started — run the platform.");
@@ -213,9 +249,14 @@ public sealed class MotionView : UserControl, ISelfCheck
     void LoadScenario(string name)
     {
         if(vm==null)return;
-        var scenario=vm.Project.Scenarios.FirstOrDefault(s=>s.Name==name)??ScenarioLibrary.BuiltIn().First(s=>s.Name==name);
+        var saved=vm.Project.Scenarios.FirstOrDefault(s=>s.Name==name);
+        var scenario=saved??ScenarioLibrary.BuiltIn().First(s=>s.Name==name);
+        StopMotionRecording();
+        BackToLive();
         vm.LoadScenario(scenario);
-        objectStatus.Text=$"Scenario '{name}' downloaded: its traffic is part of the model (radar, AEB and collision react). Press Run.";
+        if(saved is null) vm.RegisterScenario(scenario);
+        scenarioPicker.SelectedItem=name;
+        objectStatus.Text=$"Loaded '{name}'. {scenario.Description} Use Play (run) or Road overhead.";
     }
 
     /// <summary>Creates 3D bodies for the traffic objects of the scenario running on the platform.</summary>
@@ -238,7 +279,7 @@ public sealed class MotionView : UserControl, ISelfCheck
     {
         cameraMode=mode;
         if(mode==1){camera.Position=new Point3D(1.8,1.62,-1.4);camera.LookDirection=new Vector3D(0,-0.04,-1);camera.UpDirection=new Vector3D(0,1,0);}
-        else if(mode==2){camera.Position=new Point3D(1.8,65,-18);camera.LookDirection=new Vector3D(0,-1,0);camera.UpDirection=new Vector3D(0,0,-1);}
+        else if(mode is 2 or 3){camera.Position=new Point3D(1.8,65,-18);camera.LookDirection=new Vector3D(0,-1,0);camera.UpDirection=new Vector3D(0,0,-1);}
         else{camera.Position=new Point3D(8,6,12);camera.LookDirection=new Vector3D(-6,-4,-30);camera.UpDirection=new Vector3D(0,1,0);}
         Refresh();
     }
@@ -262,12 +303,17 @@ public sealed class MotionView : UserControl, ISelfCheck
             // Ego front bumper is at z = -2.2; bodies are modelled around their own origin.
             pose.OffsetX=lateral;pose.OffsetZ=obj.Kind=="Pedestrian"?-2.2-distance-0.16:-4.4-distance;
         }
-        roadPose.OffsetZ=f.Travel%10;
+        // The model is rendered in ego coordinates. The road observer moves by the
+        // same offset as the fixed roadway, so fixed landmarks stay fixed on screen.
+        bool roadObserver=cameraMode==3;
+        if(roadObserver) camera.Position=new Point3D(1.8,95,MotionCoordinates.RoadToEgoZ(-42,f.Travel));
+        roadsidePose.OffsetZ=roadObserver?f.Travel:0;
+        roadPose.OffsetZ=roadObserver?f.Travel:f.Travel%10;
         radarVisual.Content=showRadar&&f.RadarOk?radar:null;
         string target=double.IsNaN(f.TargetDistance)?"no target":$"target {f.Target} at {f.TargetDistance:F1} m";
         string crash=f.Collided?$" | COLLISION with {f.CollisionWith} at {f.ImpactKph:F1} km/h":"";
         string state=playbackIndex>=0?$"PLAYBACK {playbackIndex+1}/{frames.Count}":recordingMotion?$"{vm.RunState} · ● REC":vm.RunState;
-        telemetry.Text=$"{state} | t={f.Time:F2} s | Ego {f.EgoKph:F1} km/h | Gap {f.Gap:F1} m | {f.Mode} | {target}{crash}\nScenario: {vm.ScenarioName} ({trafficPoses.Count} traffic object(s) in the model) | Camera: {new[]{"Chase","Driver","Overhead"}[cameraMode]} | pose updates at 10 Hz; radar cone illustrative";
+        telemetry.Text=$"{state} | t={f.Time:F2} s | Ego {f.EgoKph:F1} km/h | Gap {f.Gap:F1} m | {f.Mode} | {target}{crash}\nScenario: {(playbackIndex>=0?recordedScenarioName:vm.ScenarioName)} ({trafficPoses.Count} traffic object(s) in the model) | Camera: {CameraNames[cameraMode]} | pose updates at 10 Hz; radar cone illustrative";
         telemetry.Foreground=f.Collided?Brushes.DarkRed:playbackIndex>=0?Ui.Accent:Brushes.Black;
     }
 
@@ -275,11 +321,21 @@ public sealed class MotionView : UserControl, ISelfCheck
     {
         if(vm==null) throw new InvalidOperationException("View not attached.");
         LoadScenario("Pedestrian crossing");
+        SetCamera(3);
+        double startRoad=roadsidePose.OffsetZ-camera.Position.Z;
+        double startPedestrianX=trafficPoses.Single().Pose.OffsetX;
+        double startPedestrianZ=trafficPoses.Single().Pose.OffsetZ-camera.Position.Z;
         vm.Bench.Run(4);
         vm.RefreshAll();
         Refresh();
         yield return $"crossing scenario: {trafficPoses.Count} model object(s); mode={vm.Mode}; {telemetry.Text.Split('\n')[0]}";
         if(trafficPoses.Count!=1) throw new InvalidOperationException("Scenario traffic was not rendered.");
+        if(Math.Abs(startRoad-(roadsidePose.OffsetZ-camera.Position.Z))>1e-7
+            || Math.Abs(startPedestrianZ-(trafficPoses[0].Pose.OffsetZ-camera.Position.Z))>1e-7
+            || Math.Abs(trafficPoses[0].Pose.OffsetX-startPedestrianX-5.6)>1e-6
+            || vm.Bench.Model.EgoTravel<5)
+            throw new InvalidOperationException("Road view, stationary longitudinal pedestrian position, or lateral walk was inconsistent.");
+        yield return "road view: roadside landmark stayed fixed; pedestrian moved 5.6 m laterally";
         SetCamera(2); Refresh();
         yield return "overhead camera";
         SetCamera(0);
@@ -294,13 +350,21 @@ public sealed class MotionView : UserControl, ISelfCheck
         if(!mid.StartsWith("PLAYBACK",StringComparison.Ordinal)) throw new InvalidOperationException("Playback frame not shown.");
         yield return $"recorded {frames.Count} frames; playback: {mid}";
         ShowFrame(frames.Count-1);
+        LoadScenario("Manual follow (default)");
+        Insert("Car");
+        int actorBefore=vm.Bench.Scenario.Traffic.Count;
+        PromoteSelectedActor();
+        if(vm.Bench.Scenario.Traffic.Count!=actorBefore+1 || !vm.Project.Scenarios.Any(v=>v.Name==vm.Bench.Scenario.Name))
+            throw new InvalidOperationException("Placed road-fixed car was not registered as simulation traffic.");
+        yield return "placement: road-fixed car converted into a runnable scenario actor";
+        LoadScenario("Pedestrian crossing");
     }
 
     static string Number(double value)=>value.ToString("G",CultureInfo.InvariantCulture);
     static bool Parse(string text,out double value)=>double.TryParse(text,NumberStyles.Float,CultureInfo.InvariantCulture,out value)&&double.IsFinite(value);
     static bool Valid(SceneSpec? s)=>s!=null&&!string.IsNullOrWhiteSpace(s.Name)&&s.Name.Length<=80
         &&s.Kind is ("Car" or "Pedestrian" or "Cone" or "Traffic light")
-        &&s.Binding is ("Fixed" or "Following gap" or "Ego travel")
+        &&s.Binding is ("Road-fixed" or "Fixed" or "Following gap" or "Ego travel")
         &&double.IsFinite(s.X)&&Math.Abs(s.X)<=1000&&double.IsFinite(s.Z)&&Math.Abs(s.Z)<=10000
         &&double.IsFinite(s.Heading)&&Math.Abs(s.Heading)<=3600&&double.IsFinite(s.Gain)&&Math.Abs(s.Gain)<=100
         &&double.IsFinite(s.Vx)&&Math.Abs(s.Vx)<=100&&double.IsFinite(s.Vz)&&Math.Abs(s.Vz)<=100
@@ -309,7 +373,7 @@ public sealed class MotionView : UserControl, ISelfCheck
     void Insert(string kind)
     {
         if(entries.Count>=100){objectStatus.Text="Maximum 100 scene objects.";return;}
-        AddEntry(new SceneSpec($"{kind} {entries.Count+1}",kind,0,-20-entries.Count*6,0,"Fixed",0));
+        AddEntry(new SceneSpec($"{kind} {entries.Count+1}",kind,kind=="Pedestrian"?-5.5:0,-20-entries.Count*6,0,"Road-fixed",0));
         explorer.SelectedIndex=entries.Count-1;Refresh();
     }
     void AddEntry(SceneSpec spec)
@@ -328,7 +392,7 @@ public sealed class MotionView : UserControl, ISelfCheck
         var spec=entry.Spec;
         double signal=spec.Binding switch {"Following gap"=>f.Gap,"Ego travel"=>f.Travel,_=>0};
         var position=SceneMotion.Position(spec.X,spec.Z,signal,spec.Gain,f.Time,spec.Start,spec.Duration,spec.Vx,spec.Vz);
-        entry.Pose.OffsetX=position.X;entry.Pose.OffsetZ=position.Z;
+        entry.Pose.OffsetX=position.X;entry.Pose.OffsetZ=spec.Binding=="Road-fixed"?MotionCoordinates.RoadToEgoZ(position.Z,f.Travel):position.Z;
     }
     void ShowProperties()
     {
@@ -338,7 +402,7 @@ public sealed class MotionView : UserControl, ISelfCheck
         nameBox.Text=s.Name;xBox.Text=Number(s.X);zBox.Text=Number(s.Z);headingBox.Text=Number(s.Heading);
         gainBox.Text=Number(s.Gain);bindingBox.SelectedItem=s.Binding;
         vxBox.Text=Number(s.Vx);vzBox.Text=Number(s.Vz);startBox.Text=Number(s.Start);durationBox.Text=Number(s.Duration);
-        objectStatus.Text=$"{s.Kind}: visualization only; edits do not change ADAS physics.";
+        objectStatus.Text=$"{s.Kind}: visual prop ({s.Binding}). To include a road-fixed car or pedestrian in the model, apply properties and choose Scene > Use selected as actor.";
     }
     void ApplyProperties()
     {
@@ -352,6 +416,37 @@ public sealed class MotionView : UserControl, ISelfCheck
         var updated=old with {Spec=spec};entries[i]=updated;explorer.Items[i]=spec.Name;explorer.SelectedIndex=i;UpdatePose(updated);
         objectStatus.Text="Properties applied (visualization only).";
     }
+    void PromoteSelectedActor()
+    {
+        if(vm is null || explorer.SelectedIndex<0 || explorer.SelectedIndex>=entries.Count)
+            throw new InvalidOperationException("Select a road-fixed car or pedestrian prop first.");
+        var spec=entries[explorer.SelectedIndex].Spec;
+        if(spec.Binding!="Road-fixed" || spec.Kind is not ("Car" or "Pedestrian"))
+            throw new InvalidOperationException("Only road-fixed cars and pedestrians can become traffic actors.");
+        if(Math.Abs(spec.Heading)>1e-8)
+            throw new InvalidOperationException("Set heading to 0 before conversion. The traffic model uses longitudinal and lateral velocities, not heading.");
+        var scenario=vm.Bench.Scenario.Clone();
+        string stem=scenario.Name.Length>67?scenario.Name[..67]:scenario.Name;
+        string name=stem+" (traffic)";
+        int suffix=2;
+        while(vm.Project.Scenarios.Any(s=>s.Name==name)) name=$"{stem} (traffic {suffix++})";
+        scenario.Name=name;
+        string actorName=spec.Name.Length>65?spec.Name[..65]:spec.Name;
+        suffix=2;
+        string unique=actorName;
+        while(scenario.Traffic.Any(o=>o.Name==unique)) unique=$"{actorName} {suffix++}";
+        var actor=MotionCoordinates.CreateActor(unique,spec.Kind,spec.X,spec.Z,spec.Vx,spec.Vz,spec.Start,spec.Duration);
+        scenario.Traffic.Add(actor);
+        scenario.Validate();
+        StopMotionRecording();
+        BackToLive();
+        vm.LoadScenario(scenario);
+        vm.RegisterScenario(scenario);
+        RemoveSelected();
+        RefreshScenarioPicker();
+        objectStatus.Text=$"Created scenario '{scenario.Name}' with actor '{actor.Name}'. Forward speed applies from time zero; start and duration govern lateral motion.";
+    }
+
     void RemoveSelected()
     {
         int i=explorer.SelectedIndex;if(i<0||i>=entries.Count)return;

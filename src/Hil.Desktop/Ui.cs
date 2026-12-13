@@ -322,7 +322,11 @@ internal static class Ui
                 }
                 window.Closed += (_, _) =>
                 {
-                    var bounds = window.RestoreBounds;
+                    // RestoreBounds is only guaranteed for a minimized/maximized window.
+                    // A normal floating pane must persist its current user-resized dimensions.
+                    var bounds = window.WindowState == WindowState.Normal
+                        ? new Rect(window.Left, window.Top, window.Width, window.Height)
+                        : window.RestoreBounds;
                     ToolPaneLayoutStore.SetFloatingBounds(restoreKey,
                         bounds.Width, bounds.Height, bounds.Left, bounds.Top);
                 };

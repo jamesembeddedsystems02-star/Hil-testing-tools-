@@ -71,6 +71,7 @@ public sealed class Bench
 
     public Sample Step()
     {
+        if (Bus.RepairMessage is { } repair) throw new InvalidOperationException(repair);
         double t = Model.Current.Time;
         if (!ManualLeadControl && Scenario.ActiveSegment(t) is { } segment)
         {

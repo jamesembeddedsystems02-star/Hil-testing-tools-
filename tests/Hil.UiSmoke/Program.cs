@@ -285,6 +285,7 @@ internal static class Program
                     Pump(100);
                 }
             }
+            CheckLegacyMappingRepair(reopenedWindow, reopenedTabs, outDir);
             reopenedWindow.Close();
             Console.WriteLine("[Layout] Pane visibility and floating dimensions tested across a fresh workbench.");
         }
@@ -335,6 +336,65 @@ internal static class Program
         int count = (data.Length + chunk - 1) / chunk;
         for (int i = 0; i < count; i++)
             Console.WriteLine($"@@SHOT {name} {i + 1}/{count} {data.Substring(i * chunk, Math.Min(chunk, data.Length - i * chunk))}");
+    }
+
+    static void CheckLegacyMappingRepair(MainWindow window, TabControl workspaces, string directory)
+    {
+        var model = (WorkbenchViewModel)window.DataContext;
+        var project = new Hil.Core.HilProject
+        {
+            DbcText = """
+                BO_ 120 Radar: 8 RadarEcu
+                 SG_ CRC : 0|8@1+ (1,0) [0|255] "" ACC
+                BO_ 121 Speed: 8 SpeedEcu
+                 SG_ CRC : 0|8@1+ (1,0) [0|255] "" ACC
+                """,
+            BusMappings = [new("CRC", "Plant/EgoSpeed", Hil.Core.Bus.MappingDirection.ModelToBus)]
+        };
+        try
+        {
+            model.ApplyProject(Hil.Core.HilProject.FromJson(project.ToJson()), null);
+            model.Start.Execute(null);
+            if (model.IsRunning || model.Bench.Bus.PendingMappings.Count != 1)
+                throw new InvalidOperationException("Legacy project did not stay in non-running repair mode.");
+            var tab = workspaces.Items.OfType<TabItem>().Single(t => t.Content is BusManagerView);
+            workspaces.SelectedItem = tab;
+            Pump(180);
+            var bus = (BusManagerView)tab.Content;
+            var grid = FindVisual<DataGrid>(bus, g => g.Columns.Count > 1 && Equals(g.Columns[0].Header, "Signal")
+                && Equals(g.Columns[1].Header, "Legacy signal / permitted choices"))
+                ?? throw new InvalidOperationException("Legacy mapping grid did not open.");
+            if (grid.Items.Count != 1) throw new InvalidOperationException("Legacy row was omitted in the repair UI.");
+            var row = grid.Items[0];
+            grid.ScrollIntoView(row, grid.Columns[0]);
+            grid.SelectedIndex = 0;
+            grid.CurrentCell = new DataGridCellInfo(row, grid.Columns[0]);
+            grid.Focus();
+            Pump(100);
+            if (!grid.BeginEdit()) throw new InvalidOperationException("Legacy signal dropdown could not be edited.");
+            Pump(100);
+            var list = FindVisual<ComboBox>(grid, c => c.Items.Contains("Radar/CRC") && c.Items.Contains("Speed/CRC"))
+                ?? throw new InvalidOperationException("Legacy signal candidates were not offered.");
+            list.SelectedItem = "Radar/CRC";
+            grid.CommitEdit(DataGridEditingUnit.Cell, true);
+            grid.CommitEdit(DataGridEditingUnit.Row, true);
+            var ribbon = FindVisual<TabControl>(bus, t => t.Items.OfType<TabItem>().Any(x => Equals(x.Header, "Mapping")))
+                ?? throw new InvalidOperationException("Mapping ribbon not found.");
+            ribbon.SelectedItem = ribbon.Items.OfType<TabItem>().Single(x => Equals(x.Header, "Mapping"));
+            Pump(120);
+            var apply = FindVisual<Button>(bus, b => Equals(b.ToolTip, "Apply mapping"))
+                ?? throw new InvalidOperationException("Apply mapping button not found.");
+            apply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, apply));
+            if (model.Bench.Bus.PendingMappings.Count != 0 || !model.HasUnsavedProjectChanges)
+                throw new InvalidOperationException("Explicit mapping repair was not applied.");
+            string path = Path.Combine(directory, "ui-smoke-repaired.gshil");
+            model.SaveProjectTo(path);
+            if (Hil.Core.HilProject.FromJson(File.ReadAllText(path)).BusMappings.Single().Signal != "Radar/CRC")
+                throw new InvalidOperationException("Qualified repair was not saved.");
+            Console.WriteLine("[Project repair] Opened legacy project, selected a qualified signal, applied and saved.");
+        }
+        catch (Exception ex) { failures.Add("Legacy mapping repair: " + ex.Message); }
+        finally { model.ApplyProject(new Hil.Core.HilProject(), null); }
     }
 
     static T? FindVisual<T>(DependencyObject root, Func<T, bool> predicate) where T : DependencyObject

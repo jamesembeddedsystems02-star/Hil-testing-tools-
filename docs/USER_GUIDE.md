@@ -78,3 +78,7 @@ Do not connect ECU pins, power supplies, actuators or fault-injection relays. Th
 Pull requests and pushes to main still run the repository CI workflow. Publishing a Windows ZIP requires an explicit, unused `build-*` tag or a reviewed version change in `packaging/release-version.txt` on main. Both routes run virtual and Windows GUI checks before publication. A manual package workflow run produces an Actions artifact only.
 
 - [dSPACE workflow and file-format parity audit](DSPACE_WORKFLOW_FILE_FORMAT_AUDIT.md)
+
+### Opening projects with old unqualified DBC mappings
+
+If a saved bare signal name now exists in multiple DBC messages, the native project opens in bus mapping repair mode. In **Bus Manager → Signal mapping**, find the legacy rows and their candidate **Message/Signal** names, select the intended candidate in the **Signal** column, and choose **Mapping → Apply mapping**. Save the project after repair. Until then virtual start and offline sequence execution are blocked, even with the restbus disabled. Saving without applying a repair preserves the unresolved mapping; importing or replacing the DBC is blocked to avoid discarding it accidentally.

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 
 namespace Hil.Desktop;
@@ -258,14 +259,18 @@ internal static class Ui
         DockPanel.SetDock(hideButton, Dock.Right);
         header.Children.Insert(0, hideButton);
 
+        const string dockDragFormat = "GlobalScalarPaneDock";
         Window? floating = null;
+        DockPanel? floatingHost = null;
         Button? dockButton = null;
 
         void Restore()
         {
             if (floating == null) return;
             // WPF controls can have only one visual parent at a time.
+            floatingHost?.Children.Remove(content);
             floating.Content = null;
+            floatingHost = null;
             if (dockButton != null) dock.Children.Remove(dockButton);
             dock.Children.Add(content);
             dockButton = null;
@@ -292,6 +297,33 @@ internal static class Ui
             };
             dock.Children.Add(dockButton);
 
+            // Docking target is the original live pane. Drag a floating pane's
+            // blue handle onto it, or click the placeholder to dock directly.
+            dockButton.AllowDrop = true;
+            pane.AllowDrop = true;
+            void DragDockOver(object? sender, DragEventArgs e)
+            {
+                bool valid = floating != null && e.Data.GetDataPresent(dockDragFormat)
+                    && ReferenceEquals(e.Data.GetData(dockDragFormat), floating);
+                e.Effects = valid ? DragDropEffects.Move : DragDropEffects.None;
+                e.Handled = true;
+            }
+            void DragDockDrop(object? sender, DragEventArgs e)
+            {
+                bool valid = floating != null && e.Data.GetDataPresent(dockDragFormat)
+                    && ReferenceEquals(e.Data.GetData(dockDragFormat), floating);
+                if (valid)
+                {
+                    floating!.Close();
+                    e.Effects = DragDropEffects.Move;
+                    e.Handled = true;
+                }
+            }
+            dockButton.DragOver += DragDockOver;
+            dockButton.Drop += DragDockDrop;
+            pane.DragOver += DragDockOver;
+            pane.Drop += DragDockDrop;
+
             var owner = Window.GetWindow(pane);
             var window = new Window
             {
@@ -299,9 +331,56 @@ internal static class Ui
                 Tag = "GlobalScalarFloatingPane",
                 Width = 780, Height = 530, MinWidth = 380, MinHeight = 250,
                 Background = Brushes.White, DataContext = pane.DataContext,
-                WindowStartupLocation = owner == null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner,
-                Content = content
+                WindowStartupLocation = owner == null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner
             };
+            // An explicit grab handle keeps normal instrument selection and plot dragging
+            // independent from docking gestures. The Dock button is keyboard accessible.
+            var host = new DockPanel();
+            var handleLabel = new TextBlock
+            {
+                Text = "⇄ Drag this bar onto the original pane to dock",
+                Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(8, 0, 10, 0)
+            };
+            var dockNow = new Button
+            {
+                Name = "FloatingDockButton", Content = "Dock now",
+                ToolTip = "Return this live tool pane to its original workspace",
+                Margin = new Thickness(4), Padding = new Thickness(9, 3, 9, 3)
+            };
+            dockNow.Click += (_, _) => window.Close();
+            var handle = new DockPanel
+            {
+                Name = "FloatingPaneDragHandle", Background = Accent, Height = 34,
+                Cursor = Cursors.SizeAll
+            };
+            DockPanel.SetDock(dockNow, Dock.Right);
+            handle.Children.Add(dockNow);
+            handle.Children.Add(handleLabel);
+            Point start = new();
+            bool leftDown = false;
+            handle.PreviewMouseLeftButtonDown += (_, e) =>
+            {
+                if (e.OriginalSource is DependencyObject o &&
+                    (o == dockNow || IsDescendantOf(o, dockNow))) return;
+                start = e.GetPosition(handle);
+                leftDown = true;
+            };
+            handle.PreviewMouseLeftButtonUp += (_, _) => leftDown = false;
+            handle.PreviewMouseMove += (_, e) =>
+            {
+                if (!leftDown || e.LeftButton != MouseButtonState.Pressed) return;
+                var now = e.GetPosition(handle);
+                if (Math.Abs(now.X - start.X) < SystemParameters.MinimumHorizontalDragDistance &&
+                    Math.Abs(now.Y - start.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+                leftDown = false;
+                DragDrop.DoDragDrop(handle, new DataObject(dockDragFormat, window), DragDropEffects.Move);
+            };
+            DockPanel.SetDock(handle, Dock.Top);
+            host.Children.Add(handle);
+            host.Children.Add(content);
+            floatingHost = host;
+            window.Content = host;
             if (owner != null) window.Owner = owner;
             if (TryPaneKey(pane, out var restoreKey))
             {
@@ -334,11 +413,26 @@ internal static class Ui
             floating = window;
             floatButton.Content = "Show";
             dockButton.Click += (_, _) => window.Close();
-            window.Closed += (_, _) => Restore();
+            window.Closed += (_, _) =>
+            {
+                dockButton.DragOver -= DragDockOver;
+                dockButton.Drop -= DragDockDrop;
+                pane.DragOver -= DragDockOver;
+                pane.Drop -= DragDockDrop;
+                Restore();
+            };
             try { window.Show(); }
             catch { Restore(); throw; }
         });
         return pane;
+    }
+
+    static bool IsDescendantOf(DependencyObject element, DependencyObject ancestor)
+    {
+        for (DependencyObject? node = element; node != null;
+             node = VisualTreeHelper.GetParent(node))
+            if (node == ancestor) return true;
+        return false;
     }
 
     public static TextBlock Label(string text, double size = 12, bool bold = false, Brush? color = null) => new()

@@ -22,23 +22,35 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
     readonly ListBox buildLog = new() { FontFamily = Ui.Mono, FontSize = 11.5, BorderThickness = new Thickness(0) };
     readonly TextBlock summary = Ui.Label("", 11.5, color: Ui.Muted);
     readonly TabControl bottom = new();
+    readonly StackPanel propertyPanel = new() { Margin = new Thickness(4) };
+    readonly TextBox propName = Ui.Field(width: 160);
+    readonly ComboBox propType = new() { ItemsSource = FunctionBlock.Types }, propDirection = new() { ItemsSource = new[] { "In", "Out" } },
+        propResource = new(), propPin = new(), propPort = new();
     readonly DataGridComboBoxColumn pinColumn = new() { Header = "Device pin", Width = new DataGridLength(1.2, DataGridLengthUnitType.Star) };
     readonly DataGridComboBoxColumn portColumn = new() { Header = "Model port", Width = new DataGridLength(1.1, DataGridLengthUnitType.Star) };
     SignalChainProject Chain => vm!.Project.Configuration;
 
     public ConfigurationView()
     {
-        var ribbon = Ui.Ribbon(
-            Ui.Group("Signal chain",
-                Ui.Command("Add function", Glyph.Add, AddFunction, "Instantiate a new I/O function block"),
-                Ui.Command("Remove function", Glyph.Delete, RemoveFunction),
-                Ui.Command("Add model port", Glyph.Add, AddPort),
-                Ui.Command("Default application", Glyph.Reset, () => { vm!.Project.Configuration = SignalChainProject.Default(); Rebuild(); })),
-            Ui.Group("Check",
-                Ui.Command("Check conflicts", Glyph.Warning, () => { Validate(); vm?.Log("Conflict check finished."); })),
-            Ui.Group("Build",
-                Ui.Command("Build application", Glyph.Build, Build, "Generate the virtual real-time application (blocked by errors)"),
-                Ui.Command("Save .rta description", Glyph.Save, SaveDescription)));
+        var ribbon = Ui.RibbonTabs(() => vm,
+            ("Home", new[]
+            {
+                Ui.Group("Conflicts",
+                    Ui.Command("Check conflicts", Glyph.Warning, () => { Validate(); vm?.Log("Conflict check finished."); })),
+                Ui.Group("Build",
+                    Ui.Command("Build real-time application", Glyph.Build, Build, "Generate the virtual real-time application (blocked by errors)"),
+                    Ui.Command("Save .rta description", Glyph.Save, SaveDescription))
+            }),
+            ("Signal Chain", new[]
+            {
+                Ui.Group("Function blocks",
+                    Ui.Command("Add function block", Glyph.Add, AddFunction, "Instantiate a new I/O function block"),
+                    Ui.Command("Delete", Glyph.Delete, RemoveFunction)),
+                Ui.Group("Model interface",
+                    Ui.Command("Add model port", Glyph.Add, AddPort)),
+                Ui.Group("Application",
+                    Ui.Command("Default application", Glyph.Reset, () => { vm!.Project.Configuration = SignalChainProject.Default(); Rebuild(); }))
+            }));
 
         functions.Columns.Add(Ui.TextColumn("Function block", nameof(FunctionBlock.Name), 1.2, readOnly: false));
         functions.Columns.Add(new DataGridComboBoxColumn { Header = "Type", ItemsSource = FunctionBlock.Types, SelectedItemBinding = new Binding(nameof(FunctionBlock.Type)), Width = new DataGridLength(0.9, DataGridLengthUnitType.Star) });
@@ -59,7 +71,13 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
 
         var diagramScroll = new ScrollViewer { Content = diagram, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var centre = Ui.Rows(Ui.Pane("Signal chain — global working view", diagramScroll, summary), Ui.Pane("Function blocks (model–function mapping, hardware resources)", functions), 230);
-        Content = Ui.Workspace(ribbon, Ui.Rows(Ui.Columns(Ui.Pane("Project manager", tree), centre, null, 250), Ui.Pane("Conflicts viewer / build", bottom), 170));
+        propType.SelectionChanged += (_, _) => propResource.ItemsSource = SignalChainProject.Resources(propType.SelectedItem as string ?? "");
+        propertyPanel.Children.Add(Ui.Form(("Name", propName), ("Function type", propType), ("Direction", propDirection),
+            ("Hardware resource", propResource), ("External device pin", propPin), ("Model port", propPort)));
+        propertyPanel.Children.Add(Ui.Small("Apply properties", ApplyProperties));
+        propertyPanel.Children.Add(Ui.Label("Select a function block in the signal chain or the table.", 11, color: Ui.Muted));
+        functions.SelectionChanged += (_, _) => ShowProperties();
+        Content = Ui.Workspace(ribbon, Ui.Rows(Ui.Columns(Ui.Pane("Project Manager", tree), centre, Ui.Pane("Properties Browser", new ScrollViewer { Content = propertyPanel }), 250, 270), Ui.Pane("Conflicts Viewer / Build Log", bottom), 170));
         Loaded += (_, _) => Attach();
     }
 
@@ -136,7 +154,7 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         {
             var port = Chain.Ports.FirstOrDefault(p => p.Name == f.ModelPort);
             Box(colDevice, y, w, h, f.DevicePin.Length > 0 ? f.DevicePin.Replace("/", "\n") : "(not wired)", "#ECEFF1", "#78909C", false);
-            Box(colFunction, y, w, h, $"{f.Name}\n{f.Type} · {f.Direction} · {(f.Resource.Length > 0 ? f.Resource : "no resource")}", "#DCE8F5", "#1565C0", bad.Contains(f.Name));
+            Box(colFunction, y, w, h, $"{f.Name}\n{f.Type} · {f.Direction} · {(f.Resource.Length > 0 ? f.Resource : "no resource")}", "#DCE8F5", ReferenceEquals(functions.SelectedItem, f) ? "#0B5CAD" : "#1565C0", bad.Contains(f.Name), f);
             if (port != null)
                 Box(colPort, y, w, h, $"{port.Name}\n{port.Direction} · {port.DataType} → {port.Variable}", port.Direction == "In" ? "#E8F5E9" : "#FFF3E0", port.Direction == "In" ? "#2E7D32" : "#EF6C00", bad.Contains(port.Name));
             else Box(colPort, y, w, h, "(no model port)", "#FAFAFA", "#B0BEC5", false);
@@ -160,14 +178,15 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         Canvas.SetLeft(t, x); Canvas.SetTop(t, 8); diagram.Children.Add(t);
     }
 
-    void Box(double x, double y, double w, double h, string text, string fill, string stroke, bool error)
+    void Box(double x, double y, double w, double h, string text, string fill, string stroke, bool error, object? tag = null)
     {
         var b = new Border
         {
             Width = w, Height = h, Background = Ui.Brush(fill), BorderBrush = error ? Ui.Fail : Ui.Brush(stroke),
-            BorderThickness = new Thickness(error ? 2.5 : 1.2), CornerRadius = new CornerRadius(3),
+            BorderThickness = new Thickness(error ? 2.5 : 1.2), CornerRadius = new CornerRadius(3), Tag = tag,
             Child = new TextBlock { Text = text, FontSize = 11, Margin = new Thickness(6, 4, 6, 4), TextWrapping = TextWrapping.Wrap }
         };
+        if (tag is FunctionBlock f) { b.Cursor = System.Windows.Input.Cursors.Hand; b.MouseLeftButtonDown += (_, _) => functions.SelectedItem = f; }
         Canvas.SetLeft(b, x); Canvas.SetTop(b, y); diagram.Children.Add(b);
     }
 
@@ -176,6 +195,30 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         diagram.Children.Add(new Line { X1 = x1, Y1 = y1, X2 = x2, Y2 = y2, Stroke = Ui.Muted, StrokeThickness = 1.4 });
         double tip = towardsModel ? x2 : x1, dir = towardsModel ? -1 : 1;
         diagram.Children.Add(new Polygon { Fill = Ui.Muted, Points = new PointCollection { new(tip, y2), new(tip + dir * 8, y2 - 4), new(tip + dir * 8, y2 + 4) } });
+    }
+
+    void ShowProperties()
+    {
+        if (functions.SelectedItem is not FunctionBlock f || vm is null) return;
+        propPin.ItemsSource = Chain.Devices.SelectMany(d => d.Pins.Select(p => $"{d.Name}/{p}")).ToList();
+        propPort.ItemsSource = Chain.Ports.Select(p => p.Name).ToList();
+        propName.Text = f.Name; propType.SelectedItem = f.Type; propDirection.SelectedItem = f.Direction;
+        propResource.ItemsSource = SignalChainProject.Resources(f.Type);
+        propResource.SelectedItem = f.Resource; propPin.SelectedItem = f.DevicePin; propPort.SelectedItem = f.ModelPort;
+        Draw(Chain.Validate(vm.Bench.Variables));
+    }
+
+    void ApplyProperties()
+    {
+        if (functions.SelectedItem is not FunctionBlock f) return;
+        string name = propName.Text.Trim();
+        if (name.Length == 0) throw new ArgumentException("Function block name must not be empty.");
+        f.Name = name; f.Type = propType.SelectedItem as string ?? f.Type; f.Direction = propDirection.SelectedItem as string ?? f.Direction;
+        f.Resource = propResource.SelectedItem as string ?? ""; f.DevicePin = propPin.SelectedItem as string ?? ""; f.ModelPort = propPort.SelectedItem as string ?? "";
+        functions.Items.Refresh();
+        Validate();
+        functions.SelectedItem = f;
+        vm!.Log($"Function block '{f.Name}' updated.");
     }
 
     void AddFunction()

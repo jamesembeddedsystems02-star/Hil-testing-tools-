@@ -37,30 +37,46 @@ public sealed class MotionView : UserControl, ISelfCheck
     public MotionView()
     {
         var root=new DockPanel();
-        var bar=new WrapPanel { Margin=new Thickness(4) };
-        void Button(string caption, Action action) {
-            var b=new Button { Content=caption, Margin=new Thickness(3), Padding=new Thickness(9,5,9,5) };
-            b.Click+=(_,_)=>action(); bar.Children.Add(b);
-        }
-        Button("Chase",()=>SetCamera(0)); Button("Driver",()=>SetCamera(1));
-        Button("Overhead",()=>SetCamera(2)); Button("Radar overlay",()=>{showRadar=!showRadar; Refresh();});
-        Button("Run",()=>vm?.Start.Execute(null)); Button("Stop / pause",()=>vm?.Stop.Execute(null));
-        Button("Reset",()=>vm?.Reset.Execute(null));
-        Button("Add car",()=>Insert("Car")); Button("Add pedestrian",()=>Insert("Pedestrian"));
-        Button("Add cone",()=>Insert("Cone")); Button("Add traffic light",()=>Insert("Traffic light"));
-        Button("Crossing scenario",()=>LoadScenario("Pedestrian crossing")); Button("Cut-in scenario",()=>LoadScenario("Cut-in"));
-        Button("Save scene",SaveScene); Button("Open scene",OpenScene);
-        DockPanel.SetDock(bar,Dock.Top);root.Children.Add(bar);
+        // MotionDesk-style ribbon: animation control, observers (cameras), scene objects, scenario.
+        var ribbon=Ui.RibbonTabs(()=>vm,
+            ("Home",new[]
+            {
+                Ui.Group("Animation",
+                    Ui.Command("Play (run)",Glyph.Play,()=>vm?.Start.Execute(null)),
+                    Ui.Command("Pause",Glyph.Pause,()=>vm?.Stop.Execute(null)),
+                    Ui.Command("Reset",Glyph.Reset,()=>vm?.Reset.Execute(null))),
+                Ui.Group("Observer",
+                    Ui.Command("Chase",Glyph.Car,()=>SetCamera(0)),
+                    Ui.Command("Driver",Glyph.Car,()=>SetCamera(1)),
+                    Ui.Command("Overhead",Glyph.Car,()=>SetCamera(2)),
+                    Ui.Command("Radar overlay",Glyph.Network,()=>{showRadar=!showRadar; Refresh();})),
+                Ui.Group("Scenario (model traffic)",
+                    Ui.Command("Crossing scenario",Glyph.Download,()=>LoadScenario("Pedestrian crossing")),
+                    Ui.Command("Cut-in scenario",Glyph.Download,()=>LoadScenario("Cut-in")))
+            }),
+            ("Scene",new[]
+            {
+                Ui.Group("Decorations",
+                    Ui.Command("Add car",Glyph.Add,()=>Insert("Car")),
+                    Ui.Command("Add pedestrian",Glyph.Add,()=>Insert("Pedestrian")),
+                    Ui.Command("Add cone",Glyph.Add,()=>Insert("Cone")),
+                    Ui.Command("Add traffic light",Glyph.Add,()=>Insert("Traffic light"))),
+                Ui.Group("Scene file",
+                    Ui.Command("Save scene",Glyph.Save,SaveScene),
+                    Ui.Command("Open scene",Glyph.Open,OpenScene))
+            }));
+        DockPanel.SetDock(ribbon,Dock.Top);root.Children.Add(ribbon);
+        telemetry.Background=Ui.RibbonBackground;
         DockPanel.SetDock(telemetry,Dock.Bottom);root.Children.Add(telemetry);
         viewport.Camera=camera;
         var sky=new Border { Background=new SolidColorBrush(Color.FromRgb(155,194,218)), Child=viewport, MinHeight=230 };
         var left=new DockPanel { Width=175, Margin=new Thickness(5) };
-        var leftTitle=new TextBlock {Text="Scene explorer",FontWeight=FontWeights.Bold,Margin=new Thickness(4)};
+        var leftTitle=new TextBlock {Text="Scene Explorer",FontWeight=FontWeights.SemiBold,Padding=new Thickness(6,3,6,3),Background=Ui.PaneHeader};
         DockPanel.SetDock(leftTitle,Dock.Top);left.Children.Add(leftTitle);
         left.Children.Add(explorer); DockPanel.SetDock(left,Dock.Left);root.Children.Add(left);
         var props=new StackPanel {Margin=new Thickness(5)};
         var right=new ScrollViewer {Width=220,Content=props,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
-        props.Children.Add(new TextBlock{Text="Object properties",FontWeight=FontWeights.Bold,Margin=new Thickness(4)});
+        props.Children.Add(new TextBlock{Text="Properties",FontWeight=FontWeights.SemiBold,Padding=new Thickness(6,3,6,3),Background=Ui.PaneHeader});
         void Field(string title,Control control){props.Children.Add(new TextBlock{Text=title,Margin=new Thickness(3,6,3,1)});control.Margin=new Thickness(3);props.Children.Add(control);}
         Field("Name",nameBox); Field("Lateral offset X (m)",xBox);Field("Forward offset Z (m, negative ahead)",zBox);
         Field("Heading (deg)",headingBox);Field("Z signal",bindingBox);Field("Signal gain",gainBox);

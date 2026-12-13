@@ -84,6 +84,36 @@ internal static class Ui
         return new Border { Child = panel, Background = RibbonBackground, BorderBrush = Line, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(4, 3, 4, 3) };
     }
 
+    /// <summary>
+    /// Office-style ribbon: a blue File tab (project commands shared by all tools) followed by the tool's own tabs,
+    /// each holding labelled command groups — the layout used by ControlDesk, ConfigurationDesk and AutomationDesk.
+    /// </summary>
+    public static FrameworkElement RibbonTabs(Func<WorkbenchViewModel?> model, params (string Header, FrameworkElement[] Groups)[] tabs)
+    {
+        var tc = new TabControl { Background = RibbonBackground, BorderBrush = Line, BorderThickness = new Thickness(0, 1, 0, 1), Padding = new Thickness(3, 3, 3, 2) };
+        var tabStyle = Application.Current?.TryFindResource("RibbonTabItem") as Style;
+        var fileStyle = Application.Current?.TryFindResource("FileTabItem") as Style;
+        var file = new WrapPanel();
+        file.Children.Add(Group("Project",
+            Command("New project", Glyph.New, () => model()?.NewProject.Execute(null)),
+            Command("Open project", Glyph.Open, () => model()?.OpenProject.Execute(null)),
+            Command("Save project", Glyph.Save, () => model()?.SaveProject.Execute(null)),
+            Command("Save as", Glyph.Save, () => model()?.SaveProjectAs.Execute(null))));
+        file.Children.Add(Group("Platform",
+            Command("Start", Glyph.Play, () => model()?.Start.Execute(null)),
+            Command("Stop", Glyph.Stop, () => model()?.Stop.Execute(null)),
+            Command("Reset", Glyph.Reset, () => model()?.Reset.Execute(null))));
+        tc.Items.Add(new TabItem { Header = "File", Content = file, Style = fileStyle });
+        foreach (var (header, groups) in tabs)
+        {
+            var panel = new WrapPanel();
+            foreach (var g in groups) panel.Children.Add(g);
+            tc.Items.Add(new TabItem { Header = header, Content = panel, Style = tabStyle });
+        }
+        tc.SelectedIndex = tabs.Length > 0 ? 1 : 0;
+        return tc;
+    }
+
     /// <summary>Docked pane with a header bar, like a tool window.</summary>
     public static Border Pane(string title, UIElement content, UIElement? headerExtra = null)
     {
@@ -161,7 +191,7 @@ internal static class Ui
     static void Place(Grid g, UIElement e, int column) { Grid.SetColumn(e, column); g.Children.Add(e); }
 
     /// <summary>Workspace frame: ribbon on top, body below.</summary>
-    public static DockPanel Workspace(Border ribbon, UIElement body)
+    public static DockPanel Workspace(FrameworkElement ribbon, UIElement body)
     {
         var d = new DockPanel { Background = Brush("#EEF2F6") };
         DockPanel.SetDock(ribbon, Dock.Top);

@@ -29,7 +29,10 @@ internal static class Program
         PresentationTraceSources.DataBindingSource.Listeners.Add(new BindingErrorListener());
         PresentationTraceSources.DataBindingSource.Switch.Level = SourceLevels.Error;
 
-        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        // Use the real App so its resources (styles) load exactly as in the shipped application.
+        var app = new App();
+        app.InitializeComponent();
+        app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
         app.DispatcherUnhandledException += (_, e) => { failures.Add("Unhandled UI exception: " + e.Exception); e.Handled = true; };
         try
         {

@@ -12,14 +12,14 @@ namespace Hil.Desktop;
 internal abstract class Instrument : Border
 {
     protected readonly Bench Bench;
-    public InstrumentSpec Spec { get; }
+    public InstrumentSpec Spec { get; set; }
     public event Action<Instrument>? Selected;
     readonly TextBlock caption;
 
     protected Instrument(Bench bench, InstrumentSpec spec, double width, double height)
     {
         Bench = bench; Spec = spec;
-        Width = width; Height = height; Margin = new Thickness(5);
+        Width = width; Height = height;
         Background = Brushes.White; BorderBrush = Ui.Line; BorderThickness = new Thickness(1);
         caption = new TextBlock { Text = string.IsNullOrWhiteSpace(spec.Title) ? spec.Type + ": " + string.Join(", ", spec.Variables.Select(Short)) : spec.Title,
             FontWeight = FontWeights.SemiBold, FontSize = 11.5, Margin = new Thickness(6, 3, 6, 3), TextTrimming = TextTrimming.CharacterEllipsis };

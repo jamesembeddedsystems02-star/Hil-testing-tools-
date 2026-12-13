@@ -36,17 +36,27 @@ public sealed class BusManagerView : UserControl, ISelfCheck
 
     public BusManagerView()
     {
-        var ribbon = Ui.Ribbon(
-            Ui.Group("Communication matrix",
-                Ui.Command("Import DBC", Glyph.Open, ImportDbc),
-                Ui.Command("Sample matrix", Glyph.Reset, () => Load(DbcDatabase.Parse(DbcDatabase.SampleDbc), VirtualCanBus.DefaultMappings()))),
-            Ui.Group("Bus simulation", restbus, pause,
-                Ui.Command("Clear trace", Glyph.Clear, () => { vm?.Bench.Bus.ClearTrace(); traceRows.Clear(); }),
-                Ui.Command("Export ASC", Glyph.Export, ExportAscDialog)),
-            Ui.Group("Mapping",
-                Ui.Command("Add mapping", Glyph.Add, AddMapping),
-                Ui.Command("Remove mapping", Glyph.Delete, RemoveMapping),
-                Ui.Command("Apply mapping", Glyph.Check, ApplyMappings)));
+        var ribbon = Ui.RibbonTabs(() => vm,
+            ("Home", new[]
+            {
+                Ui.Group("Bus simulation", restbus, pause),
+                Ui.Group("Bus monitoring",
+                    Ui.Command("Clear trace", Glyph.Clear, () => { vm?.Bench.Bus.ClearTrace(); traceRows.Clear(); }),
+                    Ui.Command("Export ASC log", Glyph.Export, ExportAscDialog))
+            }),
+            ("Communication Matrix", new[]
+            {
+                Ui.Group("Import",
+                    Ui.Command("Import DBC", Glyph.Open, ImportDbc),
+                    Ui.Command("Sample matrix", Glyph.Reset, () => Load(DbcDatabase.Parse(DbcDatabase.SampleDbc), VirtualCanBus.DefaultMappings())))
+            }),
+            ("Mapping", new[]
+            {
+                Ui.Group("Signal mapping",
+                    Ui.Command("Add mapping", Glyph.Add, AddMapping),
+                    Ui.Command("Delete mapping", Glyph.Delete, RemoveMapping),
+                    Ui.Command("Apply mapping", Glyph.Check, ApplyMappings))
+            }));
         restbus.Checked += (_, _) => SetRestbus(true);
         restbus.Unchecked += (_, _) => SetRestbus(false);
         matrix.SelectedItemChanged += (_, _) => { if (matrix.SelectedItem is TreeViewItem { Tag: DbcSignal s }) { selectedSignal = s; ShowSignal(); } };
@@ -91,7 +101,7 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         var right = new StackPanel();
         right.Children.Add(properties);
         right.Children.Add(busStatus);
-        Content = Ui.Workspace(ribbon, Ui.Columns(Ui.Pane("Communication matrix", matrix), Ui.Pane("VCAN 1 · 500 kbit/s (virtual)", tabs), Ui.Pane("Signal properties", new ScrollViewer { Content = right }), 270, 270));
+        Content = Ui.Workspace(ribbon, Ui.Columns(Ui.Pane("Buses Browser — communication matrix", matrix), Ui.Pane("Bus Configuration · VCAN 1 · 500 kbit/s (virtual)", tabs), Ui.Pane("Properties", new ScrollViewer { Content = right }), 270, 270));
         Loaded += (_, _) => Attach();
     }
 

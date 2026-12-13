@@ -26,49 +26,24 @@
     </Style>
   </Window.Resources>
   <DockPanel>
-    <Menu DockPanel.Dock="Top" Background="#F5F7FA">
-      <MenuItem Header="_File">
-        <MenuItem Header="_New project" Command="{Binding NewProject}"/>
-        <MenuItem Header="_Open project…" Command="{Binding OpenProject}"/>
-        <MenuItem Header="_Save project" Command="{Binding SaveProject}"/>
-        <MenuItem Header="Save project _as…" Command="{Binding SaveProjectAs}"/>
-        <Separator/>
-        <MenuItem Header="E_xit" Click="ExitClick"/>
-      </MenuItem>
-      <MenuItem Header="_Platform">
-        <MenuItem Header="Start measuring (run)" Command="{Binding Start}"/>
-        <MenuItem Header="Stop" Command="{Binding Stop}"/>
-        <MenuItem Header="Reset platform" Command="{Binding Reset}"/>
-        <Separator/>
-        <MenuItem Header="Start recording" Command="{Binding StartRecording}"/>
-        <MenuItem Header="Stop recording" Command="{Binding StopRecording}"/>
-      </MenuItem>
-      <MenuItem Header="_Tools">
-        <MenuItem Header="Home" Command="{x:Static NavigationCommands.GoToPage}" CommandParameter="0"/>
-        <MenuItem Header="Configuration (signal chain, build)" Command="{x:Static NavigationCommands.GoToPage}" CommandParameter="1"/>
-        <MenuItem Header="Measurement (instruments, recorder, calibration)" Command="{x:Static NavigationCommands.GoToPage}" CommandParameter="2"/>
-        <MenuItem Header="Automation (sequences, reports)" Command="{x:Static NavigationCommands.GoToPage}" CommandParameter="3"/>
-        <MenuItem Header="Scenario (parameter sets, maneuvers, traffic)" Command="{x:Static NavigationCommands.GoToPage}" CommandParameter="4"/>
-        <MenuItem Header="Motion (3D animation)" Command="{x:Static NavigationCommands.GoToPage}" CommandParameter="5"/>
-        <MenuItem Header="Bus Manager (DBC, restbus, monitor)" Command="{x:Static NavigationCommands.GoToPage}" CommandParameter="6"/>
-      </MenuItem>
-      <MenuItem Header="_Test">
-        <MenuItem Header="Run model regression suite" Command="{Binding Test}"/>
-        <MenuItem Header="Export regression CSV" Command="{Binding Export}"/>
-      </MenuItem>
-    </Menu>
 
-    <Border DockPanel.Dock="Top" Background="#193451" Padding="12,6">
+    <Border DockPanel.Dock="Top" Background="#FFFFFF" BorderBrush="#C5CFDA" BorderThickness="0,0,0,1" Padding="6,2">
       <DockPanel>
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-          <Border Style="{StaticResource Badge}"><TextBlock Foreground="White" Text="{Binding ApplicationName, StringFormat='Application: {0}'}"/></Border>
-          <Border Style="{StaticResource Badge}"><TextBlock Foreground="White" Text="{Binding ScenarioName, StringFormat='Scenario: {0}'}"/></Border>
-          <Border Style="{StaticResource Badge}"><TextBlock Foreground="White" FontWeight="SemiBold" Text="{Binding RunState}"/></Border>
-          <Border Style="{StaticResource Badge}"><TextBlock Foreground="White" Text="{Binding VirtualTime, StringFormat='t = {0:F2} s'}"/></Border>
+          <TextBlock Foreground="#5B6775" Margin="8,0" Text="{Binding ApplicationName, StringFormat='Application: {0}.rta'}"/>
+          <TextBlock Foreground="#5B6775" Margin="8,0" Text="{Binding ScenarioName, StringFormat='Scenario: {0}'}"/>
+          <Border Background="#0B5CAD" CornerRadius="2" Padding="8,1" Margin="6,0"><TextBlock Foreground="White" FontWeight="SemiBold" Text="{Binding RunState}"/></Border>
         </StackPanel>
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-          <TextBlock Foreground="White" FontSize="16" FontWeight="SemiBold" Text="Global Scalar HIL Testing Setup"/>
-          <TextBlock Foreground="#C9DAEC" Margin="14,3,0,0" Text="{Binding ProjectTitle}"/>
+          <!-- Quick access toolbar -->
+          <Button ToolTip="New project" Command="{Binding NewProject}" Padding="5,1" Margin="0,0,2,0" Background="Transparent" BorderThickness="0"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8A5;" Foreground="#0B5CAD"/></Button>
+          <Button ToolTip="Open project" Command="{Binding OpenProject}" Padding="5,1" Margin="0,0,2,0" Background="Transparent" BorderThickness="0"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8E5;" Foreground="#0B5CAD"/></Button>
+          <Button ToolTip="Save project" Command="{Binding SaveProject}" Padding="5,1" Margin="0,0,8,0" Background="Transparent" BorderThickness="0"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE74E;" Foreground="#0B5CAD"/></Button>
+          <Button ToolTip="Start platform" Command="{Binding Start}" Padding="5,1" Margin="0,0,2,0" Background="Transparent" BorderThickness="0"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE768;" Foreground="#1E7D32"/></Button>
+          <Button ToolTip="Stop platform" Command="{Binding Stop}" Padding="5,1" Margin="0,0,2,0" Background="Transparent" BorderThickness="0"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE71A;" Foreground="#C62828"/></Button>
+          <Button ToolTip="Reset platform" Command="{Binding Reset}" Padding="5,1" Margin="0,0,12,0" Background="Transparent" BorderThickness="0"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE72C;" Foreground="#0B5CAD"/></Button>
+          <TextBlock FontWeight="SemiBold" Text="Global Scalar HIL Testing Setup" VerticalAlignment="Center"/>
+          <TextBlock Foreground="#5B6775" Margin="10,0,0,0" VerticalAlignment="Center" Text="{Binding ProjectTitle}"/>
         </StackPanel>
       </DockPanel>
     </Border>
@@ -89,65 +64,17 @@
       <StatusBarItem Content="{Binding BusState}"/>
     </StatusBar>
 
-    <Grid Margin="4">
+    <Grid Margin="0">
       <Grid.RowDefinitions>
         <RowDefinition Height="*" MinHeight="300"/>
         <RowDefinition Height="5"/>
-        <RowDefinition Height="110" MinHeight="40"/>
+        <RowDefinition Height="96" MinHeight="40"/>
       </Grid.RowDefinitions>
       <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="190" MinWidth="140"/>
-        <ColumnDefinition Width="5"/>
         <ColumnDefinition Width="*"/>
       </Grid.ColumnDefinitions>
 
-      <Border Grid.Row="0" Grid.RowSpan="3" BorderBrush="#C5CFDA" BorderThickness="1" Background="#F8FAFC">
-        <DockPanel>
-          <TextBlock DockPanel.Dock="Top" Text="Toolchain explorer" FontWeight="SemiBold" Background="#E4EAF1" Padding="8,4"/>
-          <Border DockPanel.Dock="Bottom" Margin="6" Padding="6" Background="White" BorderBrush="#C5CFDA" BorderThickness="1">
-            <StackPanel>
-              <TextBlock Text="Platform" FontWeight="SemiBold"/>
-              <TextBlock Text="Virtual (VEOS-like), 20 ms task" Foreground="#5B6775" TextWrapping="Wrap" FontSize="11"/>
-              <WrapPanel Margin="0,6,0,0">
-                <Button Content="Run" Command="{Binding Start}" Margin="0,0,4,0"/>
-                <Button Content="Stop" Command="{Binding Stop}" Margin="0,0,4,0"/>
-                <Button Content="Reset" Command="{Binding Reset}"/>
-              </WrapPanel>
-              <TextBlock Margin="0,6,0,0" FontSize="11" Text="{Binding Mode, StringFormat='Mode: {0}'}"/>
-              <TextBlock FontSize="11" Text="{Binding EgoKph, StringFormat='Ego: {0:F1} km/h'}"/>
-              <TextBlock FontSize="11" Text="{Binding Gap, StringFormat='Gap: {0:F1} m'}"/>
-            </StackPanel>
-          </Border>
-          <ScrollViewer VerticalScrollBarVisibility="Auto">
-            <StackPanel Margin="2,4">
-              <Button Style="{StaticResource ToolButton}" Command="{x:Static NavigationCommands.GoToPage}" CommandParameter="0">
-                <StackPanel><TextBlock FontWeight="SemiBold" Text="Home"/><TextBlock FontSize="11" Foreground="#5B6775" Text="Workflow overview"/></StackPanel>
-              </Button>
-              <Button Style="{StaticResource ToolButton}" Command="{x:Static NavigationCommands.GoToPage}" CommandParameter="1">
-                <StackPanel><TextBlock FontWeight="SemiBold" Text="Configuration"/><TextBlock FontSize="11" Foreground="#5B6775" Text="Signal chain · build"/></StackPanel>
-              </Button>
-              <Button Style="{StaticResource ToolButton}" Command="{x:Static NavigationCommands.GoToPage}" CommandParameter="2">
-                <StackPanel><TextBlock FontWeight="SemiBold" Text="Measurement"/><TextBlock FontSize="11" Foreground="#5B6775" Text="Instruments · recorder · calibration"/></StackPanel>
-              </Button>
-              <Button Style="{StaticResource ToolButton}" Command="{x:Static NavigationCommands.GoToPage}" CommandParameter="3">
-                <StackPanel><TextBlock FontWeight="SemiBold" Text="Automation"/><TextBlock FontSize="11" Foreground="#5B6775" Text="Sequences · reports"/></StackPanel>
-              </Button>
-              <Button Style="{StaticResource ToolButton}" Command="{x:Static NavigationCommands.GoToPage}" CommandParameter="4">
-                <StackPanel><TextBlock FontWeight="SemiBold" Text="Scenario"/><TextBlock FontSize="11" Foreground="#5B6775" Text="Maneuvers · traffic · faults"/></StackPanel>
-              </Button>
-              <Button Style="{StaticResource ToolButton}" Command="{x:Static NavigationCommands.GoToPage}" CommandParameter="5">
-                <StackPanel><TextBlock FontWeight="SemiBold" Text="Motion"/><TextBlock FontSize="11" Foreground="#5B6775" Text="3D animation"/></StackPanel>
-              </Button>
-              <Button Style="{StaticResource ToolButton}" Command="{x:Static NavigationCommands.GoToPage}" CommandParameter="6">
-                <StackPanel><TextBlock FontWeight="SemiBold" Text="Bus Manager"/><TextBlock FontSize="11" Foreground="#5B6775" Text="DBC · restbus · monitor"/></StackPanel>
-              </Button>
-            </StackPanel>
-          </ScrollViewer>
-        </DockPanel>
-      </Border>
-      <GridSplitter Grid.Row="0" Grid.RowSpan="3" Grid.Column="1" Width="5" HorizontalAlignment="Stretch" Background="Transparent"/>
-
-      <TabControl x:Name="Workspaces" Grid.Row="0" Grid.Column="2" SelectedIndex="0" Padding="0">
+      <TabControl x:Name="Workspaces" Grid.Row="0" Grid.Column="0" SelectedIndex="0" Padding="0" Margin="4,4,4,0" ItemContainerStyle="{StaticResource ToolTabItem}" BorderBrush="#C5CFDA">
         <TabItem Header="Home">
           <ScrollViewer VerticalScrollBarVisibility="Auto" Background="White">
             <StackPanel Margin="24,18" MaxWidth="1100" HorizontalAlignment="Left">
@@ -181,18 +108,18 @@
             </StackPanel>
           </ScrollViewer>
         </TabItem>
-        <TabItem Header="Configuration"><local:ConfigurationView/></TabItem>
-        <TabItem Header="Measurement"><local:MeasurementView/></TabItem>
-        <TabItem Header="Automation"><local:AutomationView/></TabItem>
-        <TabItem Header="Scenario"><local:ScenarioView/></TabItem>
-        <TabItem Header="Motion"><local:MotionView/></TabItem>
-        <TabItem Header="Bus Manager"><local:BusManagerView/></TabItem>
+        <TabItem Header="Configuration · signal chain"><local:ConfigurationView/></TabItem>
+        <TabItem Header="Measurement · instruments"><local:MeasurementView/></TabItem>
+        <TabItem Header="Automation · test sequences"><local:AutomationView/></TabItem>
+        <TabItem Header="Scenario · maneuvers"><local:ScenarioView/></TabItem>
+        <TabItem Header="Motion · 3D"><local:MotionView/></TabItem>
+        <TabItem Header="Bus Manager · CAN"><local:BusManagerView/></TabItem>
       </TabControl>
 
-      <GridSplitter Grid.Row="1" Grid.Column="2" Height="5" HorizontalAlignment="Stretch" Background="Transparent"/>
-      <Border Grid.Row="2" Grid.Column="2" BorderBrush="#C5CFDA" BorderThickness="1" Background="White">
+      <GridSplitter Grid.Row="1" Grid.Column="0" Height="5" HorizontalAlignment="Stretch" Background="Transparent"/>
+      <Border Grid.Row="2" Grid.Column="0" Margin="4,0,4,2" BorderBrush="#C5CFDA" BorderThickness="1" Background="White">
         <DockPanel>
-          <TextBlock DockPanel.Dock="Top" Text="Message viewer" FontWeight="SemiBold" Background="#E4EAF1" Padding="8,3"/>
+          <TextBlock DockPanel.Dock="Top" Text="Message Viewer" FontWeight="SemiBold" Background="#E4EAF1" Padding="8,3"/>
           <ListBox ItemsSource="{Binding Messages}" FontFamily="Consolas" FontSize="11.5" BorderThickness="0"/>
         </DockPanel>
       </Border>

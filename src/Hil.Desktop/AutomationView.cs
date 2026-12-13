@@ -30,27 +30,38 @@ public sealed class AutomationView : UserControl, ISelfCheck
     readonly TabControl resultTabs = new();
     readonly Dictionary<string, SequenceResult> results = new();
     TestSequence? current;
+    readonly StackPanel builderFlowEnds = new();
 
     public AutomationView()
     {
-        var ribbon = Ui.Ribbon(
-            Ui.Group("Project",
-                Ui.Command("New sequence", Glyph.New, NewSequence),
-                Ui.Command("Duplicate", Glyph.Copy, Duplicate),
-                Ui.Command("Delete", Glyph.Delete, DeleteSequence),
-                Ui.Command("Import", Glyph.Open, Import),
-                Ui.Command("Export", Glyph.Save, Export)),
-            Ui.Group("Sequence",
-                Ui.Command("Move up", Glyph.Up, () => Move(-1)),
-                Ui.Command("Move down", Glyph.Down, () => Move(1)),
-                Ui.Command("Remove block", Glyph.Delete, RemoveBlock)),
-            Ui.Group("Execution",
-                Ui.Command("Run sequence", Glyph.Play, RunCurrent),
-                Ui.Command("Run all", Glyph.Play, RunAll),
-                Ui.Command("Regression suite", Glyph.Check, () => { vm?.RunRegression(); resultTabs.SelectedIndex = 1; }, "Run the built-in model regression tests")),
-            Ui.Group("Report",
-                Ui.Command("HTML report", Glyph.Report, ReportDialog),
-                Ui.Command("Regression CSV", Glyph.Export, () => vm?.Export.Execute(null))));
+        var ribbon = Ui.RibbonTabs(() => vm,
+            ("Home", new[]
+            {
+                Ui.Group("Execution",
+                    Ui.Command("Execute", Glyph.Play, RunCurrent, "Execute the selected sequence on the offline platform"),
+                    Ui.Command("Execute all", Glyph.Play, RunAll),
+                    Ui.Command("Regression suite", Glyph.Check, () => { vm?.RunRegression(); resultTabs.SelectedIndex = 1; }, "Run the built-in model regression tests")),
+                Ui.Group("Report",
+                    Ui.Command("Generate report", Glyph.Report, ReportDialog),
+                    Ui.Command("Regression CSV", Glyph.Export, () => vm?.Export.Execute(null)))
+            }),
+            ("Project", new[]
+            {
+                Ui.Group("Sequences",
+                    Ui.Command("New sequence", Glyph.New, NewSequence),
+                    Ui.Command("Duplicate", Glyph.Copy, Duplicate),
+                    Ui.Command("Delete", Glyph.Delete, DeleteSequence)),
+                Ui.Group("Exchange",
+                    Ui.Command("Import", Glyph.Open, Import),
+                    Ui.Command("Export", Glyph.Save, Export))
+            }),
+            ("Sequence", new[]
+            {
+                Ui.Group("Blocks",
+                    Ui.Command("Move up", Glyph.Up, () => Move(-1)),
+                    Ui.Command("Move down", Glyph.Down, () => Move(1)),
+                    Ui.Command("Delete block", Glyph.Delete, RemoveBlock))
+            }));
 
         // Library: one button per block type (click adds after the selected block).
         var library = new StackPanel();
@@ -65,7 +76,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
             library.Children.Add(LibraryButton(k));
         library.Children.Add(Ui.Label("Model (ModelDesk)", 11, true, Ui.Muted));
         library.Children.Add(LibraryButton(BlockKind.LoadScenario));
-        var left = Ui.Rows(Ui.Pane("Project manager", project), Ui.Pane("Library", new ScrollViewer { Content = library }), 330);
+        var left = Ui.Rows(Ui.Pane("Project Manager", project), Ui.Pane("Library Browser", new ScrollViewer { Content = library }), 330);
 
         builder.SelectionChanged += (_, _) => ShowBlock();
         project.SelectedItemChanged += (_, _) => { if (project.SelectedItem is TreeViewItem { Tag: TestSequence s }) Open(s); };
@@ -76,6 +87,11 @@ public sealed class AutomationView : UserControl, ISelfCheck
         var centre = new DockPanel();
         DockPanel.SetDock(builderHeader, Dock.Top);
         centre.Children.Add(builderHeader);
+        var start = new TextBlock { Text = "▶ Start · Serial", Foreground = Ui.Muted, Margin = new Thickness(26, 4, 0, 0), FontWeight = FontWeights.SemiBold };
+        DockPanel.SetDock(start, Dock.Top);
+        centre.Children.Add(start);
+        DockPanel.SetDock(builderFlowEnds, Dock.Bottom);
+        centre.Children.Add(builderFlowEnds);
         centre.Children.Add(builder);
 
         var props = new StackPanel();
@@ -102,8 +118,8 @@ public sealed class AutomationView : UserControl, ISelfCheck
         resultTabs.Items.Add(new TabItem { Header = "Sequence results", Content = sequenceResultPanel });
         resultTabs.Items.Add(new TabItem { Header = "Model regression suite", Content = regression });
 
-        var top = Ui.Columns(left, Ui.Pane("Sequence builder", centre), Ui.Pane("Block properties", new ScrollViewer { Content = props }), 250, 300);
-        Content = Ui.Workspace(ribbon, Ui.Rows(top, Ui.Pane("Results browser", resultTabs), 230));
+        var top = Ui.Columns(left, Ui.Pane("Sequence Builder", centre), Ui.Pane("Properties", new ScrollViewer { Content = props }), 250, 300);
+        Content = Ui.Workspace(ribbon, Ui.Rows(top, Ui.Pane("Result Browser", resultTabs), 230));
         Loaded += (_, _) => Attach();
     }
 
@@ -158,22 +174,30 @@ public sealed class AutomationView : UserControl, ISelfCheck
         if (s != null && results.TryGetValue(s.Name, out var r)) ShowResult(r);
     }
 
+    /// <summary>Draws the sequence as a vertical flow of blocks inside a Serial container, from Start to End.</summary>
     void RenderBlocks(int select)
     {
         builder.Items.Clear();
+        builderFlowEnds.Clear();
         if (current is null) return;
         for (int i = 0; i < current.Blocks.Count; i++)
         {
             var b = current.Blocks[i];
-            var row = new DockPanel { Margin = new Thickness(2) };
-            var number = new TextBlock { Text = (i + 1).ToString(), Width = 24, Foreground = Ui.Muted, VerticalAlignment = VerticalAlignment.Center };
-            var tag = new Border { Background = KindBrush(b.Kind), CornerRadius = new CornerRadius(3), Padding = new Thickness(6, 1, 6, 1), Width = 92,
-                Child = new TextBlock { Text = Pretty(b.Kind), Foreground = Brushes.White, FontSize = 11 } };
-            var desc = new TextBlock { Text = b.Describe(), Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
-            row.Children.Add(number); row.Children.Add(tag); row.Children.Add(desc);
-            builder.Items.Add(new Border { Child = row, BorderBrush = Ui.Line, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(4), Background = Brushes.White });
+            var row = new DockPanel();
+            var number = new TextBlock { Text = (i + 1).ToString(), Width = 22, Foreground = Ui.Muted, VerticalAlignment = VerticalAlignment.Center };
+            var tag = new Border { Background = KindBrush(b.Kind), CornerRadius = new CornerRadius(3, 0, 0, 3), Padding = new Thickness(6, 4, 6, 4), Width = 96,
+                Child = new TextBlock { Text = Pretty(b.Kind), Foreground = Brushes.White, FontSize = 11, FontWeight = FontWeights.SemiBold } };
+            var desc = new TextBlock { Text = b.Describe(), Margin = new Thickness(8, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+            var card = new Border { BorderBrush = KindBrush(b.Kind), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(3), Background = Brushes.White, MaxWidth = 640, HorizontalAlignment = HorizontalAlignment.Left };
+            var inner = new DockPanel(); inner.Children.Add(tag); inner.Children.Add(desc); card.Child = inner;
+            var connector = new StackPanel();
+            connector.Children.Add(new Border { Width = 2, Height = 10, Background = Ui.Muted, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(68, 0, 0, 0) });
+            connector.Children.Add(card);
+            row.Children.Add(number); row.Children.Add(connector);
+            builder.Items.Add(row);
         }
         builder.SelectedIndex = Math.Min(select, builder.Items.Count - 1);
+        builderFlowEnds.Add(new TextBlock { Text = current.Blocks.Count == 0 ? "Empty sequence — add blocks from the Library Browser" : $"■ End of Serial ({current.Blocks.Count} blocks)", Foreground = Ui.Muted, Margin = new Thickness(26, 4, 0, 4) });
     }
 
     static Brush KindBrush(BlockKind k) => k switch

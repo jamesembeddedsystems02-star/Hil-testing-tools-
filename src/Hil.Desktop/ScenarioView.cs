@@ -33,19 +33,27 @@ public sealed class ScenarioView : UserControl, ISelfCheck
 
     public ScenarioView()
     {
-        var ribbon = Ui.Ribbon(
-            Ui.Group("Scenario",
-                Ui.Command("New", Glyph.New, NewScenario),
-                Ui.Command("Duplicate", Glyph.Copy, Duplicate),
-                Ui.Command("Delete", Glyph.Delete, Delete),
-                Ui.Command("Import", Glyph.Open, Import),
-                Ui.Command("Export", Glyph.Save, Export)),
-            Ui.Group("Edit",
-                Ui.Command("Apply changes", Glyph.Check, () => Apply(true), "Validate and store the edited scenario in the project")),
-            Ui.Group("Simulation",
-                Ui.Command("Download", Glyph.Download, Download, "Validate, store and download to the platform (resets it)"),
-                Ui.Command("Download & run", Glyph.Play, () => { Download(); vm?.Start.Execute(null); })),
-            Ui.Group("Online control", leadSlider, leadValue, onlineRadar));
+        var ribbon = Ui.RibbonTabs(() => vm,
+            ("Home", new[]
+            {
+                Ui.Group("Simulation",
+                    Ui.Command("Download", Glyph.Download, Download, "Validate, store and download to the platform (resets it)"),
+                    Ui.Command("Download & start", Glyph.Play, () => { Download(); vm?.Start.Execute(null); }),
+                    Ui.Command("Stop", Glyph.Stop, () => vm?.Stop.Execute(null))),
+                Ui.Group("Edit",
+                    Ui.Command("Apply changes", Glyph.Check, () => Apply(true), "Validate and store the edited scenario in the project")),
+                Ui.Group("Online control", leadSlider, leadValue, onlineRadar)
+            }),
+            ("Scenario", new[]
+            {
+                Ui.Group("Scenarios",
+                    Ui.Command("New", Glyph.New, NewScenario),
+                    Ui.Command("Duplicate", Glyph.Copy, Duplicate),
+                    Ui.Command("Delete", Glyph.Delete, Delete)),
+                Ui.Group("Exchange",
+                    Ui.Command("Import", Glyph.Open, Import),
+                    Ui.Command("Export", Glyph.Save, Export))
+            }));
 
         leadSlider.ValueChanged += (_, e) => { if (!updating && vm != null) vm.LeadKph = e.NewValue; };
         onlineRadar.Checked += (_, _) => { if (!updating && vm != null) vm.RadarValid = true; };
@@ -90,7 +98,7 @@ public sealed class ScenarioView : UserControl, ISelfCheck
         preview.Children.Add(status);
         profile.SizeChanged += (_, _) => DrawPreview();
 
-        Content = Ui.Workspace(ribbon, Ui.Columns(Ui.Pane("Scenarios (project)", list), Ui.Pane("Scenario editor", tabs), Ui.Pane("Preview", new ScrollViewer { Content = preview }), 230, 380));
+        Content = Ui.Workspace(ribbon, Ui.Columns(Ui.Pane("Project Navigator — scenarios", list), Ui.Pane("Scenario Editor", tabs), Ui.Pane("Scenario Preview", new ScrollViewer { Content = preview }), 230, 380));
         Loaded += (_, _) => Attach();
     }
 

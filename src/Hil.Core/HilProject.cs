@@ -4,8 +4,8 @@ using Hil.Core.Bus;
 
 namespace Hil.Core;
 
-/// <summary>Instrument on a measurement layout (ControlDesk-style).</summary>
-public sealed record InstrumentSpec(string Type, IReadOnlyList<string> Variables, string Title = "");
+/// <summary>Instrument on a measurement layout (ControlDesk-style). X/Y = position on the layout canvas (-1 = auto).</summary>
+public sealed record InstrumentSpec(string Type, IReadOnlyList<string> Variables, string Title = "", double X = -1, double Y = -1);
 
 /// <summary>
 /// One project file (*.gshil) holding the whole experiment, like a dSPACE project/experiment:
@@ -30,14 +30,14 @@ public sealed class HilProject
 
     public static List<InstrumentSpec> DefaultLayout() => new()
     {
-        new("Time Plotter", new[] { "Plant/EgoSpeed", "Environment/LeadSpeed" }, "Speeds"),
-        new("Time Plotter", new[] { "Environment/Gap", "Sensor/Radar/TTC" }, "Distance and TTC"),
-        new("Gauge", new[] { "Plant/EgoSpeed" }),
-        new("Display", new[] { "ACC/AccelRequest" }),
-        new("Display", new[] { "ACC/Mode" }),
-        new("Lamp", new[] { "ACC/AebActive" }),
-        new("Slider", new[] { "Environment/LeadSpeed" }),
-        new("Check Button", new[] { "Environment/RadarSensorOk" }),
+        new("Time Plotter", new[] { "Plant/EgoSpeed", "Environment/LeadSpeed" }, "Speeds", 10, 10),
+        new("Time Plotter", new[] { "Environment/Gap", "Sensor/Radar/TTC" }, "Distance and TTC", 510, 10),
+        new("Gauge", new[] { "Plant/EgoSpeed" }, "", 10, 260),
+        new("Display", new[] { "ACC/AccelRequest" }, "", 230, 260),
+        new("Display", new[] { "ACC/Mode" }, "", 230, 370),
+        new("Lamp", new[] { "ACC/AebActive" }, "", 430, 260),
+        new("Slider", new[] { "Environment/LeadSpeed" }, "", 630, 260),
+        new("Check Button", new[] { "Environment/RadarSensorOk" }, "", 630, 370),
     };
 
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true, Converters = { new JsonStringEnumConverter() } };

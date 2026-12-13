@@ -68,8 +68,11 @@ public sealed class AutomationView : UserControl, ISelfCheck
         library.Children.Add(Ui.Label("Main library", 11, true, Ui.Muted));
         foreach (var k in new[] { BlockKind.Comment, BlockKind.Wait, BlockKind.Log })
             library.Children.Add(LibraryButton(k));
+        library.Children.Add(Ui.Label("Control flow", 11, true, Ui.Muted));
+        foreach (var k in new[] { BlockKind.If, BlockKind.Else, BlockKind.Loop })
+            library.Children.Add(LibraryButton(k));
         library.Children.Add(Ui.Label("Platform access (XIL MAPort)", 11, true, Ui.Muted));
-        foreach (var k in new[] { BlockKind.Write, BlockKind.WaitUntil })
+        foreach (var k in new[] { BlockKind.Write, BlockKind.Ramp, BlockKind.WaitUntil })
             library.Children.Add(LibraryButton(k));
         library.Children.Add(Ui.Label("Evaluation", 11, true, Ui.Muted));
         foreach (var k in new[] { BlockKind.Check, BlockKind.CheckWhile })
@@ -132,7 +135,8 @@ public sealed class AutomationView : UserControl, ISelfCheck
 
     static string Pretty(BlockKind k) => k switch
     {
-        BlockKind.WaitUntil => "Wait until", BlockKind.CheckWhile => "Check while", BlockKind.LoadScenario => "Load scenario", _ => k.ToString()
+        BlockKind.WaitUntil => "Wait until", BlockKind.CheckWhile => "Check while", BlockKind.LoadScenario => "Load scenario",
+        BlockKind.EndIf => "End if", BlockKind.EndLoop => "End loop", BlockKind.Ramp => "Ramp (stimulus)", _ => k.ToString()
     };
 
     void Attach()
@@ -180,10 +184,12 @@ public sealed class AutomationView : UserControl, ISelfCheck
         builder.Items.Clear();
         builderFlowEnds.Children.Clear();
         if (current is null) return;
+        var depths = SequenceRunner.Depths(current.Blocks);
+        var structure = SequenceRunner.Structure(current.Blocks).Error;
         for (int i = 0; i < current.Blocks.Count; i++)
         {
             var b = current.Blocks[i];
-            var row = new DockPanel();
+            var row = new DockPanel { Margin = new Thickness(depths[i] * 28, 0, 0, 0) };
             var number = new TextBlock { Text = (i + 1).ToString(), Width = 22, Foreground = Ui.Muted, VerticalAlignment = VerticalAlignment.Center };
             var tag = new Border { Background = KindBrush(b.Kind), CornerRadius = new CornerRadius(3, 0, 0, 3), Padding = new Thickness(6, 4, 6, 4), Width = 96,
                 Child = new TextBlock { Text = Pretty(b.Kind), Foreground = Brushes.White, FontSize = 11, FontWeight = FontWeights.SemiBold } };
@@ -198,6 +204,8 @@ public sealed class AutomationView : UserControl, ISelfCheck
         }
         builder.SelectedIndex = Math.Min(select, builder.Items.Count - 1);
         builderFlowEnds.Children.Add(new TextBlock { Text = current.Blocks.Count == 0 ? "Empty sequence — add blocks from the Library Browser" : $"■ End of Serial ({current.Blocks.Count} blocks)", Foreground = Ui.Muted, Margin = new Thickness(26, 4, 0, 4) });
+        if (structure is { } e)
+            builderFlowEnds.Children.Add(new TextBlock { Text = $"⚠ Block {e.Index + 1}: {e.Message}", Foreground = Ui.Fail, Margin = new Thickness(26, 0, 0, 4) });
     }
 
     static Brush KindBrush(BlockKind k) => k switch
@@ -205,6 +213,8 @@ public sealed class AutomationView : UserControl, ISelfCheck
         BlockKind.Check or BlockKind.CheckWhile => Ui.Brush("#2E7D32"),
         BlockKind.Write or BlockKind.WaitUntil => Ui.Brush("#1565C0"),
         BlockKind.LoadScenario => Ui.Brush("#6A1B9A"),
+        BlockKind.If or BlockKind.Else or BlockKind.EndIf or BlockKind.Loop or BlockKind.EndLoop => Ui.Brush("#B26A00"),
+        BlockKind.Ramp => Ui.Brush("#00838F"),
         BlockKind.Comment => Ui.Brush("#78909C"),
         _ => Ui.Brush("#455A64")
     };
@@ -231,8 +241,12 @@ public sealed class AutomationView : UserControl, ISelfCheck
             Value = Read(value, "Value"), Time = Read(time, "Time"), Tolerance = Read(tolerance, "Tolerance"),
             Text = k == BlockKind.LoadScenario ? scenario.Text.Trim() : text.Text
         };
-        if (k is BlockKind.Write or BlockKind.WaitUntil or BlockKind.Check or BlockKind.CheckWhile or BlockKind.Log && !vm!.Bench.Variables.Contains(b.Variable))
+        if (k is BlockKind.Write or BlockKind.WaitUntil or BlockKind.Check or BlockKind.CheckWhile or BlockKind.Log or BlockKind.If or BlockKind.Ramp && !vm!.Bench.Variables.Contains(b.Variable))
             throw new ArgumentException($"Unknown variable '{b.Variable}'. Pick one from the list.");
+        if (k is BlockKind.Write or BlockKind.Ramp && !vm!.Bench.Variables[b.Variable].Writable)
+            throw new ArgumentException($"'{b.Variable}' is read-only; pick an input or parameter.");
+        if (k == BlockKind.Loop && (b.Value < 0 || b.Value > SequenceRunner.MaxLoopCount || b.Value != Math.Round(b.Value)))
+            throw new ArgumentException($"Loop count (Value) must be a whole number 0..{SequenceRunner.MaxLoopCount}.");
         if (k == BlockKind.LoadScenario && vm!.Project.Scenarios.All(s => s.Name != b.Text))
             throw new ArgumentException($"Unknown scenario '{b.Text}'.");
         int i = builder.SelectedIndex;
@@ -244,13 +258,18 @@ public sealed class AutomationView : UserControl, ISelfCheck
     void AddBlock(BlockKind k)
     {
         if (current is null) return;
-        var b = new TestBlock { Kind = k, Operator = ">=", Time = k is BlockKind.Wait or BlockKind.WaitUntil or BlockKind.CheckWhile ? 5 : 0 };
+        var b = new TestBlock { Kind = k, Operator = ">=", Time = k is BlockKind.Wait or BlockKind.WaitUntil or BlockKind.CheckWhile or BlockKind.Ramp ? 5 : 0 };
         if (k is BlockKind.Write) { b.Variable = "Environment/LeadSpeed"; b.Value = 30; }
-        if (k is BlockKind.WaitUntil or BlockKind.Check or BlockKind.CheckWhile or BlockKind.Log) { b.Variable = "Environment/Gap"; b.Value = 5; }
+        if (k is BlockKind.WaitUntil or BlockKind.Check or BlockKind.CheckWhile or BlockKind.Log or BlockKind.If) { b.Variable = "Environment/Gap"; b.Value = 5; }
+        if (k is BlockKind.Loop) b.Value = 3;
+        if (k is BlockKind.Ramp) { b.Variable = "Environment/LeadSpeed"; b.Value = 30; }
         if (k is BlockKind.LoadScenario) b.Text = vm!.Project.Scenarios[0].Name;
         if (k is BlockKind.Comment) b.Text = "Describe the test step";
         int at = builder.SelectedIndex < 0 ? current.Blocks.Count : builder.SelectedIndex + 1;
         current.Blocks.Insert(at, b);
+        // Containers are inserted with their closing block, as in AutomationDesk.
+        if (k == BlockKind.If) current.Blocks.Insert(at + 1, new TestBlock { Kind = BlockKind.EndIf });
+        if (k == BlockKind.Loop) current.Blocks.Insert(at + 1, new TestBlock { Kind = BlockKind.EndLoop });
         RenderBlocks(at);
     }
 
@@ -393,6 +412,18 @@ public sealed class AutomationView : UserControl, ISelfCheck
         RunCurrent();
         yield return $"edited sequence {current!.Name}: {results[current.Name].Verdict} (expected Failed)";
         if (results[current.Name].Verdict != Verdict.Failed) throw new InvalidOperationException("Failing check was not reported.");
+        DeleteSequence();
+        NewSequence();
+        builder.SelectedIndex = 0;
+        AddBlock(BlockKind.Loop);                       // Loop + End loop after "Load scenario"
+        builder.SelectedIndex = 1;
+        kind.SelectedItem = BlockKind.Loop; value.Text = "2"; time.Text = "0"; ApplyBlock();
+        builder.SelectedIndex = 1;
+        AddBlock(BlockKind.Ramp);                       // inside the loop
+        RunCurrent();
+        var loopResult = results[current!.Name];
+        yield return $"UI-built loop sequence: {loopResult.Verdict}, {loopResult.VirtualDuration:F1} s virtual ({current.Blocks.Count} blocks, depth of ramp = {SequenceRunner.Depths(current.Blocks)[2]})";
+        if (loopResult.Verdict == Verdict.Error || Math.Abs(loopResult.VirtualDuration - 10) > 1e-6) throw new InvalidOperationException("Loop/Ramp did not execute as built.");
         DeleteSequence();
         string file = Ui.TempFile("selfcheck-report.html");
         WriteReport(file);

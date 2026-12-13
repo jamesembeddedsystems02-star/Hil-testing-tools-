@@ -83,6 +83,20 @@ public static partial class VirtualTestSuite
             return (r.SampleCount == 11 && Math.Abs(r.Time[^1] - 1) < 1e-9 && csv.StartsWith("time[s],\"Plant/EgoSpeed [km/h]\"", StringComparison.Ordinal),
                 $"samples={r.SampleCount}; channels={r.Channels.Count}");
         });
+        Test("REC-002", "Recorder start trigger with pre-trigger and automatic stop", () =>
+        {
+            var b = new Bench();
+            b.Recorder.Trigger = new RecorderTrigger("Environment/Gap", "<", 30);
+            b.Recorder.PreTrigger = 1; b.Recorder.StopAfter = 2;
+            b.Recorder.Start();
+            bool armed = b.Recorder.IsArmed;
+            b.Run(20);
+            var r = b.Recorder.Last;
+            double t0 = b.Recorder.TriggerTime ?? -1;
+            bool ok = armed && !b.Recorder.IsRecording && r != null && t0 > 0
+                      && Math.Abs(r.Time[0] - (t0 - 1)) < 0.021 && Math.Abs(r.Time[^1] - (t0 + 2)) < 0.021;
+            return (ok, $"trigger at {F(t0)} s; recorded {F(r?.Time[0] ?? -1)} … {F(r?.Time[^1] ?? -1)} s ({r?.SampleCount} samples)");
+        });
         Test("MDF-001", "MF4 export structure (ID, HD, DG/CG/CN, DT size)", () =>
         {
             var b = new Bench(); b.Recorder.Start(); b.Run(2); var r = b.Recorder.Stop();
@@ -175,6 +189,25 @@ public static partial class VirtualTestSuite
             var report = SequenceRunner.HtmlReport(new[] { SequenceRunner.Run(back[0]) });
             return (SequenceRunner.ToJson(back) == json && report.Contains("Passed", StringComparison.Ordinal) && report.Contains("<svg", StringComparison.Ordinal),
                 $"{back.Count} sequences; report {report.Length} chars");
+        });
+        Test("AUT-004", "Control flow: If/Else branches, Loop count, Ramp stimulus, structure errors", () =>
+        {
+            TestBlock B(BlockKind k, string v = "", string op = "==", double x = 0, double t = 0) => new() { Kind = k, Variable = v, Operator = op, Value = x, Time = t };
+            var seq = new TestSequence { Name = "cf", Blocks =
+            {
+                B(BlockKind.Loop, x: 3), B(BlockKind.Wait, t: 1), B(BlockKind.EndLoop),
+                B(BlockKind.If, "Simulation/Time", ">=", 3), B(BlockKind.Log, "Simulation/Time"), B(BlockKind.Else), B(BlockKind.Check, "Plant/EgoSpeed", ">", 999), B(BlockKind.EndIf),
+                B(BlockKind.Ramp, "ACC/SetSpeed", x: 60, t: 2), B(BlockKind.Check, "ACC/SetSpeed", "==", 60, 0)
+            }};
+            var r = SequenceRunner.Run(seq);
+            bool time = Math.Abs(r.VirtualDuration - 5) < 1e-6;             // 3 × 1 s loop + 2 s ramp
+            bool branch = r.Blocks.Any(b => b.Block.StartsWith("If ", StringComparison.Ordinal) && b.Evidence.Contains("then", StringComparison.Ordinal))
+                          && r.Blocks.All(b => !b.Block.StartsWith("Check Plant", StringComparison.Ordinal));
+            var bad1 = SequenceRunner.Structure(new[] { B(BlockKind.Else) }).Error;
+            var bad2 = SequenceRunner.Structure(new[] { B(BlockKind.Loop, x: 2), B(BlockKind.Wait, t: 1) }).Error;
+            var bad3 = SequenceRunner.Run(new TestSequence { Name = "u", Blocks = { B(BlockKind.If, "Plant/EgoSpeed", ">", 0), B(BlockKind.EndLoop) } });
+            return (r.Verdict == Verdict.Passed && time && branch && bad1 != null && bad2 != null && bad3.Verdict == Verdict.Error,
+                $"verdict={r.Verdict}; t={F(r.VirtualDuration)} s; then-branch={branch}; errors: '{bad1?.Message}', '{bad2?.Message}'");
         });
         Test("CFG-002", "Default signal chain has no conflicts and builds", () =>
         {

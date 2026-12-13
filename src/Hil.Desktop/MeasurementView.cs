@@ -12,8 +12,9 @@ namespace Hil.Desktop;
 
 /// <summary>
 /// Measurement workspace arranged like ControlDesk: Project Manager and Variable Browser (left),
-/// layout canvas with freely placed instruments (centre), Instrument Selector and Properties (right),
-/// calibration working page and Measurement Data Pool (bottom). Instruments are bound to variables by path.
+/// layouts as document tabs with freely placed instruments (centre), Instrument Selector and editable
+/// instrument Properties (right), calibration working page, measurement configuration (trigger) and
+/// Measurement Data Pool (bottom). Instruments are bound to variables by path.
 /// </summary>
 public sealed class MeasurementView : UserControl, ISelfCheck
 {
@@ -22,14 +23,24 @@ public sealed class MeasurementView : UserControl, ISelfCheck
     readonly TreeView projectTree = new() { BorderThickness = new Thickness(0) };
     readonly ListView variables = new() { SelectionMode = SelectionMode.Extended, BorderThickness = new Thickness(0) };
     readonly TextBox filter = new() { Margin = new Thickness(4) };
-    readonly Canvas layout = new() { Width = 1000, Height = 520 };
+    readonly TabControl layoutTabs = new();
+    readonly Dictionary<string, Canvas> canvases = new();
     readonly List<Instrument> instruments = new();
     readonly ListBox selector = new() { BorderThickness = new Thickness(0) };
-    readonly ComboBox raster = new() { ItemsSource = new[] { "20 ms", "100 ms", "500 ms" }, SelectedIndex = 0, Width = 80, Margin = new Thickness(2, 14, 2, 2), ToolTip = "Recorder raster" };
     readonly DataGrid calibration = Ui.Table(readOnly: false);
     readonly DataGrid measurementData = Ui.Table();
     readonly TextBlock recorderStatus = Ui.Label("Recorder idle", 12);
-    readonly TextBlock properties = Ui.Label("Select an instrument on the layout.", 11.5);
+    readonly TabControl bottom = new();
+    // Measurement configuration (recorder)
+    readonly ComboBox raster = new() { ItemsSource = new[] { "20 ms", "100 ms", "500 ms" }, SelectedIndex = 0 };
+    readonly CheckBox triggerOn = new() { Content = "Start on trigger condition", VerticalAlignment = VerticalAlignment.Center };
+    readonly ComboBox triggerVariable = new() { IsEditable = true };
+    readonly ComboBox triggerOperator = new() { ItemsSource = SequenceRunner.Operators, SelectedItem = "<" };
+    readonly TextBox triggerValue = Ui.Field("30"), preTrigger = Ui.Field("1"), stopAfter = Ui.Field("0");
+    // Instrument properties
+    readonly TextBlock propInfo = Ui.Label("Select an instrument on the layout.", 11.5);
+    readonly TextBox propTitle = Ui.Field(width: 170), propYMin = Ui.Field(width: 70), propYMax = Ui.Field(width: 70);
+    readonly TextBox layoutName = new() { Width = 110, Margin = new Thickness(2, 14, 2, 2), ToolTip = "Name for New layout / Rename" };
     readonly List<VariableRow> rows = new();
     readonly List<ParameterRow> parameters = new();
     readonly List<RecordingRow> recordings = new();
@@ -48,10 +59,11 @@ public sealed class MeasurementView : UserControl, ISelfCheck
                     Ui.Command("Stop", Glyph.Stop, () => vm?.Stop.Execute(null)),
                     Ui.Command("Reset", Glyph.Reset, () => vm?.Reset.Execute(null))),
                 Ui.Group("Recorder",
-                    Ui.Command("Start recording", Glyph.Record, StartRecording),
+                    Ui.Command("Start recording", Glyph.Record, StartRecording, "Start (or arm, when a trigger is configured) the recorder"),
                     Ui.Command("Stop recording", Glyph.Stop, () => vm?.StopRecording.Execute(null)),
-                    raster),
+                    Ui.Command("Configure", Glyph.Settings, () => bottom.SelectedIndex = 1, "Measurement configuration: raster, trigger, duration")),
                 Ui.Group("Measurement data",
+                    Ui.Command("Show recording", Glyph.Chart, ShowRecording, "Display the selected recording with a measurement cursor"),
                     Ui.Command("Export MF4", Glyph.Export, () => ExportDialog("mf4")),
                     Ui.Command("Export CSV", Glyph.Export, () => ExportDialog("csv")))
             }),
@@ -60,9 +72,13 @@ public sealed class MeasurementView : UserControl, ISelfCheck
                 Ui.Group("Instruments",
                     Ui.Command("Add instrument", Glyph.Add, AddInstrumentForSelection, "Add the instrument chosen in the Instrument Selector for the selected variables"),
                     Ui.Command("Delete", Glyph.Delete, RemoveSelected)),
-                Ui.Group("Layout",
-                    Ui.Command("Arrange", Glyph.Settings, Arrange, "Arrange instruments on the grid"),
-                    Ui.Command("Default layout", Glyph.Reset, () => LoadLayout(HilProject.DefaultLayout())))
+                Ui.Group("Layouts", layoutName,
+                    Ui.Command("New layout", Glyph.New, NewLayout),
+                    Ui.Command("Rename", Glyph.Settings, RenameLayout),
+                    Ui.Command("Delete layout", Glyph.Delete, DeleteLayout)),
+                Ui.Group("Arrange",
+                    Ui.Command("Arrange", Glyph.Settings, Arrange, "Arrange the instruments of this layout on the grid"),
+                    Ui.Command("Default layouts", Glyph.Reset, () => LoadLayout(HilProject.DefaultLayout())))
             }),
             ("Calibration", new[]
             {
@@ -90,17 +106,7 @@ public sealed class MeasurementView : UserControl, ISelfCheck
         browser.Children.Add(variables);
         var left = Ui.Rows(Ui.Pane("Project Manager", projectTree), Ui.Pane("Variable Browser", browser), 330);
 
-        // Layout canvas with dotted grid; instruments are placed and dragged freely.
-        var dots = new DrawingBrush(new GeometryDrawing(Ui.Brush("#C9D2DC"), null, new EllipseGeometry(new Point(0.5, 0.5), 0.7, 0.7)))
-        { TileMode = TileMode.Tile, Viewport = new Rect(0, 0, GridStep, GridStep), ViewportUnits = BrushMappingMode.Absolute, Viewbox = new Rect(0, 0, GridStep, GridStep), ViewboxUnits = BrushMappingMode.Absolute };
-        dots.Freeze();
-        layout.Background = dots;
-        layout.MouseMove += DragMove;
-        layout.MouseLeftButtonUp += (_, _) => EndDrag();
-        var layoutTabs = new TabControl();
-        layoutTabs.Items.Add(new TabItem { Header = "Layout: ACC measurement", Content = new ScrollViewer { Content = layout, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Background = Brushes.White } });
-
-        // Calibration (working page) and Measurement Data Pool
+        // Calibration (working page)
         calibration.Columns.Add(Ui.TextColumn("Parameter", nameof(ParameterRow.Path), 1.6));
         calibration.Columns.Add(new DataGridTextColumn
         {
@@ -111,28 +117,43 @@ public sealed class MeasurementView : UserControl, ISelfCheck
         calibration.Columns.Add(Ui.TextColumn("Unit", nameof(ParameterRow.Unit), 0.5));
         calibration.Columns.Add(Ui.TextColumn("Description", nameof(ParameterRow.Description), 2));
         calibration.ItemsSource = parameters;
+
+        // Measurement configuration
+        var config = new StackPanel { Orientation = Orientation.Horizontal };
+        config.Children.Add(Ui.Form(("Raster", raster), ("Stop after [s] (0 = manual)", stopAfter)));
+        config.Children.Add(Ui.Form(("", triggerOn), ("Trigger variable", triggerVariable), ("Condition", triggerOperator), ("Value", triggerValue), ("Pre-trigger [s]", preTrigger)));
+        triggerVariable.Width = 220;
+
+        // Measurement Data Pool
         measurementData.Columns.Add(Ui.TextColumn("Recording", nameof(RecordingRow.Name), 1.2));
         measurementData.Columns.Add(Ui.TextColumn("Samples", nameof(RecordingRow.Samples), 0.6));
         measurementData.Columns.Add(Ui.TextColumn("Variables", nameof(RecordingRow.Channels), 0.6));
-        measurementData.Columns.Add(Ui.TextColumn("Duration [s]", nameof(RecordingRow.Duration), 0.6));
+        measurementData.Columns.Add(Ui.TextColumn("Time [s]", nameof(RecordingRow.Range), 0.9));
         measurementData.Columns.Add(Ui.TextColumn("Scenario", nameof(RecordingRow.Scenario), 1.2));
         measurementData.ItemsSource = recordings;
+        measurementData.MouseDoubleClick += (_, _) => Ui.Safe(ShowRecording);
         var dataPanel = new DockPanel();
         DockPanel.SetDock(recorderStatus, Dock.Top);
         dataPanel.Children.Add(recorderStatus);
         dataPanel.Children.Add(measurementData);
-        var bottom = new TabControl();
         bottom.Items.Add(new TabItem { Header = "Calibration — working page", Content = calibration });
+        bottom.Items.Add(new TabItem { Header = "Measurement configuration", Content = new ScrollViewer { Content = config } });
         bottom.Items.Add(new TabItem { Header = "Measurement Data Pool", Content = dataPanel });
 
         // Instrument Selector and Properties
         foreach (var t in HilProject.InstrumentTypes) selector.Items.Add(t);
         selector.SelectedIndex = 0;
         selector.MouseDoubleClick += (_, _) => Ui.Safe(AddInstrumentForSelection);
-        var right = Ui.Rows(Ui.Pane("Instrument Selector", selector), Ui.Pane("Properties", new ScrollViewer { Content = properties }), 260);
+        var props = new StackPanel();
+        props.Children.Add(propInfo);
+        props.Children.Add(Ui.Form(("Title", propTitle), ("Y axis min", propYMin), ("Y axis max", propYMax)));
+        props.Children.Add(Ui.Small("Apply properties", ApplyInstrumentProperties));
+        props.Children.Add(Ui.Label("Leave Y min/max empty for automatic scaling (Time Plotter).", 11, color: Ui.Muted));
+        var right = Ui.Rows(Ui.Pane("Instrument Selector", selector), Ui.Pane("Properties", new ScrollViewer { Content = props }), 330);
 
-        var centre = Ui.Rows(layoutTabs, Ui.Pane("Variable editor / data", bottom), 210);
-        Content = Ui.Workspace(ribbon, Ui.Columns(left, centre, right, 290, 230));
+        layoutTabs.SelectionChanged += (_, e) => { if (e.Source == layoutTabs) BuildTree(); };
+        var centre = Ui.Rows(layoutTabs, Ui.Pane("Variable editor / measurement", bottom), 210);
+        Content = Ui.Workspace(ribbon, Ui.Columns(left, centre, right, 290, 240));
         Loaded += (_, _) => Attach();
     }
 
@@ -141,6 +162,8 @@ public sealed class MeasurementView : UserControl, ISelfCheck
         if (vm != null || DataContext is not WorkbenchViewModel model) { RefreshAll(); return; }
         vm = model;
         foreach (var v in vm.Bench.Variables.All) rows.Add(new VariableRow(v));
+        triggerVariable.ItemsSource = vm.Bench.Variables.All.Select(v => v.Path).ToList();
+        triggerVariable.Text = "Environment/Gap";
         ApplyFilter();
         BuildParameters();
         LoadLayout(vm.Project.Layout);
@@ -184,7 +207,8 @@ public sealed class MeasurementView : UserControl, ISelfCheck
         platforms.Items.Add(platform);
         platforms.Items.Add(N($"VCAN 1 (bus monitoring) — {vm.Bench.Bus.Database.Messages.Count} messages", false));
         var layouts = N("Layouts");
-        layouts.Items.Add(N($"ACC measurement ({instruments.Count} instruments)", false));
+        foreach (var name in canvases.Keys)
+            layouts.Items.Add(N($"{name} ({instruments.Count(i => i.Spec.Layout == name)} instruments){(name == ActiveLayout ? "  ◄" : "")}", false));
         var dataSets = N("Data Sets");
         int changed = parameters.Count(p => p.IsChanged);
         dataSets.Items.Add(N("Reference page (read-only)", false));
@@ -206,91 +230,167 @@ public sealed class MeasurementView : UserControl, ISelfCheck
             lastSeen = rec.Last;
             recordings.Insert(0, new RecordingRow($"Recording_{recordings.Count + 1:000}", rec.Last, vm.Bench.Scenario.Name));
             measurementData.Items.Refresh();
+            measurementData.SelectedIndex = 0;
+            if (!rec.IsRecording) vm.Log($"Recording finished: {rec.Last.SampleCount} samples ({(rec.TriggerTime is { } tt ? $"trigger at {tt:F2} s" : "manual")}).");
             BuildTree();
         }
-        string state = $"{vm.IsRunning}|{instruments.Count}|{parameters.Count(p => p.IsChanged)}|{vm.Bench.ApplicationName}";
+        string state = $"{vm.IsRunning}|{instruments.Count}|{parameters.Count(p => p.IsChanged)}|{vm.Bench.ApplicationName}|{canvases.Count}";
         if (state != lastState) { lastState = state; BuildTree(); }
         if (!IsVisible) return;
         foreach (var r in rows) r.Update();
         foreach (var i in instruments) i.Refresh();
         foreach (var p in parameters) p.Update();
-        recorderStatus.Text = rec.IsRecording
-            ? $"● Recording {rec.Channels.Count} variables · {rec.SampleCount} samples · {rec.Duration:F1} s · raster {rec.Downsample * 20} ms"
-            : $"Recorder idle · {recordings.Count} recording(s) in the data pool — select one and use Home ▸ Export";
+        recorderStatus.Text = rec.IsArmed
+            ? $"◌ Armed — waiting for {rec.Trigger!.Variable} {rec.Trigger.Operator} {Ui.Num(rec.Trigger.Value)} (pre-trigger {Ui.Num(rec.PreTrigger)} s)"
+            : rec.IsRecording
+                ? $"● Recording {rec.Channels.Count} variables · {rec.SampleCount} samples · {rec.Duration:F1} s · raster {rec.Downsample * 20} ms{(rec.StopAfter > 0 ? $" · stops after {Ui.Num(rec.StopAfter)} s" : "")}"
+                : $"Recorder idle · {recordings.Count} recording(s) — double-click one to display it";
         recorderStatus.Foreground = rec.IsRecording ? Ui.Fail : Ui.Muted;
+    }
+
+    // ---------- Layouts ----------
+    string ActiveLayout => (layoutTabs.SelectedItem as TabItem)?.Tag as string ?? canvases.Keys.FirstOrDefault() ?? "Layout 1";
+
+    Canvas CanvasFor(string name)
+    {
+        if (canvases.TryGetValue(name, out var existing)) return existing;
+        var dots = new DrawingBrush(new GeometryDrawing(Ui.Brush("#C9D2DC"), null, new EllipseGeometry(new Point(0.5, 0.5), 0.7, 0.7)))
+        { TileMode = TileMode.Tile, Viewport = new Rect(0, 0, GridStep, GridStep), ViewportUnits = BrushMappingMode.Absolute, Viewbox = new Rect(0, 0, GridStep, GridStep), ViewboxUnits = BrushMappingMode.Absolute };
+        dots.Freeze();
+        var canvas = new Canvas { Width = 1000, Height = 520, Background = dots };
+        canvas.MouseMove += (_, e) => DragMove(canvas, e);
+        canvas.MouseLeftButtonUp += (_, _) => EndDrag(canvas);
+        canvases[name] = canvas;
+        layoutTabs.Items.Add(new TabItem
+        {
+            Header = "Layout: " + name, Tag = name,
+            Content = new ScrollViewer { Content = canvas, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Background = Brushes.White }
+        });
+        return canvas;
     }
 
     void LoadLayout(IEnumerable<InstrumentSpec> specs)
     {
         if (vm is null) return;
-        layout.Children.Clear(); instruments.Clear(); selected = null;
-        foreach (var s in specs) Ui.Safe(() => Add(s));
+        foreach (var c in canvases.Values) c.Children.Clear();
+        canvases.Clear(); layoutTabs.Items.Clear(); instruments.Clear(); selected = null;
+        var list = specs.ToList();
+        foreach (var name in list.Select(s => s.Layout).Distinct()) CanvasFor(name);
+        if (canvases.Count == 0) CanvasFor("Layout 1");
+        foreach (var s in list) Ui.Safe(() => Add(s));
+        layoutTabs.SelectedIndex = 0;
         StoreLayout();
+        ShowProperties();
+    }
+
+    void NewLayout()
+    {
+        string name = layoutName.Text.Trim();
+        if (name.Length == 0) { int n = canvases.Count + 1; while (canvases.ContainsKey($"Layout {n}")) n++; name = $"Layout {n}"; }
+        if (canvases.ContainsKey(name)) throw new ArgumentException($"A layout named '{name}' already exists.");
+        CanvasFor(name);
+        layoutTabs.SelectedIndex = layoutTabs.Items.Count - 1;
+        vm?.Log($"Layout '{name}' created.");
+        BuildTree();
+    }
+
+    void RenameLayout()
+    {
+        string oldName = ActiveLayout, name = layoutName.Text.Trim();
+        if (name.Length == 0) throw new ArgumentException("Type the new layout name in the box first.");
+        if (canvases.ContainsKey(name)) throw new ArgumentException($"A layout named '{name}' already exists.");
+        var specs = instruments.Select(i => i.Spec.Layout == oldName ? i.Spec with { Layout = name } : i.Spec).ToList();
+        var order = canvases.Keys.Select(k => k == oldName ? name : k).ToList();
+        LoadLayout(order.SelectMany(l => specs.Where(s => s.Layout == l)));
+        foreach (var l in order) CanvasFor(l);   // keep layouts that have no instruments
+        layoutTabs.SelectedIndex = order.IndexOf(name);
+        StoreLayout();
+        vm?.Log($"Layout '{oldName}' renamed to '{name}'.");
+    }
+
+    void DeleteLayout()
+    {
+        if (canvases.Count <= 1) { vm?.Log("An experiment needs at least one layout."); return; }
+        string name = ActiveLayout;
+        foreach (var i in instruments.Where(i => i.Spec.Layout == name).ToList()) instruments.Remove(i);
+        canvases.Remove(name);
+        layoutTabs.Items.Remove(layoutTabs.Items.OfType<TabItem>().First(t => (string)t.Tag == name));
+        layoutTabs.SelectedIndex = 0;
+        selected = null; ShowProperties();
+        StoreLayout();
+        vm?.Log($"Layout '{name}' deleted.");
     }
 
     void Add(InstrumentSpec spec)
     {
+        var canvas = CanvasFor(spec.Layout);
         var i = Instrument.Create(vm!.Bench, spec);
-        if (spec.X < 0 || spec.Y < 0) { var (x, y) = FreeSpot(i.Width, i.Height); i.Spec = spec with { X = x, Y = y }; }
+        if (spec.X < 0 || spec.Y < 0) { var (x, y) = FreeSpot(spec.Layout, i.Width, i.Height); i.Spec = spec with { X = x, Y = y }; }
         Canvas.SetLeft(i, i.Spec.X); Canvas.SetTop(i, i.Spec.Y);
         i.Selected += Select;
-        i.MouseLeftButtonDown += (_, e) => BeginDrag(i, e);
+        i.MouseLeftButtonDown += (_, e) => BeginDrag(i, canvas, e);
         var menu = new ContextMenu();
         var remove = new MenuItem { Header = "Delete instrument" };
         remove.Click += (_, _) => { Select(i); RemoveSelected(); };
         menu.Items.Add(remove);
         i.ContextMenu = menu;
         instruments.Add(i);
-        layout.Children.Add(i);
+        canvas.Children.Add(i);
         i.Clear();
-        GrowCanvas();
+        GrowCanvas(spec.Layout);
     }
 
-    (double X, double Y) FreeSpot(double w, double h)
+    (double X, double Y) FreeSpot(string layout, double w, double h)
     {
+        var others = instruments.Where(i => i.Spec.Layout == layout).ToList();
         for (double y = GridStep; y < 4000; y += GridStep * 2)
-            for (double x = GridStep; x + w < Math.Max(layout.Width, 1000); x += GridStep * 2)
+            for (double x = GridStep; x + w < 1000; x += GridStep * 2)
             {
                 var r = new Rect(x, y, w, h);
-                if (instruments.All(i => !r.IntersectsWith(new Rect(i.Spec.X - 4, i.Spec.Y - 4, i.Width + 8, i.Height + 8)))) return (x, y);
+                if (others.All(i => !r.IntersectsWith(new Rect(i.Spec.X - 4, i.Spec.Y - 4, i.Width + 8, i.Height + 8)))) return (x, y);
             }
         return (GridStep, GridStep);
     }
 
-    void GrowCanvas()
+    void GrowCanvas(string layout)
     {
-        layout.Width = Math.Max(1000, instruments.Select(i => i.Spec.X + i.Width).DefaultIfEmpty(0).Max() + 40);
-        layout.Height = Math.Max(520, instruments.Select(i => i.Spec.Y + i.Height).DefaultIfEmpty(0).Max() + 40);
+        var c = CanvasFor(layout);
+        var list = instruments.Where(i => i.Spec.Layout == layout).ToList();
+        c.Width = Math.Max(1000, list.Select(i => i.Spec.X + i.Width).DefaultIfEmpty(0).Max() + 40);
+        c.Height = Math.Max(520, list.Select(i => i.Spec.Y + i.Height).DefaultIfEmpty(0).Max() + 40);
     }
 
-    void BeginDrag(Instrument i, MouseButtonEventArgs e)
+    void BeginDrag(Instrument i, Canvas canvas, MouseButtonEventArgs e)
     {
         Select(i);
-        dragging = true; dragStart = e.GetPosition(layout); dragLeft = i.Spec.X; dragTop = i.Spec.Y;
-        layout.CaptureMouse();
+        dragging = true; dragStart = e.GetPosition(canvas); dragLeft = i.Spec.X; dragTop = i.Spec.Y;
+        canvas.CaptureMouse();
     }
 
-    void DragMove(object sender, MouseEventArgs e)
+    void DragMove(Canvas canvas, MouseEventArgs e)
     {
         if (!dragging || selected is null) return;
-        var p = e.GetPosition(layout);
+        var p = e.GetPosition(canvas);
         double x = Math.Max(0, Math.Round((dragLeft + p.X - dragStart.X) / GridStep) * GridStep), y = Math.Max(0, Math.Round((dragTop + p.Y - dragStart.Y) / GridStep) * GridStep);
         Canvas.SetLeft(selected, x); Canvas.SetTop(selected, y);
         selected.Spec = selected.Spec with { X = x, Y = y };
     }
 
-    void EndDrag()
+    void EndDrag(Canvas canvas)
     {
         if (!dragging) return;
-        dragging = false; layout.ReleaseMouseCapture();
-        GrowCanvas(); StoreLayout(); ShowProperties();
+        dragging = false; canvas.ReleaseMouseCapture();
+        if (selected != null) GrowCanvas(selected.Spec.Layout);
+        StoreLayout(); ShowProperties();
     }
 
     void Arrange()
     {
-        var specs = instruments.Select(i => i.Spec with { X = -1, Y = -1 }).ToList();
+        string layout = ActiveLayout;
+        var specs = instruments.Select(i => i.Spec.Layout == layout ? i.Spec with { X = -1, Y = -1 } : i.Spec).ToList();
         LoadLayout(specs);
-        vm?.Log("Layout arranged.");
+        layoutTabs.SelectedIndex = canvases.Keys.ToList().IndexOf(layout);
+        vm?.Log($"Layout '{layout}' arranged.");
     }
 
     void Select(Instrument i)
@@ -302,10 +402,28 @@ public sealed class MeasurementView : UserControl, ISelfCheck
 
     void ShowProperties()
     {
-        if (selected is null || vm is null) { properties.Text = "Select an instrument on the layout."; return; }
+        if (selected is null || vm is null) { propInfo.Text = "Select an instrument on the layout."; propTitle.Text = propYMin.Text = propYMax.Text = ""; return; }
         var s = selected.Spec;
         var vars = s.Variables.Select(p => vm.Bench.Variables[p]).Select(v => $"• {v.Path} [{v.Unit}] {(v.Writable ? "(writable)" : "(read-only)")}");
-        properties.Text = $"Instrument: {s.Type}\nTitle: {(s.Title.Length > 0 ? s.Title : "(automatic)")}\nPosition: {s.X:0}, {s.Y:0}\nSize: {selected.Width:0} × {selected.Height:0}\n\nConnected variables:\n{string.Join("\n", vars)}";
+        propInfo.Text = $"Instrument: {s.Type}\nLayout: {s.Layout}\nPosition: {s.X:0}, {s.Y:0} · size {selected.Width:0} × {selected.Height:0}\nConnected variables:\n{string.Join("\n", vars)}";
+        propTitle.Text = s.Title;
+        propYMin.Text = s.YMin is double lo ? Ui.Num(lo) : "";
+        propYMax.Text = s.YMax is double hi ? Ui.Num(hi) : "";
+    }
+
+    void ApplyInstrumentProperties()
+    {
+        if (selected is null) return;
+        double? Read(TextBox box, string label) => box.Text.Trim().Length == 0 ? null : Ui.TryParse(box.Text, out var v) ? v : throw new FormatException($"{label}: enter a number or leave empty.");
+        double? lo = Read(propYMin, "Y axis min"), hi = Read(propYMax, "Y axis max");
+        if (lo.HasValue != hi.HasValue || (lo.HasValue && hi <= lo)) throw new ArgumentException("Give both Y min and Y max (min < max), or leave both empty.");
+        var spec = selected.Spec with { Title = propTitle.Text.Trim(), YMin = lo, YMax = hi };
+        var canvas = CanvasFor(spec.Layout);
+        canvas.Children.Remove(selected); instruments.Remove(selected); selected = null;
+        Add(spec);
+        Select(instruments[^1]);
+        StoreLayout();
+        vm?.Log($"{spec.Type} properties applied.");
     }
 
     void AddInstrumentForSelection()
@@ -314,45 +432,66 @@ public sealed class MeasurementView : UserControl, ISelfCheck
         var paths = variables.SelectedItems.OfType<VariableRow>().Select(r => r.Path).ToList();
         if (paths.Count == 0) { vm.Log("Select one or more variables in the Variable Browser first."); return; }
         string type = selector.SelectedItem as string ?? "Display";
-        if (type == "Time Plotter") Add(new InstrumentSpec(type, paths.Take(4).ToList()));
-        else foreach (var p in paths) Add(new InstrumentSpec(type, new[] { p }));
+        string layout = ActiveLayout;
+        if (type == "Time Plotter") Add(new InstrumentSpec(type, paths.Take(4).ToList(), Layout: layout));
+        else foreach (var p in paths) Add(new InstrumentSpec(type, new[] { p }, Layout: layout));
         StoreLayout();
-        vm.Log($"{type} added for {string.Join(", ", paths)}.");
+        vm.Log($"{type} added to '{layout}' for {string.Join(", ", paths)}.");
     }
 
     void RemoveSelected()
     {
         if (selected is null) return;
-        layout.Children.Remove(selected); instruments.Remove(selected); selected = null;
+        CanvasFor(selected.Spec.Layout).Children.Remove(selected); instruments.Remove(selected); selected = null;
         ShowProperties();
         StoreLayout();
     }
 
     void StoreLayout() { if (vm != null) vm.Project.Layout = instruments.Select(i => i.Spec).ToList(); }
 
+    // ---------- Recorder ----------
     void StartRecording()
     {
         if (vm is null) return;
         var rec = vm.Bench.Recorder;
+        double Read(TextBox box, string label) => Ui.TryParse(box.Text, out var v) ? v : throw new FormatException($"{label}: enter a number.");
         rec.Downsample = raster.SelectedIndex switch { 1 => 5, 2 => 25, _ => 1 };
+        rec.StopAfter = Read(stopAfter, "Stop after");
+        rec.PreTrigger = triggerOn.IsChecked == true ? Read(preTrigger, "Pre-trigger") : 0;
+        rec.Trigger = triggerOn.IsChecked == true
+            ? new RecorderTrigger(triggerVariable.Text.Trim(), triggerOperator.SelectedItem as string ?? "<", Read(triggerValue, "Trigger value"))
+            : null;
+        if (rec.Trigger != null && !vm.Bench.Variables.Contains(rec.Trigger.Variable)) throw new ArgumentException($"Unknown trigger variable '{rec.Trigger.Variable}'.");
         var channels = instruments.SelectMany(i => i.Spec.Variables).Distinct().ToList();
         rec.Channels.Clear();
         rec.Channels.AddRange(channels.Count > 0 ? channels : Recorder.DefaultChannels);
         vm.StartRecording.Execute(null);
-        if (!vm.IsRunning) vm.Log("Recorder armed — start the platform to capture data.");
+        if (rec.Trigger != null) vm.Log($"Recorder armed: trigger {rec.Trigger.Variable} {rec.Trigger.Operator} {Ui.Num(rec.Trigger.Value)}, pre-trigger {Ui.Num(rec.PreTrigger)} s.");
+        if (!vm.IsRunning) vm.Log("Start the platform to capture data.");
+        RefreshAll();
     }
 
-    RecordingData? SelectedRecording => (measurementData.SelectedItem as RecordingRow)?.Data ?? vm?.Bench.Recorder.Last;
+    RecordingRow? SelectedRow => measurementData.SelectedItem as RecordingRow ?? recordings.FirstOrDefault();
+
+    void ShowRecording()
+    {
+        if (SelectedRow is not { } row) { vm?.Log("No recording in the Measurement Data Pool yet."); return; }
+        var w = new RecordingWindow(row.Data, row.Name) { Owner = Window.GetWindow(this) };
+        w.Show();
+        lastViewer = w;
+    }
+
+    RecordingWindow? lastViewer;
 
     void ExportDialog(string kind)
     {
-        if (SelectedRecording is null) { vm?.Log("No finished recording to export. Start and stop the recorder first."); return; }
+        if (SelectedRow is not { } row) { vm?.Log("No finished recording to export. Start and stop the recorder first."); return; }
         var d = new Microsoft.Win32.SaveFileDialog
         {
             Filter = kind == "mf4" ? "ASAM MDF 4 (*.mf4)|*.mf4" : "CSV (*.csv)|*.csv",
-            FileName = $"recording-{DateTime.Now:yyyyMMdd-HHmmss}.{kind}"
+            FileName = $"{row.Name}.{kind}"
         };
-        if (d.ShowDialog() == true) Export(d.FileName, kind, SelectedRecording);
+        if (d.ShowDialog() == true) Export(d.FileName, kind, row.Data);
     }
 
     void Export(string path, string kind, RecordingData data)
@@ -362,6 +501,7 @@ public sealed class MeasurementView : UserControl, ISelfCheck
         vm!.Log($"Recording exported ({data.SampleCount} samples): {path}");
     }
 
+    // ---------- Calibration ----------
     void ResetToReference()
     {
         if (vm is null) return;
@@ -394,28 +534,44 @@ public sealed class MeasurementView : UserControl, ISelfCheck
     public IEnumerable<string> RunSelfCheck()
     {
         if (vm is null) throw new InvalidOperationException("View not attached.");
-        yield return $"{rows.Count} variables in browser, {instruments.Count} instruments, {parameters.Count} parameters";
-        variables.SelectedItems.Clear();
+        yield return $"{rows.Count} variables in browser, {instruments.Count} instruments on {canvases.Count} layout(s), {parameters.Count} parameters";
+        // Second layout with a plotter that has a fixed axis.
+        layoutName.Text = "Bus signals";
+        NewLayout();
         filter.Text = "";
-        variables.SelectedItems.Add(rows.First(r => r.Path == "Sensor/Radar/ObjDistance"));
-        selector.SelectedItem = "Display";
+        variables.SelectedItems.Clear();
+        variables.SelectedItems.Add(rows.First(r => r.Path == "ACC/AccelRequest"));
+        selector.SelectedItem = "Time Plotter";
         AddInstrumentForSelection();
-        var added = instruments[^1];
-        yield return $"instrument added at ({added.Spec.X}, {added.Spec.Y}) → {instruments.Count} instruments";
+        Select(instruments[^1]);
+        propTitle.Text = "Accel request (fixed axis)"; propYMin.Text = "-7"; propYMax.Text = "3";
+        ApplyInstrumentProperties();
+        yield return $"layout '{ActiveLayout}' with {instruments.Count(i => i.Spec.Layout == "Bus signals")} instrument; axis {instruments[^1].Spec.YMin}..{instruments[^1].Spec.YMax}";
+        // Calibration
         parameters.First(p => p.Path.EndsWith("TimeGap", StringComparison.Ordinal)).Working = 1.8;
         yield return $"calibrated TimeGap → platform value {vm.Bench.Model.Parameters.TimeGap}";
-        raster.SelectedIndex = 1;
+        // Triggered recording: gap < 30 m, 1 s pre-trigger, stop 2 s after trigger.
+        vm.Reset.Execute(null);
+        triggerOn.IsChecked = true; triggerVariable.Text = "Environment/Gap"; triggerOperator.SelectedItem = "<"; triggerValue.Text = "30";
+        preTrigger.Text = "1"; stopAfter.Text = "2"; raster.SelectedIndex = 0;
         StartRecording();
-        vm.Bench.Run(2);
-        vm.StopRecording.Execute(null);
+        bool armed = vm.Bench.Recorder.IsArmed;
+        vm.Bench.Run(6);
         RefreshAll();
+        var row = recordings.FirstOrDefault();
+        if (!armed || row is null || vm.Bench.Recorder.IsRecording) throw new InvalidOperationException("Triggered recording did not complete.");
+        yield return $"triggered recording: armed={armed}, {row.Samples} samples, {row.Range} s";
         string file = Ui.TempFile("selfcheck.mf4");
-        Export(file, "mf4", SelectedRecording!);
-        long size = new FileInfo(file).Length;
-        if (size < 1000) throw new InvalidOperationException("MF4 export too small.");
-        yield return $"recorded {recordings[0].Samples} samples into the data pool, MF4 {size} bytes";
+        Export(file, "mf4", row.Data);
+        yield return $"MF4 {new FileInfo(file).Length} bytes";
+        ShowRecording();
+        lastViewer!.MoveCursor(400, row.Data.Time[0], row.Data.Time[^1]);
+        yield return "viewer cursor: " + lastViewer.CursorText[..Math.Min(90, lastViewer.CursorText.Length)];
+        lastViewer.Close();
+        triggerOn.IsChecked = false; stopAfter.Text = "0";
         ResetToReference();
-        RemoveSelected();
+        layoutTabs.SelectedIndex = 0;
+        bottom.SelectedIndex = 2;
         RefreshAll();
     }
 
@@ -440,7 +596,7 @@ public sealed class MeasurementView : UserControl, ISelfCheck
         public RecordingData Data => data;
         public int Samples => data.SampleCount;
         public int Channels => data.Channels.Count;
-        public string Duration => data.SampleCount < 2 ? "0" : Ui.Num(data.Time[^1] - data.Time[0], "0.0");
+        public string Range => data.SampleCount < 1 ? "-" : $"{Ui.Num(data.Time[0], "0.00")} … {Ui.Num(data.Time[^1], "0.00")}";
         public string Scenario => scenario;
     }
 

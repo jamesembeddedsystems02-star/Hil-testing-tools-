@@ -75,6 +75,15 @@ internal static class Program
                 }
                 Save(window, Path.Combine(outDir, $"{i:00}-{Sanitize(header)}.png"), print);
             }
+            // Separate tool window: undock Measurement, screenshot it, close it and confirm it docks back.
+            var tool = window.Undock(2) ?? throw new InvalidOperationException("Undock returned no window.");
+            tool.Width = 1500; tool.Height = 940;
+            Pump(1200);
+            Save(tool, Path.Combine(outDir, $"{tabs.Items.Count:00}-Measurement-own-window.png"), print);
+            tool.Close();
+            Pump(400);
+            if (((TabItem)tabs.Items[2]).Content is not MeasurementView) failures.Add("Measurement did not dock back after closing its window.");
+            else Console.WriteLine("[Window] Measurement undocked into its own window and docked back.");
             window.Close();
         }
         catch (Exception ex) { failures.Add("Smoke test crashed: " + ex); }

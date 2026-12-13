@@ -25,8 +25,11 @@ public sealed record RecordingData(IReadOnlyList<(string Path, string Unit)> Cha
     public byte[] ToMf4() => Mdf4Writer.Write(this);
 }
 
+/// <summary>Start trigger: recording begins when Variable Operator Value holds.</summary>
+public sealed record RecorderTrigger(string Variable, string Operator, double Value);
+
 /// <summary>
-/// ControlDesk-style recorder: captures selected variables every Downsample model steps
+/// ControlDesk-style recorder (optional start trigger with pre-trigger time and automatic stop): captures selected variables every Downsample model steps
 /// (raster = Downsample × 20 ms) until stopped, then exports CSV or ASAM MDF 4.10 (.mf4).
 /// </summary>
 public sealed class Recorder
@@ -55,16 +58,36 @@ public sealed class Recorder
     public double Duration => time.Count == 0 ? 0 : time[^1] - time[0];
     public RecordingData? Last { get; private set; }
     public bool Truncated { get; private set; }
+    /// <summary>Optional start trigger. While armed, only the last PreTrigger seconds are kept.</summary>
+    public RecorderTrigger? Trigger { get; set; }
+    /// <summary>Seconds of data kept from before the trigger (0..60).</summary>
+    public double PreTrigger { get; set; }
+    /// <summary>Stop automatically this many seconds after the trigger (or start); 0 = stop manually.</summary>
+    public double StopAfter { get; set; }
+    /// <summary>Waiting for the trigger condition.</summary>
+    public bool IsArmed { get; private set; }
+    public double? TriggerTime { get; private set; }
+    Variable? triggerVariable;
 
     public void Start()
     {
         if (Downsample < 1 || Downsample > 1000) throw new ArgumentOutOfRangeException(nameof(Downsample));
         if (Channels.Count == 0) throw new InvalidOperationException("Select at least one variable to record.");
+        if (!double.IsFinite(PreTrigger) || PreTrigger < 0 || PreTrigger > 60) throw new ArgumentOutOfRangeException(nameof(PreTrigger), "Pre-trigger must be 0..60 s.");
+        if (!double.IsFinite(StopAfter) || StopAfter < 0 || StopAfter > 3600) throw new ArgumentOutOfRangeException(nameof(StopAfter), "Duration must be 0..3600 s.");
+        triggerVariable = null;
+        if (Trigger != null)
+        {
+            triggerVariable = variables[Trigger.Variable];
+            if (!SequenceRunner.Operators.Contains(Trigger.Operator)) throw new ArgumentException($"Unknown trigger operator '{Trigger.Operator}'.");
+        }
         active = Channels.Distinct(StringComparer.OrdinalIgnoreCase).Select(p => variables[p]).ToArray();
         columns = active.Select(_ => new List<double>()).ToArray();
         time.Clear(); counter = 0; Truncated = false;
         startUtc = DateTime.UtcNow;
         IsRecording = true;
+        IsArmed = Trigger != null;
+        TriggerTime = IsArmed ? null : clock();
         Capture(force: true);
     }
 
@@ -72,19 +95,32 @@ public sealed class Recorder
     {
         if (!IsRecording) throw new InvalidOperationException("Recorder is not running.");
         IsRecording = false;
+        IsArmed = false;
         Last = new RecordingData(active.Select(v => (v.Path, v.Unit)).ToList(), time.ToArray(), columns.Select(c => c.ToArray()).ToArray(), startUtc);
         return Last;
     }
 
     /// <summary>Drops a running recording (used on platform reset).</summary>
-    public void Discard() { IsRecording = false; time.Clear(); foreach (var c in columns) c.Clear(); }
+    public void Discard() { IsRecording = false; IsArmed = false; time.Clear(); foreach (var c in columns) c.Clear(); }
 
     internal void Capture(bool force = false)
     {
         if (!IsRecording) return;
         if (!force && ++counter % Downsample != 0) return;
         if ((long)time.Count * (active.Length + 1) >= MaxValues) { Truncated = true; return; }
-        time.Add(clock());
+        double t = clock();
+        time.Add(t);
         for (int i = 0; i < active.Length; i++) columns[i].Add(active[i].Read());
+        if (IsArmed)
+        {
+            if (SequenceRunner.Compare(triggerVariable!.Read(), Trigger!.Operator, Trigger.Value)) { IsArmed = false; TriggerTime = t; }
+            else
+            {
+                int drop = 0;
+                while (drop < time.Count && time[drop] < t - PreTrigger - 1e-9) drop++;
+                if (drop > 0) { time.RemoveRange(0, drop); foreach (var c in columns) c.RemoveRange(0, drop); }
+            }
+        }
+        if (!IsArmed && StopAfter > 0 && TriggerTime is { } t0 && t - t0 >= StopAfter - 1e-9) Stop();
     }
 }

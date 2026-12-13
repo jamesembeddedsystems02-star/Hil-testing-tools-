@@ -127,12 +127,15 @@ public sealed class Recorder
         for (int i = 0; i < active.Length; i++) columns[i].Add(active[i].Read());
         if (IsArmed)
         {
-            if (SequenceRunner.Compare(triggerVariable!.Read(), Trigger!.Operator, Trigger.Value)) { IsArmed = false; TriggerTime = t; }
-            else
+            // Trim on the trigger sample too, otherwise the pretrigger window
+            // retains an extra raster interval from the previously armed sample.
+            int drop = 0;
+            while (drop < time.Count && time[drop] < t - PreTrigger - 1e-9) drop++;
+            if (drop > 0) { time.RemoveRange(0, drop); foreach (var c in columns) c.RemoveRange(0, drop); }
+            if (SequenceRunner.Compare(triggerVariable!.Read(), Trigger!.Operator, Trigger.Value))
             {
-                int drop = 0;
-                while (drop < time.Count && time[drop] < t - PreTrigger - 1e-9) drop++;
-                if (drop > 0) { time.RemoveRange(0, drop); foreach (var c in columns) c.RemoveRange(0, drop); }
+                IsArmed = false;
+                TriggerTime = t;
             }
         }
         if (!IsArmed && StopTrigger is not null && stopTriggerVariable is not null &&

@@ -306,6 +306,10 @@ public sealed class MeasurementView : UserControl, ISelfCheck
         layoutTabs.Items.Add(new TabItem
         {
             Header = "Layout: " + name, Tag = name,
+            // Avoid the Windows theme's ancestor bindings on document tabs that
+            // leave the visual tree while switching or reopening projects.
+            OverridesDefaultStyle = true,
+            Style = (Style)FindResource("ToolTabItem"),
             Content = new ScrollViewer { Content = canvas, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Background = Brushes.White }
         });
         return canvas;

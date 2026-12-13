@@ -173,11 +173,12 @@ public sealed class VirtualCanBus
         for (int index = 0; index < Database.Messages.Count; index++)
         {
             var msg = Database.Messages[index];
+            if (!msg.HasCyclicSchedule) continue;
             int cycle = msg.CycleTimeMs;
-            if (cycle <= 0) continue;
+            long delay = msg.StartDelayMs;
             // Skip periods during a pause or clock jump. Disabled messages also advance
             // their schedules rather than emit a backlog when subsequently re-enabled.
-            long first = Math.Max(0, (long)Math.Ceiling((startMs - epsilonMs) / cycle)) * cycle;
+            long first = delay + Math.Max(0, (long)Math.Ceiling((startMs - delay - epsilonMs) / cycle)) * cycle;
             long due = Math.Max(nextDueMs.GetValueOrDefault(msg.Id), first);
             bool emit = !DisabledMessages.Contains(msg.Name) && !(suppressed?.Contains(msg.Name) ?? false);
             while (windowSeconds > 0 ? due < endMs - epsilonMs : due <= startMs + epsilonMs)
@@ -243,9 +244,10 @@ public sealed class VirtualCanBus
     public bool IsTimedOut(string messageName, double t)
     {
         var msg = Database.FindMessage(messageName);
-        if (msg is null || msg.CycleTimeMs <= 0) return false;
-        double timeout = 3 * msg.CycleTimeMs / 1000.0;
-        return !lastReceived.TryGetValue(msg.Id, out var last) ? t >= timeout : t - last > timeout + 1e-9;
+        if (msg is not { HasCyclicSchedule: true }) return false;
+        double timeout = 3.0 * msg.CycleTimeMs / 1000.0;
+        return !lastReceived.TryGetValue(msg.Id, out var last)
+            ? t >= msg.StartDelayMs / 1000.0 + timeout - 1e-9 : t - last > timeout + 1e-9;
     }
 
     void Add(CanFrame frame)

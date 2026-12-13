@@ -141,7 +141,7 @@ public sealed class BusManagerView : UserControl, ISelfCheck
             var ecu = new TreeViewItem { Header = $"ECU {node}{(node == "ACC" ? "  (device under test)" : "  (restbus)")}", IsExpanded = true };
             foreach (var m in bus.Database.Messages.Where(m => m.Sender == node))
             {
-                var msg = new TreeViewItem { Header = $"0x{m.CanId:X3} {m.Name}  [{m.Dlc} B, {(m.CycleTimeMs > 0 ? m.CycleTimeMs + " ms" : "event")}]", IsExpanded = false, Tag = m };
+                var msg = new TreeViewItem { Header = $"0x{m.CanId:X3} {m.Name}  [{m.Dlc} B, {(m.HasCyclicSchedule ? $"{m.CycleTimeMs} ms, start +{m.StartDelayMs} ms" : "not scheduled")}]", IsExpanded = false, Tag = m };
                 foreach (var s in m.Signals) msg.Items.Add(new TreeViewItem { Header = $"{s.Name}  {s.StartBit}|{s.Length}@{(s.Order == ByteOrder.Intel ? "1" : "0")}{(s.Signed ? "-" : "+")}  {s.Unit}", Tag = s });
                 ecu.Items.Add(msg);
             }
@@ -283,7 +283,7 @@ public sealed class BusManagerView : UserControl, ISelfCheck
             m.Variable.Equals(Bench.RadarValidityInput, StringComparison.OrdinalIgnoreCase));
         var signal = map is null ? null : bus.ResolveSignal(map.Signal);
         var message = signal is null ? null : bus.Database.FindMessage(signal.Message);
-        if (bus.Enabled && message is { CycleTimeMs: > 0 } && signal is not null && signal.Min <= 0 && signal.Max >= 0)
+        if (bus.Enabled && message is { HasCyclicSchedule: true } && signal is not null && signal.Min <= 0 && signal.Max >= 0)
         {
             string key = VirtualCanBus.SignalKey(signal);
             bool hadOverride = bus.Overrides.TryGetValue(key, out double previousOverride);

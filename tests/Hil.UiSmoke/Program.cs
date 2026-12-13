@@ -23,6 +23,10 @@ internal static class Program
     {
         string outDir = args.Length > 0 ? args[0] : "screenshots";
         Directory.CreateDirectory(outDir);
+        // Isolate layout preferences from the runner account and exercise persistence.
+        string preferencesPath = Path.GetFullPath(Path.Combine(outDir, "tool-panes-test-layout.json"));
+        if (File.Exists(preferencesPath)) File.Delete(preferencesPath);
+        Environment.SetEnvironmentVariable("GLOBALSCALAR_UI_LAYOUT_PATH", preferencesPath);
         bool print = string.Equals(Environment.GetEnvironmentVariable("HIL_PRINT_SCREENSHOTS"), "true", StringComparison.OrdinalIgnoreCase);
 
         PresentationTraceSources.Refresh();
@@ -47,9 +51,53 @@ internal static class Program
             var tabs = (TabControl)window.FindName("Workspaces");
             var vm = (WorkbenchViewModel)window.DataContext;
 
+            // Message Viewer has a real filter and clear action, not a decorative textbox.
+            var searchMessages = (TextBox)window.FindName("MessageSearch");
+            var messageList = (ListBox)window.FindName("MessageList");
+            vm.Log("FilterProbe_Nominal_321");
+            vm.Log("SeparateProbe_654");
+            searchMessages.Text = "FilterProbe_Nominal_321";
+            Pump(160);
+            if (messageList.Items.Count != 1 || messageList.Items[0]?.ToString()?.Contains("FilterProbe_Nominal_321") != true)
+                failures.Add("Message Viewer search did not filter to the expected message.");
+            searchMessages.Clear();
+            Pump(160);
+            if (messageList.Items.Count < 2)
+                failures.Add("Message Viewer did not restore all messages after clearing the filter.");
+
             // Visit every workspace once so lazily created content is loaded before the run.
             for (int i = 0; i < tabs.Items.Count; i++) { tabs.SelectedIndex = i; Pump(150); }
             tabs.SelectedIndex = 0; Pump(150);
+
+            // Follow an official ConfigurationDesk Getting Started chapter through the
+            // actual ribbon, select the hardware topology, and verify the action executed.
+            tabs.SelectedIndex = 1;
+            Pump(200);
+            var configuration = (ConfigurationView)((TabItem)tabs.Items[1]).Content;
+            var configurationRibbon = FindVisual<TabControl>(configuration,
+                t => t.Items.OfType<TabItem>().Any(i => Equals(i.Header, "Getting Started")));
+            if (configurationRibbon == null)
+                failures.Add("Configuration workspace lacks its five-step Getting Started ribbon.");
+            else
+            {
+                configurationRibbon.SelectedItem = configurationRibbon.Items.OfType<TabItem>()
+                    .First(i => Equals(i.Header, "Getting Started"));
+                Pump(150);
+                var topologyButton = FindVisual<Button>(configuration,
+                    b => Equals(b.ToolTip, "Step 2: inspect the virtual hardware topology"));
+                if (topologyButton == null)
+                    failures.Add("Getting Started has no hardware topology navigation.");
+                else
+                {
+                    topologyButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, topologyButton));
+                    Pump(120);
+                    if (!vm.Messages.Any(m => m.Contains("Getting Started 2/5", StringComparison.Ordinal)))
+                        failures.Add("Getting Started hardware topology action was not executed.");
+                    else Console.WriteLine("[Guided training] Hardware topology navigation passed.");
+                }
+            }
+            tabs.SelectedIndex = 0;
+            Pump(150);
 
             vm.Start.Execute(null);
             Pump(4000);
@@ -75,6 +123,80 @@ internal static class Program
                 }
                 Save(window, Path.Combine(outDir, $"{i:00}-{Sanitize(header)}.png"), print);
             }
+            // Common View tab: learners can hide and reopen a tool pane without losing its state.
+            tabs.SelectedIndex = 2;
+            Pump(250);
+            var measurementRibbon = FindVisual<TabControl>((MeasurementView)((TabItem)tabs.Items[2]).Content,
+                t => t.Items.OfType<TabItem>().Any(i => Equals(i.Header, "View")));
+            if (measurementRibbon == null) failures.Add("Measurement is missing the View ribbon tab.");
+            else
+            {
+                var viewTab = measurementRibbon.Items.OfType<TabItem>()
+                    .First(i => Equals(i.Header, "View"));
+                measurementRibbon.SelectedItem = viewTab;
+                Pump(200);
+                var measurementRoot = (MeasurementView)((TabItem)tabs.Items[2]).Content;
+                var managedPane = FindVisual<Border>(measurementRoot,
+                    b => b.Tag is string tag && tag.StartsWith("ToolPane:", StringComparison.Ordinal));
+                var hidePane = FindVisual<Button>(measurementRoot, b => b.Name == "PaneHideButton");
+                var restorePanes = FindVisual<Button>(measurementRoot, b => b.Name == "PaneShowAllButton");
+                if (managedPane == null || hidePane == null || restorePanes == null)
+                    failures.Add("View ribbon lacks functional tool pane controls.");
+                else
+                {
+                    hidePane.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, hidePane));
+                    Pump(150);
+                    if (managedPane.Visibility != Visibility.Collapsed)
+                        failures.Add("Hide pane command did not collapse the targeted panel.");
+                    restorePanes.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, restorePanes));
+                    Pump(150);
+                    if (managedPane.Visibility != Visibility.Visible)
+                        failures.Add("Show all panes did not restore the panel.");
+                    else Console.WriteLine("[View] Hide and restore tool pane passed.");
+                }
+            }
+            // Real tool-pane docking: float a Measurement pane without recreating the control,
+            // close its owned window, and verify the same pane returns to the layout.
+            tabs.SelectedIndex = 2;
+            Pump(300);
+            var measurement = (MeasurementView)((TabItem)tabs.Items[2]).Content;
+            var floatPane = FindVisual<Button>(measurement, b => b.Name == "PaneFloatButton");
+            if (floatPane == null) failures.Add("Measurement has no floatable tool pane.");
+            else
+            {
+                floatPane.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, floatPane));
+                Pump(350);
+                var paneWindow = Application.Current.Windows.OfType<Window>()
+                    .FirstOrDefault(w => Equals(w.Tag, "GlobalScalarFloatingPane"));
+                if (paneWindow == null) failures.Add("Floating pane window was not opened.");
+                else
+                {
+                    if (!Equals(floatPane.Content, "Show")) failures.Add("Floating pane did not update its state.");
+                    Save(paneWindow, Path.Combine(outDir, "floating-Measurement-pane.png"), print);
+                    paneWindow.Width = 860;
+                    paneWindow.Height = 620;
+                    Pump(200);
+                    // Inspect the floating window's real drag handle and dock control,
+                    // then activate the accessible dock action (same Close/Restore path
+                    // as dropping onto the original pane).
+                    var dragHandle = FindVisual<DockPanel>(paneWindow,
+                        p => p.Name == "FloatingPaneDragHandle");
+                    var dockNow = FindVisual<Button>(paneWindow,
+                        b => b.Name == "FloatingDockButton");
+                    var dockTarget = FindVisual<Button>(measurement,
+                        b => Equals(b.Content, "Pane is floating — click to dock it here"));
+                    if (dragHandle == null || dockNow == null || dockTarget == null ||
+                        !dockTarget.AllowDrop)
+                        failures.Add("Floating pane lacks the draggable docking bar or drop target.");
+                    if (dockNow != null)
+                        dockNow.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, dockNow));
+                    else paneWindow.Close();
+                    Pump(350);
+                    if (!Equals(floatPane.Content, "Float") || paneWindow.IsVisible)
+                        failures.Add("Floating pane failed to dock through the Dock now control.");
+                    else Console.WriteLine("[Pane] Measurement drag handle, dock target, and Dock now passed.");
+                }
+            }
             // Separate tool window: undock Measurement, screenshot it, close it and confirm it docks back.
             var tool = window.Undock(2) ?? throw new InvalidOperationException("Undock returned no window.");
             tool.Width = 1500; tool.Height = 940;
@@ -84,7 +206,79 @@ internal static class Program
             Pump(400);
             if (((TabItem)tabs.Items[2]).Content is not MeasurementView) failures.Add("Measurement did not dock back after closing its window.");
             else Console.WriteLine("[Window] Measurement undocked into its own window and docked back.");
+
+            // Persist a hidden pane, close the entire workbench and reopen it as a fresh
+            // MainWindow instance. This detects layout preferences that exist only in memory.
+            var rememberedPane = FindVisual<Border>(measurement,
+                b => b.Tag is string tag && tag.StartsWith("ToolPane:", StringComparison.Ordinal));
+            var rememberedHide = FindVisual<Button>(measurement, b => b.Name == "PaneHideButton");
+            if (rememberedPane == null || rememberedHide == null)
+                failures.Add("Pane visibility persistence setup is missing the pane controls.");
+            else
+            {
+                rememberedHide.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, rememberedHide));
+                Pump(120);
+                if (rememberedPane.Visibility != Visibility.Collapsed || !File.Exists(preferencesPath))
+                    failures.Add("Pane did not save hidden state to user preferences.");
+            }
             window.Close();
+
+            var reopenedWindow = new MainWindow
+            {
+                Width = 1600, Height = 1000, Left = 0, Top = 0,
+                WindowStartupLocation = WindowStartupLocation.Manual, ShowActivated = false
+            };
+            reopenedWindow.Show();
+            Pump(300);
+            var reopenedTabs = (TabControl)reopenedWindow.FindName("Workspaces");
+            reopenedTabs.SelectedIndex = 2;
+            Pump(300);
+            var reopenedMeasurement = (MeasurementView)((TabItem)reopenedTabs.Items[2]).Content;
+            var hiddenAfterRestart = FindVisual<Border>(reopenedMeasurement,
+                b => b.Tag is string tag && tag.StartsWith("ToolPane:", StringComparison.Ordinal));
+            if (hiddenAfterRestart?.Visibility != Visibility.Collapsed)
+                failures.Add("Hidden pane state was not restored in a new workbench.");
+
+            var reopenedRibbon = FindVisual<TabControl>(reopenedMeasurement,
+                t => t.Items.OfType<TabItem>().Any(i => Equals(i.Header, "View")));
+            if (reopenedRibbon != null)
+            {
+                reopenedRibbon.SelectedItem = reopenedRibbon.Items.OfType<TabItem>()
+                    .First(i => Equals(i.Header, "View"));
+                Pump(140);
+            }
+            var showAfterRestart = FindVisual<Button>(reopenedMeasurement,
+                b => b.Name == "PaneShowAllButton");
+            if (showAfterRestart == null) failures.Add("Cannot restore panes after reopening the workbench.");
+            else
+            {
+                showAfterRestart.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, showAfterRestart));
+                Pump(160);
+                if (hiddenAfterRestart?.Visibility != Visibility.Visible)
+                    failures.Add("Show all panes failed after reopening the workbench.");
+            }
+            var floatAfterRestart = FindVisual<Button>(reopenedMeasurement,
+                b => b.Name == "PaneFloatButton");
+            if (floatAfterRestart == null) failures.Add("Floating pane control missing after restart.");
+            else
+            {
+                floatAfterRestart.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, floatAfterRestart));
+                Pump(350);
+                var rememberedFloating = Application.Current.Windows.OfType<Window>()
+                    .FirstOrDefault(w => Equals(w.Tag, "GlobalScalarFloatingPane"));
+                if (rememberedFloating == null)
+                    failures.Add("Floating pane failed to reopen after restarting the workbench.");
+                else
+                {
+                    if (Math.Abs(rememberedFloating.Width - 860) > 3 ||
+                        Math.Abs(rememberedFloating.Height - 620) > 3)
+                        failures.Add("Floating pane bounds did not persist between workbench instances.");
+                    rememberedFloating.Close();
+                    Pump(100);
+                }
+            }
+            reopenedWindow.Close();
+            Console.WriteLine("[Layout] Pane visibility and floating dimensions tested across a fresh workbench.");
         }
         catch (Exception ex) { failures.Add("Smoke test crashed: " + ex); }
         finally { app.Shutdown(); }
@@ -133,6 +327,17 @@ internal static class Program
         int count = (data.Length + chunk - 1) / chunk;
         for (int i = 0; i < count; i++)
             Console.WriteLine($"@@SHOT {name} {i + 1}/{count} {data.Substring(i * chunk, Math.Min(chunk, data.Length - i * chunk))}");
+    }
+
+    static T? FindVisual<T>(DependencyObject root, Func<T, bool> predicate) where T : DependencyObject
+    {
+        if (root is T item && predicate(item)) return item;
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var found = FindVisual(VisualTreeHelper.GetChild(root, i), predicate);
+            if (found != null) return found;
+        }
+        return null;
     }
 
     static string Sanitize(string text) => new(text.Select(c => char.IsLetterOrDigit(c) ? c : '-').ToArray());

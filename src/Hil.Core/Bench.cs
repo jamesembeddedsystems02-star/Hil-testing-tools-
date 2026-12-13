@@ -14,6 +14,7 @@ public sealed class Bench
     public VariableRegistry Variables { get; }
     public VirtualCanBus Bus { get; } = new();
     public Recorder Recorder { get; }
+    public PlatformEventJournal Events { get; } = new();
     public ScenarioDefinition Scenario { get; private set; } = ScenarioLibrary.Default;
     /// <summary>Environment truth: is the radar sensor healthy (online control / scenario faults come on top).</summary>
     public bool RadarSensorOk { get; set; } = true;
@@ -26,6 +27,10 @@ public sealed class Bench
     public Bench()
     {
         Variables = BuildVariables();
+        Variables.Written += (variable, value) => Events.Append(
+            (long)Math.Round(Model.Current.Time / Simulation.StepSeconds), Model.Current.Time,
+            "VariableRegistry", variable.Kind == VariableKind.Parameter ? "CalibrationWrite" : "InputWrite",
+            variable.Path, value);
         Recorder = new Recorder(Variables, () => Model.Current.Time);
         Reset();
     }
@@ -54,6 +59,7 @@ public sealed class Bench
         SensorValid = RadarSensorOk;
         Bus.Reset();
         Recorder.Discard();
+        Events.Reset();
     }
 
     public Sample Step()
@@ -76,6 +82,8 @@ public sealed class Bench
         }
         if (!radarViaBus) Model.RadarValid = SensorValid;
         var sample = Model.Step();
+        Events.Append((long)Math.Round(Model.Current.Time / Simulation.StepSeconds), Model.Current.Time,
+            "Platform", "ModelStep", "Simulation/Time", Model.Current.Time);
         Recorder.Capture();
         Stepped?.Invoke();
         return sample;

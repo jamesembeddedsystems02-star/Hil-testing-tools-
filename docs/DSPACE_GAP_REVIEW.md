@@ -29,7 +29,7 @@ Status legend: **Done** = implemented and covered by automated tests or the Wind
 | Free placement of instruments on a layout | **Done** (drag on a 10 px grid; positions saved in the project) |
 | Separate application windows per tool | **Done** — every tool can be opened in its own window (quick access ⧉ or right-click its tab) and docks back when closed |
 | Multiple layouts per experiment | **Done** — layout document tabs; new/rename/delete |
-| Floating/dockable panes inside a tool | **Gap** — resizable splitters only |
+| Floating/dockable panes inside a tool | **Partial (PR #4)** — shared pane headers now support Float and automatic Dock Back on close, with live content and state preserved; drag-to-origin (PR #4), persistent visibility and floating bounds are available; docking to arbitrary pane groups, edge docking zones and auto-hide remain gaps |
 | Instrument property editing | **Partial** — title and fixed Y axis; no colours or line styles |
 
 ## 3. Remaining functional gaps (for later milestones)

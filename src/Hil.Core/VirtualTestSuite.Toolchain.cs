@@ -12,6 +12,61 @@ public static partial class VirtualTestSuite
 
     static void AddToolchainTests(Action<string, string, Func<(bool, string)>> Test)
     {
+        Test("INT-002", "Successful calibration write is journaled; rejected writes are not", () =>
+        {
+            var b = new Bench();
+            b.Run(0.04);
+            b.Variables.Write("Parameters/TimeGap", 2.5);
+            var e = b.Events.Entries[^1];
+            bool recorded = e.Kind == "CalibrationWrite" && e.Path == "Parameters/TimeGap"
+                && e.Value == 2.5 && Math.Abs(e.VirtualTime - b.Time) < 1e-8;
+            int count = b.Events.Entries.Count;
+            bool rejected = Throws<ArgumentOutOfRangeException>(() => b.Variables.Write("Parameters/TimeGap", -1))
+                && Throws<InvalidOperationException>(() => b.Variables.Write("Plant/EgoSpeed", 20));
+            bool noSpuriousEvents = b.Events.Entries.Count == count;
+            return (recorded && rejected && noSpuriousEvents,
+                $"recorded={recorded}; rejected={rejected}; unchanged={noSpuriousEvents}");
+        });
+        Test("INT-001", "Platform journal follows the virtual clock", () =>
+        {
+            var b = new Bench();
+            b.Run(1);
+            var events = b.Events.Entries;
+            bool ok = events.Count == 50 && Math.Abs(b.Time - 1) < 1e-8
+                && events.Select((e, i) => e.Sequence == i + 1 && e.StepIndex == i + 1
+                    && Math.Abs(e.VirtualTime - (i + 1) * Simulation.StepSeconds) < 1e-8).All(x => x);
+            return (ok, $"events={events.Count}; virtual time={F(b.Time)}");
+        });
+        Test("INT-005", "Reset and replay produce identical virtual event history", () =>
+        {
+            var b = new Bench(); b.Run(2);
+            string first = b.Events.ToJson();
+            b.Reset(); b.Run(2);
+            return (first == b.Events.ToJson(), $"replay event count={b.Events.Entries.Count}");
+        });
+        Test("INT-008", "Event journal CSV escaping and JSON serialization", () =>
+        {
+            var j = new PlatformEventJournal(2);
+            j.Append(1, 0.02, "Bus, Manager", "RX", "CAN/\"Radar\"", -1.25);
+            bool csv = j.ToCsv().Contains("\"Bus, Manager\"") && j.ToCsv().Contains("\"CAN/\"\"Radar\"\"\"");
+            bool json = System.Text.Json.JsonSerializer.Deserialize<PlatformEvent[]>(j.ToJson())?.Length == 1;
+            return (csv && json, $"csv={csv}; json={json}");
+        });
+        Test("INT-009", "Bounded journal evicts oldest and rejects backwards time", () =>
+        {
+            var j = new PlatformEventJournal(2);
+            j.Append(1, 0.02, "Platform", "Step", "Time");
+            j.Append(2, 0.04, "Platform", "Step", "Time");
+            j.Append(3, 0.06, "Platform", "Step", "Time");
+            bool bounded = j.Entries.Count == 2 && j.Entries[0].Sequence == 2;
+            bool backwards = Throws<InvalidOperationException>(() => j.Append(1, 0.01, "Platform", "Step", "Time"));
+            bool backwardsStep = Throws<InvalidOperationException>(() => j.Append(2, 0.08, "Platform", "Step", "Time"));
+            j.Reset();
+            bool reset = j.Entries.Count == 0 && j.Append(1, 0.02, "Platform", "Step", "Time").Sequence == 1;
+            return (bounded && backwards && backwardsStep && reset,
+                $"bounded={bounded}; backwardsTime={backwards}; backwardsStep={backwardsStep}; reset={reset}");
+        });
+
         Test("PAR-001", "Reference calibration equals original model; invalid parameter rejected", () =>
         {
             var s = new Simulation();
@@ -82,6 +137,46 @@ public static partial class VirtualTestSuite
             var csv = r.ToCsv();
             return (r.SampleCount == 11 && Math.Abs(r.Time[^1] - 1) < 1e-9 && csv.StartsWith("time[s],\"Plant/EgoSpeed [km/h]\"", StringComparison.Ordinal),
                 $"samples={r.SampleCount}; channels={r.Channels.Count}");
+        });
+        Test("REC-010", "Signal start and stop triggers capture a bounded measurement window", () =>
+        {
+            var b = new Bench();
+            b.Recorder.Trigger = new RecorderTrigger("Simulation/Time", ">=", 0.2);
+            b.Recorder.StopTrigger = new RecorderTrigger("Simulation/Time", ">=", 0.4);
+            b.Recorder.PreTrigger = 0.04;
+            b.Recorder.Start();
+            b.Run(1);
+            var r = b.Recorder.Last;
+            bool ok = r is not null && !b.Recorder.IsRecording &&
+                Math.Abs(b.Recorder.TriggerTime.GetValueOrDefault() - 0.2) < 1e-8 &&
+                Math.Abs(b.Recorder.StopTriggerTime.GetValueOrDefault() - 0.4) < 1e-8 &&
+                Math.Abs(r.Time[0] - 0.16) < 1e-8 && Math.Abs(r.Time[^1] - 0.4) < 1e-8;
+            return (ok, $"start={F(b.Recorder.TriggerTime ?? -1)}; stop={F(b.Recorder.StopTriggerTime ?? -1)}; samples={r?.SampleCount}");
+        });
+        Test("REC-011", "Stop trigger is ignored while the start trigger remains armed", () =>
+        {
+            var b = new Bench();
+            b.Recorder.Trigger = new RecorderTrigger("Simulation/Time", ">=", 0.3);
+            b.Recorder.StopTrigger = new RecorderTrigger("Simulation/Time", "<", 0.1);
+            b.Recorder.Start();
+            b.Run(0.2);
+            bool armed = b.Recorder.IsArmed && b.Recorder.IsRecording;
+            b.Run(0.2);
+            bool running = !b.Recorder.IsArmed && b.Recorder.IsRecording && b.Recorder.StopTriggerTime is null;
+            var r = b.Recorder.Stop();
+            return (armed && running && r.SampleCount > 0, $"armed={armed}; running after trigger={running}");
+        });
+        Test("REC-012", "Recorder validates stop trigger path, operator and finite threshold", () =>
+        {
+            var b = new Bench();
+            b.Recorder.StopTrigger = new RecorderTrigger("NoSuch/Variable", ">=", 1);
+            bool path = Throws<KeyNotFoundException>(() => b.Recorder.Start());
+            b.Recorder.StopTrigger = new RecorderTrigger("Simulation/Time", "???", 1);
+            bool op = Throws<ArgumentException>(() => b.Recorder.Start());
+            b.Recorder.StopTrigger = new RecorderTrigger("Simulation/Time", ">=", double.NaN);
+            bool finite = Throws<ArgumentOutOfRangeException>(() => b.Recorder.Start());
+            return (path && op && finite && !b.Recorder.IsRecording,
+                $"path={path}; operator={op}; finite={finite}; running={b.Recorder.IsRecording}");
         });
         Test("REC-002", "Recorder start trigger with pre-trigger and automatic stop", () =>
         {

@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Input;
 namespace Hil.Desktop;
 public partial class MainWindow : Window
@@ -11,6 +12,10 @@ public partial class MainWindow : Window
         InitializeComponent();
         var vm = new WorkbenchViewModel();
         DataContext = vm;
+        // A single CollectionView supplies live filtering without mutating the shared message log.
+        CollectionViewSource.GetDefaultView(vm.Messages).Filter = item =>
+            item is string message && (string.IsNullOrWhiteSpace(MessageSearch.Text)
+            || message.Contains(MessageSearch.Text, StringComparison.OrdinalIgnoreCase));
         foreach (var tab in Workspaces.Items.OfType<TabItem>().Skip(1))
         {
             var menu = new ContextMenu();
@@ -66,6 +71,21 @@ public partial class MainWindow : Window
         window.Show();
         (DataContext as WorkbenchViewModel)?.Log($"{title} opened in its own window.");
         return window;
+    }
+
+    private void FilterMessages(object sender, TextChangedEventArgs e)
+    {
+        if (DataContext is WorkbenchViewModel vm)
+            CollectionViewSource.GetDefaultView(vm.Messages).Refresh();
+    }
+
+    private void ClearMessageFilter(object sender, RoutedEventArgs e) =>
+        MessageSearch.Clear();
+
+    private void CopySelectedMessage(object sender, RoutedEventArgs e)
+    {
+        if (MessageList.SelectedItem is string selected && !string.IsNullOrEmpty(selected))
+            Ui.Safe(() => Clipboard.SetText(selected));
     }
 
     private void ExitClick(object sender, RoutedEventArgs e) => Close();

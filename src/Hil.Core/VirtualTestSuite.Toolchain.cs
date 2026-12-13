@@ -60,9 +60,11 @@ public static partial class VirtualTestSuite
             j.Append(3, 0.06, "Platform", "Step", "Time");
             bool bounded = j.Entries.Count == 2 && j.Entries[0].Sequence == 2;
             bool backwards = Throws<InvalidOperationException>(() => j.Append(1, 0.01, "Platform", "Step", "Time"));
+            bool backwardsStep = Throws<InvalidOperationException>(() => j.Append(2, 0.08, "Platform", "Step", "Time"));
             j.Reset();
             bool reset = j.Entries.Count == 0 && j.Append(1, 0.02, "Platform", "Step", "Time").Sequence == 1;
-            return (bounded && backwards && reset, $"bounded={bounded}; backwards={backwards}; reset={reset}");
+            return (bounded && backwards && backwardsStep && reset,
+                $"bounded={bounded}; backwardsTime={backwards}; backwardsStep={backwardsStep}; reset={reset}");
         });
 
         Test("PAR-001", "Reference calibration equals original model; invalid parameter rejected", () =>

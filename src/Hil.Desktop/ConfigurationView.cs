@@ -1,0 +1,246 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
+using System.Windows.Media;
+using System.Windows.Shapes;
+using Hil.Core;
+
+namespace Hil.Desktop;
+
+/// <summary>
+/// Configuration workspace modelled on ConfigurationDesk: project/topology tree, graphical signal chain
+/// (external device → function block → model port), function block table with hardware resource assignment,
+/// conflicts viewer and build log. A successful build loads the application on the virtual platform.
+/// </summary>
+public sealed class ConfigurationView : UserControl, ISelfCheck
+{
+    WorkbenchViewModel? vm;
+    readonly TreeView tree = new() { BorderThickness = new Thickness(0) };
+    readonly Canvas diagram = new() { Background = Brushes.White };
+    readonly DataGrid functions = Ui.Table(readOnly: false);
+    readonly DataGrid conflicts = Ui.Table();
+    readonly ListBox buildLog = new() { FontFamily = Ui.Mono, FontSize = 11.5, BorderThickness = new Thickness(0) };
+    readonly TextBlock summary = Ui.Label("", 11.5, color: Ui.Muted);
+    readonly TabControl bottom = new();
+    readonly DataGridComboBoxColumn pinColumn = new() { Header = "Device pin", Width = new DataGridLength(1.2, DataGridLengthUnitType.Star) };
+    readonly DataGridComboBoxColumn portColumn = new() { Header = "Model port", Width = new DataGridLength(1.1, DataGridLengthUnitType.Star) };
+    SignalChainProject Chain => vm!.Project.Configuration;
+
+    public ConfigurationView()
+    {
+        var ribbon = Ui.Ribbon(
+            Ui.Group("Signal chain",
+                Ui.Command("Add function", Glyph.Add, AddFunction, "Instantiate a new I/O function block"),
+                Ui.Command("Remove function", Glyph.Delete, RemoveFunction),
+                Ui.Command("Add model port", Glyph.Add, AddPort),
+                Ui.Command("Default application", Glyph.Reset, () => { vm!.Project.Configuration = SignalChainProject.Default(); Rebuild(); })),
+            Ui.Group("Check",
+                Ui.Command("Check conflicts", Glyph.Warning, () => { Validate(); vm?.Log("Conflict check finished."); })),
+            Ui.Group("Build",
+                Ui.Command("Build application", Glyph.Build, Build, "Generate the virtual real-time application (blocked by errors)"),
+                Ui.Command("Save .rta description", Glyph.Save, SaveDescription)));
+
+        functions.Columns.Add(Ui.TextColumn("Function block", nameof(FunctionBlock.Name), 1.2, readOnly: false));
+        functions.Columns.Add(new DataGridComboBoxColumn { Header = "Type", ItemsSource = FunctionBlock.Types, SelectedItemBinding = new Binding(nameof(FunctionBlock.Type)), Width = new DataGridLength(0.9, DataGridLengthUnitType.Star) });
+        functions.Columns.Add(new DataGridComboBoxColumn { Header = "Direction", ItemsSource = new[] { "In", "Out" }, SelectedItemBinding = new Binding(nameof(FunctionBlock.Direction)), Width = new DataGridLength(0.6, DataGridLengthUnitType.Star) });
+        functions.Columns.Add(new DataGridComboBoxColumn { Header = "Hardware resource", ItemsSource = FunctionBlock.Types.SelectMany(SignalChainProject.Resources).ToList(), SelectedItemBinding = new Binding(nameof(FunctionBlock.Resource)), Width = new DataGridLength(0.9, DataGridLengthUnitType.Star) });
+        pinColumn.SelectedItemBinding = new Binding(nameof(FunctionBlock.DevicePin));
+        portColumn.SelectedItemBinding = new Binding(nameof(FunctionBlock.ModelPort));
+        functions.Columns.Add(pinColumn);
+        functions.Columns.Add(portColumn);
+        functions.CellEditEnding += (_, _) => Dispatcher.BeginInvoke(new Action(() => Ui.Safe(Validate)), System.Windows.Threading.DispatcherPriority.Background);
+
+        conflicts.Columns.Add(Ui.TextColumn("Severity", nameof(Conflict.Severity), 0.5));
+        conflicts.Columns.Add(Ui.TextColumn("Element", nameof(Conflict.Element), 0.9));
+        conflicts.Columns.Add(Ui.TextColumn("Message", nameof(Conflict.Message), 3));
+
+        bottom.Items.Add(new TabItem { Header = "Conflicts", Content = conflicts });
+        bottom.Items.Add(new TabItem { Header = "Build log", Content = buildLog });
+
+        var diagramScroll = new ScrollViewer { Content = diagram, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var centre = Ui.Rows(Ui.Pane("Signal chain — global working view", diagramScroll, summary), Ui.Pane("Function blocks (model–function mapping, hardware resources)", functions), 230);
+        Content = Ui.Workspace(ribbon, Ui.Rows(Ui.Columns(Ui.Pane("Project manager", tree), centre, null, 250), Ui.Pane("Conflicts viewer / build", bottom), 170));
+        Loaded += (_, _) => Attach();
+    }
+
+    void Attach()
+    {
+        if (vm == null && DataContext is WorkbenchViewModel model)
+        {
+            vm = model;
+            vm.ProjectLoaded += Rebuild;
+        }
+        if (vm != null) Rebuild();
+    }
+
+    void Rebuild()
+    {
+        if (vm is null) return;
+        pinColumn.ItemsSource = Chain.Devices.SelectMany(d => d.Pins.Select(p => $"{d.Name}/{p}")).ToList();
+        portColumn.ItemsSource = Chain.Ports.Select(p => p.Name).ToList();
+        functions.ItemsSource = null;
+        functions.ItemsSource = Chain.Functions;
+        Validate();
+    }
+
+    void Validate()
+    {
+        if (vm is null) return;
+        var list = Chain.Validate(vm.Bench.Variables);
+        conflicts.ItemsSource = list;
+        int e = list.Count(c => c.Severity == "Error"), w = list.Count(c => c.Severity == "Warning");
+        summary.Text = $"{Chain.Functions.Count} functions · {Chain.Ports.Count} model ports · {e} errors · {w} warnings";
+        summary.Foreground = e > 0 ? Ui.Fail : w > 0 ? Ui.Warn : Ui.Pass;
+        BuildTree();
+        Draw(list);
+    }
+
+    void BuildTree()
+    {
+        tree.Items.Clear();
+        var app = Node($"Application: {Chain.ApplicationName}", true);
+        var devices = Node("External device topology", true);
+        foreach (var d in Chain.Devices)
+        {
+            var n = Node(d.Name, false);
+            foreach (var p in d.Pins) n.Items.Add(Node(p, false));
+            devices.Items.Add(n);
+        }
+        var hardware = Node("Hardware topology: " + Chain.Platform, true);
+        foreach (var type in FunctionBlock.Types)
+        {
+            var n = Node(type, false);
+            foreach (var r in SignalChainProject.Resources(type))
+            {
+                var user = Chain.Functions.FirstOrDefault(f => f.Resource == r && f.Type == type);
+                n.Items.Add(Node(user is null ? r : $"{r}  ← {user.Name}", false));
+            }
+            hardware.Items.Add(n);
+        }
+        var model = Node("Model topology: ACC_Model", true);
+        foreach (var p in Chain.Ports) model.Items.Add(Node($"{(p.Direction == "In" ? "▶" : "◀")} {p.Name} ({p.DataType}{(p.Unit.Length > 0 ? ", " + p.Unit : "")}) → {p.Variable}", false));
+        app.Items.Add(devices); app.Items.Add(hardware); app.Items.Add(model);
+        tree.Items.Add(app);
+    }
+
+    static TreeViewItem Node(string text, bool expanded) => new() { Header = text, IsExpanded = expanded };
+
+    void Draw(List<Conflict> list)
+    {
+        diagram.Children.Clear();
+        const double colDevice = 20, colFunction = 290, colPort = 560, w = 200, h = 54, rowGap = 72;
+        Header("External devices", colDevice); Header("Function blocks", colFunction); Header("Model port blocks", colPort);
+        var bad = list.Where(c => c.Severity == "Error").Select(c => c.Element).ToHashSet();
+        double y = 36;
+        foreach (var f in Chain.Functions)
+        {
+            var port = Chain.Ports.FirstOrDefault(p => p.Name == f.ModelPort);
+            Box(colDevice, y, w, h, f.DevicePin.Length > 0 ? f.DevicePin.Replace("/", "\n") : "(not wired)", "#ECEFF1", "#78909C", false);
+            Box(colFunction, y, w, h, $"{f.Name}\n{f.Type} · {f.Direction} · {(f.Resource.Length > 0 ? f.Resource : "no resource")}", "#DCE8F5", "#1565C0", bad.Contains(f.Name));
+            if (port != null)
+                Box(colPort, y, w, h, $"{port.Name}\n{port.Direction} · {port.DataType} → {port.Variable}", port.Direction == "In" ? "#E8F5E9" : "#FFF3E0", port.Direction == "In" ? "#2E7D32" : "#EF6C00", bad.Contains(port.Name));
+            else Box(colPort, y, w, h, "(no model port)", "#FAFAFA", "#B0BEC5", false);
+            bool input = f.Direction == "In";
+            Arrow(colDevice + w, y + h / 2, colFunction, y + h / 2, input);
+            Arrow(colFunction + w, y + h / 2, colPort, y + h / 2, input);
+            y += rowGap;
+        }
+        foreach (var p in Chain.Ports.Where(p => Chain.Functions.All(f => f.ModelPort != p.Name)))
+        {
+            Box(colPort, y, w, h, $"{p.Name}\n{p.Direction} · {p.DataType} (unconnected)", "#FAFAFA", "#90A4AE", bad.Contains(p.Name));
+            y += rowGap;
+        }
+        diagram.Width = colPort + w + 30;
+        diagram.Height = y + 10;
+    }
+
+    void Header(string text, double x)
+    {
+        var t = new TextBlock { Text = text, FontWeight = FontWeights.SemiBold, Foreground = Ui.Muted };
+        Canvas.SetLeft(t, x); Canvas.SetTop(t, 8); diagram.Children.Add(t);
+    }
+
+    void Box(double x, double y, double w, double h, string text, string fill, string stroke, bool error)
+    {
+        var b = new Border
+        {
+            Width = w, Height = h, Background = Ui.Brush(fill), BorderBrush = error ? Ui.Fail : Ui.Brush(stroke),
+            BorderThickness = new Thickness(error ? 2.5 : 1.2), CornerRadius = new CornerRadius(3),
+            Child = new TextBlock { Text = text, FontSize = 11, Margin = new Thickness(6, 4, 6, 4), TextWrapping = TextWrapping.Wrap }
+        };
+        Canvas.SetLeft(b, x); Canvas.SetTop(b, y); diagram.Children.Add(b);
+    }
+
+    void Arrow(double x1, double y1, double x2, double y2, bool towardsModel)
+    {
+        diagram.Children.Add(new Line { X1 = x1, Y1 = y1, X2 = x2, Y2 = y2, Stroke = Ui.Muted, StrokeThickness = 1.4 });
+        double tip = towardsModel ? x2 : x1, dir = towardsModel ? -1 : 1;
+        diagram.Children.Add(new Polygon { Fill = Ui.Muted, Points = new PointCollection { new(tip, y2), new(tip + dir * 8, y2 - 4), new(tip + dir * 8, y2 + 4) } });
+    }
+
+    void AddFunction()
+    {
+        int n = Chain.Functions.Count + 1;
+        Chain.Functions.Add(new FunctionBlock { Name = $"Function {n}", Type = "Digital In", Direction = "In" });
+        Rebuild();
+        vm!.Log($"Function block 'Function {n}' added — assign a resource, device pin and model port.");
+    }
+
+    void RemoveFunction()
+    {
+        if (functions.SelectedItem is not FunctionBlock f) { vm?.Log("Select a function block in the table first."); return; }
+        Chain.Functions.Remove(f);
+        Rebuild();
+        vm!.Log($"Function block '{f.Name}' removed.");
+    }
+
+    void AddPort()
+    {
+        var used = Chain.Ports.Select(p => p.Variable).ToHashSet();
+        var candidate = vm!.Bench.Variables.All.FirstOrDefault(v => v.Kind == VariableKind.Measurement && !used.Contains(v.Path) && v.Group is "Plant" or "ACC" or "Sensor/Radar");
+        if (candidate is null) { vm.Log("All model outputs already have a port."); return; }
+        Chain.Ports.Add(new ModelPort { Name = candidate.Name + "_Out", Direction = "Out", DataType = candidate.Unit == "-" ? "bool" : "double", Unit = candidate.Unit == "-" ? "" : candidate.Unit, Variable = candidate.Path });
+        Rebuild();
+        vm.Log($"Model port '{candidate.Name}_Out' added for {candidate.Path}.");
+    }
+
+    void Build()
+    {
+        if (vm is null) return;
+        functions.CommitEdit(DataGridEditingUnit.Row, true);
+        var result = Chain.Build(vm.Bench.Variables);
+        buildLog.ItemsSource = result.Log;
+        bottom.SelectedIndex = 1;
+        Validate();
+        if (result.Success)
+        {
+            vm.Bench.ApplicationName = Chain.ApplicationName;
+            vm.RefreshAll();
+            vm.Log($"Build succeeded: {result.ApplicationFile} loaded on the virtual platform.");
+        }
+        else vm.Log("Build failed — see the conflicts viewer.");
+    }
+
+    void SaveDescription()
+    {
+        var d = new Microsoft.Win32.SaveFileDialog { Filter = "Application description (*.txt)|*.txt", FileName = Chain.ApplicationName + ".rta.txt" };
+        if (d.ShowDialog() != true) return;
+        System.IO.File.WriteAllText(d.FileName, Chain.ApplicationDescription());
+        vm?.Log($"Application description saved: {d.FileName}");
+    }
+
+    public IEnumerable<string> RunSelfCheck()
+    {
+        if (vm is null) throw new InvalidOperationException("View not attached.");
+        Build();
+        yield return $"default build: {(buildLog.Items.Count > 0 ? buildLog.Items[buildLog.Items.Count - 1] : "no log")}";
+        Chain.Functions[2].Resource = "DO 1";
+        Validate();
+        int errors = ((List<Conflict>)conflicts.ItemsSource).Count(c => c.Severity == "Error");
+        yield return $"after assigning AI function to DO 1: {errors} error(s) shown";
+        if (errors == 0) throw new InvalidOperationException("Resource conflict was not detected.");
+        Chain.Functions[2].Resource = "AI 1";
+        Rebuild();
+        yield return "conflict resolved, diagram redrawn";
+    }
+}

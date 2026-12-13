@@ -1,0 +1,379 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using Hil.Core;
+
+namespace Hil.Desktop;
+
+/// <summary>
+/// Automation workspace modelled on AutomationDesk: project tree of sequences with verdicts, block library,
+/// graphical sequence builder, block property editor, results browser and HTML report generation.
+/// Sequences run on a separate offline platform (deterministic, faster than real time), so the live
+/// experiment is not disturbed.
+/// </summary>
+public sealed class AutomationView : UserControl, ISelfCheck
+{
+    WorkbenchViewModel? vm;
+    readonly TreeView project = new() { BorderThickness = new Thickness(0) };
+    readonly ListBox builder = new() { BorderThickness = new Thickness(0), HorizontalContentAlignment = HorizontalAlignment.Stretch, Background = Ui.Brush("#F7F9FB") };
+    readonly TextBlock sequenceTitle = Ui.Label("", 14, true);
+    readonly TextBox sequenceName = Ui.Field(width: 220), sequenceDescription = new() { TextWrapping = TextWrapping.Wrap, Height = 44, AcceptsReturn = true };
+    readonly ComboBox kind = new() { ItemsSource = Enum.GetValues<BlockKind>() };
+    readonly ComboBox variable = new() { IsEditable = true };
+    readonly ComboBox op = new() { ItemsSource = SequenceRunner.Operators };
+    readonly ComboBox scenario = new() { IsEditable = true };
+    readonly TextBox value = Ui.Field(), time = Ui.Field(), tolerance = Ui.Field(), text = Ui.Field(width: 220);
+    readonly DataGrid blockResults = Ui.Table();
+    readonly DataGrid regression = Ui.Table();
+    readonly TextBlock resultSummary = Ui.Label("No results yet", 12);
+    readonly TabControl resultTabs = new();
+    readonly Dictionary<string, SequenceResult> results = new();
+    TestSequence? current;
+
+    public AutomationView()
+    {
+        var ribbon = Ui.Ribbon(
+            Ui.Group("Project",
+                Ui.Command("New sequence", Glyph.New, NewSequence),
+                Ui.Command("Duplicate", Glyph.Copy, Duplicate),
+                Ui.Command("Delete", Glyph.Delete, DeleteSequence),
+                Ui.Command("Import", Glyph.Open, Import),
+                Ui.Command("Export", Glyph.Save, Export)),
+            Ui.Group("Sequence",
+                Ui.Command("Move up", Glyph.Up, () => Move(-1)),
+                Ui.Command("Move down", Glyph.Down, () => Move(1)),
+                Ui.Command("Remove block", Glyph.Delete, RemoveBlock)),
+            Ui.Group("Execution",
+                Ui.Command("Run sequence", Glyph.Play, RunCurrent),
+                Ui.Command("Run all", Glyph.Play, RunAll),
+                Ui.Command("Regression suite", Glyph.Check, () => { vm?.RunRegression(); resultTabs.SelectedIndex = 1; }, "Run the built-in model regression tests")),
+            Ui.Group("Report",
+                Ui.Command("HTML report", Glyph.Report, ReportDialog),
+                Ui.Command("Regression CSV", Glyph.Export, () => vm?.Export.Execute(null))));
+
+        // Library: one button per block type (click adds after the selected block).
+        var library = new StackPanel();
+        library.Children.Add(Ui.Label("Main library", 11, true, Ui.Muted));
+        foreach (var k in new[] { BlockKind.Comment, BlockKind.Wait, BlockKind.Log })
+            library.Children.Add(LibraryButton(k));
+        library.Children.Add(Ui.Label("Platform access (XIL MAPort)", 11, true, Ui.Muted));
+        foreach (var k in new[] { BlockKind.Write, BlockKind.WaitUntil })
+            library.Children.Add(LibraryButton(k));
+        library.Children.Add(Ui.Label("Evaluation", 11, true, Ui.Muted));
+        foreach (var k in new[] { BlockKind.Check, BlockKind.CheckWhile })
+            library.Children.Add(LibraryButton(k));
+        library.Children.Add(Ui.Label("Model (ModelDesk)", 11, true, Ui.Muted));
+        library.Children.Add(LibraryButton(BlockKind.LoadScenario));
+        var left = Ui.Rows(Ui.Pane("Project manager", project), Ui.Pane("Library", new ScrollViewer { Content = library }), 330);
+
+        builder.SelectionChanged += (_, _) => ShowBlock();
+        project.SelectedItemChanged += (_, _) => { if (project.SelectedItem is TreeViewItem { Tag: TestSequence s }) Open(s); };
+        var builderHeader = new StackPanel();
+        builderHeader.Children.Add(sequenceTitle);
+        builderHeader.Children.Add(Ui.Form(("Name", sequenceName), ("Description", sequenceDescription)));
+        builderHeader.Children.Add(Ui.Small("Apply name/description", ApplySequenceHeader));
+        var centre = new DockPanel();
+        DockPanel.SetDock(builderHeader, Dock.Top);
+        centre.Children.Add(builderHeader);
+        centre.Children.Add(builder);
+
+        var props = new StackPanel();
+        props.Children.Add(Ui.Form(("Block", kind), ("Variable", variable), ("Operator", op), ("Value", value), ("Tolerance (±)", tolerance),
+            ("Time / timeout [s]", time), ("Scenario", scenario), ("Text", text)));
+        props.Children.Add(Ui.Small("Apply block properties", ApplyBlock));
+        props.Children.Add(Ui.Label("Write: Variable := Value. Wait: Time. Wait until: condition with timeout. Check: condition now. " +
+            "Check while: condition held for Time. Load scenario: downloads and resets the offline platform.", 11, color: Ui.Muted));
+
+        blockResults.Columns.Add(Ui.TextColumn("#", nameof(BlockResult.Index), 0.3));
+        blockResults.Columns.Add(Ui.TextColumn("Block", nameof(BlockResult.Block), 2.2));
+        blockResults.Columns.Add(Ui.TextColumn("Verdict", nameof(BlockResult.Verdict), 0.6));
+        blockResults.Columns.Add(Ui.TextColumn("t [s]", nameof(BlockResult.Time), 0.5));
+        blockResults.Columns.Add(Ui.TextColumn("Evidence", nameof(BlockResult.Evidence), 2.6));
+        blockResults.LoadingRow += (_, e) => e.Row.Foreground = e.Row.Item is BlockResult r ? VerdictBrush(r.Verdict) : Brushes.Black;
+        regression.Columns.Add(Ui.TextColumn("ID", nameof(TestResult.Id), 0.8));
+        regression.Columns.Add(Ui.TextColumn("Test", nameof(TestResult.Name), 2.5));
+        regression.Columns.Add(new DataGridCheckBoxColumn { Header = "Passed", Binding = new System.Windows.Data.Binding(nameof(TestResult.Passed)), Width = new DataGridLength(0.4, DataGridLengthUnitType.Star) });
+        regression.Columns.Add(Ui.TextColumn("Evidence", nameof(TestResult.Evidence), 2.5));
+        var sequenceResultPanel = new DockPanel();
+        DockPanel.SetDock(resultSummary, Dock.Top);
+        sequenceResultPanel.Children.Add(resultSummary);
+        sequenceResultPanel.Children.Add(blockResults);
+        resultTabs.Items.Add(new TabItem { Header = "Sequence results", Content = sequenceResultPanel });
+        resultTabs.Items.Add(new TabItem { Header = "Model regression suite", Content = regression });
+
+        var top = Ui.Columns(left, Ui.Pane("Sequence builder", centre), Ui.Pane("Block properties", new ScrollViewer { Content = props }), 250, 300);
+        Content = Ui.Workspace(ribbon, Ui.Rows(top, Ui.Pane("Results browser", resultTabs), 230));
+        Loaded += (_, _) => Attach();
+    }
+
+    Button LibraryButton(BlockKind k)
+    {
+        var b = Ui.Small("+ " + Pretty(k), () => AddBlock(k), "Add after the selected block");
+        b.HorizontalContentAlignment = HorizontalAlignment.Left;
+        return b;
+    }
+
+    static string Pretty(BlockKind k) => k switch
+    {
+        BlockKind.WaitUntil => "Wait until", BlockKind.CheckWhile => "Check while", BlockKind.LoadScenario => "Load scenario", _ => k.ToString()
+    };
+
+    void Attach()
+    {
+        if (vm == null && DataContext is WorkbenchViewModel model)
+        {
+            vm = model;
+            regression.ItemsSource = vm.Results;
+            vm.ProjectLoaded += () => { results.Clear(); FillProject(); };
+            variable.ItemsSource = vm.Bench.Variables.All.Select(v => v.Path).ToList();
+            FillProject();
+        }
+        if (vm != null) scenario.ItemsSource = vm.Project.Scenarios.Select(s => s.Name).ToList();
+    }
+
+    void FillProject(TestSequence? select = null)
+    {
+        project.Items.Clear();
+        var root = new TreeViewItem { Header = $"Project: {vm!.Project.Name}", IsExpanded = true };
+        var folder = new TreeViewItem { Header = "Sequences", IsExpanded = true };
+        foreach (var s in vm.Project.Sequences)
+        {
+            string mark = results.TryGetValue(s.Name, out var r) ? r.Verdict switch { Verdict.Passed => "✔ ", Verdict.Failed => "✘ ", Verdict.Error => "⚠ ", _ => "• " } : "○ ";
+            var item = new TreeViewItem { Header = mark + s.Name, Tag = s, Foreground = r is null ? Brushes.Black : VerdictBrush(r.Verdict) };
+            folder.Items.Add(item);
+            if (s == (select ?? current)) item.IsSelected = true;
+        }
+        root.Items.Add(folder);
+        project.Items.Add(root);
+        if (current is null || !vm.Project.Sequences.Contains(current)) Open(select ?? vm.Project.Sequences.FirstOrDefault());
+    }
+
+    void Open(TestSequence? s)
+    {
+        current = s;
+        sequenceTitle.Text = s is null ? "No sequence" : s.Name;
+        sequenceName.Text = s?.Name ?? ""; sequenceDescription.Text = s?.Description ?? "";
+        RenderBlocks(0);
+        if (s != null && results.TryGetValue(s.Name, out var r)) ShowResult(r);
+    }
+
+    void RenderBlocks(int select)
+    {
+        builder.Items.Clear();
+        if (current is null) return;
+        for (int i = 0; i < current.Blocks.Count; i++)
+        {
+            var b = current.Blocks[i];
+            var row = new DockPanel { Margin = new Thickness(2) };
+            var number = new TextBlock { Text = (i + 1).ToString(), Width = 24, Foreground = Ui.Muted, VerticalAlignment = VerticalAlignment.Center };
+            var tag = new Border { Background = KindBrush(b.Kind), CornerRadius = new CornerRadius(3), Padding = new Thickness(6, 1, 6, 1), Width = 92,
+                Child = new TextBlock { Text = Pretty(b.Kind), Foreground = Brushes.White, FontSize = 11 } };
+            var desc = new TextBlock { Text = b.Describe(), Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+            row.Children.Add(number); row.Children.Add(tag); row.Children.Add(desc);
+            builder.Items.Add(new Border { Child = row, BorderBrush = Ui.Line, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(4), Background = Brushes.White });
+        }
+        builder.SelectedIndex = Math.Min(select, builder.Items.Count - 1);
+    }
+
+    static Brush KindBrush(BlockKind k) => k switch
+    {
+        BlockKind.Check or BlockKind.CheckWhile => Ui.Brush("#2E7D32"),
+        BlockKind.Write or BlockKind.WaitUntil => Ui.Brush("#1565C0"),
+        BlockKind.LoadScenario => Ui.Brush("#6A1B9A"),
+        BlockKind.Comment => Ui.Brush("#78909C"),
+        _ => Ui.Brush("#455A64")
+    };
+
+    static Brush VerdictBrush(Verdict v) => v switch { Verdict.Passed => Ui.Pass, Verdict.Failed => Ui.Fail, Verdict.Error => Ui.Error, _ => Brushes.Black };
+
+    void ShowBlock()
+    {
+        if (current is null || builder.SelectedIndex < 0 || builder.SelectedIndex >= current.Blocks.Count) return;
+        var b = current.Blocks[builder.SelectedIndex];
+        kind.SelectedItem = b.Kind; variable.Text = b.Variable; op.SelectedItem = b.Operator;
+        value.Text = Ui.Num(b.Value, "G6"); time.Text = Ui.Num(b.Time, "G6"); tolerance.Text = Ui.Num(b.Tolerance, "G6");
+        scenario.Text = b.Kind == BlockKind.LoadScenario ? b.Text : ""; text.Text = b.Kind == BlockKind.LoadScenario ? "" : b.Text;
+    }
+
+    void ApplyBlock()
+    {
+        if (current is null || builder.SelectedIndex < 0) return;
+        double Read(TextBox box, string label) => Ui.TryParse(box.Text.Length == 0 ? "0" : box.Text, out var v) ? v : throw new FormatException($"{label}: enter a number.");
+        var k = (BlockKind)(kind.SelectedItem ?? BlockKind.Comment);
+        var b = new TestBlock
+        {
+            Kind = k, Variable = variable.Text.Trim(), Operator = op.SelectedItem as string ?? "==",
+            Value = Read(value, "Value"), Time = Read(time, "Time"), Tolerance = Read(tolerance, "Tolerance"),
+            Text = k == BlockKind.LoadScenario ? scenario.Text.Trim() : text.Text
+        };
+        if (k is BlockKind.Write or BlockKind.WaitUntil or BlockKind.Check or BlockKind.CheckWhile or BlockKind.Log && !vm!.Bench.Variables.Contains(b.Variable))
+            throw new ArgumentException($"Unknown variable '{b.Variable}'. Pick one from the list.");
+        if (k == BlockKind.LoadScenario && vm!.Project.Scenarios.All(s => s.Name != b.Text))
+            throw new ArgumentException($"Unknown scenario '{b.Text}'.");
+        int i = builder.SelectedIndex;
+        current.Blocks[i] = b;
+        RenderBlocks(i);
+        vm!.Log($"{current.Name}: block {i + 1} = {b.Describe()}");
+    }
+
+    void AddBlock(BlockKind k)
+    {
+        if (current is null) return;
+        var b = new TestBlock { Kind = k, Operator = ">=", Time = k is BlockKind.Wait or BlockKind.WaitUntil or BlockKind.CheckWhile ? 5 : 0 };
+        if (k is BlockKind.Write) { b.Variable = "Environment/LeadSpeed"; b.Value = 30; }
+        if (k is BlockKind.WaitUntil or BlockKind.Check or BlockKind.CheckWhile or BlockKind.Log) { b.Variable = "Environment/Gap"; b.Value = 5; }
+        if (k is BlockKind.LoadScenario) b.Text = vm!.Project.Scenarios[0].Name;
+        if (k is BlockKind.Comment) b.Text = "Describe the test step";
+        int at = builder.SelectedIndex < 0 ? current.Blocks.Count : builder.SelectedIndex + 1;
+        current.Blocks.Insert(at, b);
+        RenderBlocks(at);
+    }
+
+    void RemoveBlock()
+    {
+        if (current is null || builder.SelectedIndex < 0) return;
+        int i = builder.SelectedIndex;
+        current.Blocks.RemoveAt(i);
+        RenderBlocks(Math.Max(0, i - 1));
+    }
+
+    void Move(int delta)
+    {
+        if (current is null) return;
+        int i = builder.SelectedIndex, j = i + delta;
+        if (i < 0 || j < 0 || j >= current.Blocks.Count) return;
+        (current.Blocks[i], current.Blocks[j]) = (current.Blocks[j], current.Blocks[i]);
+        RenderBlocks(j);
+    }
+
+    void ApplySequenceHeader()
+    {
+        if (current is null) return;
+        string n = sequenceName.Text.Trim();
+        if (n.Length == 0) throw new ArgumentException("Sequence name must not be empty.");
+        if (vm!.Project.Sequences.Any(s => s != current && s.Name == n)) throw new ArgumentException($"A sequence named '{n}' already exists.");
+        results.Remove(current.Name);
+        current.Name = n; current.Description = sequenceDescription.Text.Trim();
+        FillProject(current);
+        sequenceTitle.Text = n;
+    }
+
+    void NewSequence()
+    {
+        var s = new TestSequence { Name = Unique("TC_New"), Blocks = { new() { Kind = BlockKind.LoadScenario, Text = vm!.Project.Scenarios[0].Name } } };
+        vm.Project.Sequences.Add(s);
+        current = s;
+        FillProject(s);
+        Open(s);
+    }
+
+    void Duplicate()
+    {
+        if (current is null) return;
+        var s = current.Clone(); s.Name = Unique(current.Name + "_copy");
+        vm!.Project.Sequences.Add(s); current = s; FillProject(s); Open(s);
+    }
+
+    void DeleteSequence()
+    {
+        if (current is null) return;
+        vm!.Project.Sequences.Remove(current);
+        results.Remove(current.Name);
+        current = null;
+        FillProject();
+    }
+
+    string Unique(string baseName)
+    {
+        string n = baseName; int i = 2;
+        while (vm!.Project.Sequences.Any(s => s.Name == n)) n = $"{baseName}_{i++}";
+        return n;
+    }
+
+    SequenceResult Execute(TestSequence s)
+    {
+        var r = SequenceRunner.Run(s, vm!.Project.Scenarios, vm.Bench.Model.Parameters);
+        results[s.Name] = r;
+        vm.Log($"{r.Summary} — {r.VirtualDuration:F1} s virtual in {r.WallTime.TotalMilliseconds:F0} ms.");
+        return r;
+    }
+
+    void RunCurrent()
+    {
+        if (current is null) return;
+        var r = Execute(current);
+        FillProject(current);
+        ShowResult(r);
+    }
+
+    void RunAll()
+    {
+        var all = vm!.Project.Sequences.Select(Execute).ToList();
+        FillProject(current);
+        if (current != null && results.TryGetValue(current.Name, out var r)) ShowResult(r);
+        resultSummary.Text = $"Run all: {all.Count(x => x.Verdict == Verdict.Passed)}/{all.Count} sequences passed. Select a sequence to see its blocks.";
+    }
+
+    void ShowResult(SequenceResult r)
+    {
+        blockResults.ItemsSource = r.Blocks;
+        resultSummary.Text = r.Summary + $" · virtual {r.VirtualDuration:F1} s";
+        resultSummary.Foreground = VerdictBrush(r.Verdict);
+        resultTabs.SelectedIndex = 0;
+    }
+
+    void ReportDialog()
+    {
+        if (results.Count == 0) { vm?.Log("Run sequences before generating a report."); return; }
+        var d = new Microsoft.Win32.SaveFileDialog { Filter = "HTML report (*.html)|*.html", FileName = $"test-report-{DateTime.Now:yyyyMMdd-HHmm}.html" };
+        if (d.ShowDialog() == true) WriteReport(d.FileName);
+    }
+
+    void WriteReport(string path)
+    {
+        Ui.EnsureDirectory(path);
+        var ordered = vm!.Project.Sequences.Where(s => results.ContainsKey(s.Name)).Select(s => results[s.Name]);
+        File.WriteAllText(path, SequenceRunner.HtmlReport(ordered, $"{vm.Project.Name} — test report"));
+        vm.Log($"HTML report written: {path}");
+    }
+
+    void Import()
+    {
+        var d = new Microsoft.Win32.OpenFileDialog { Filter = "Sequences (*.json)|*.json" };
+        if (d.ShowDialog() != true) return;
+        foreach (var s in SequenceRunner.FromJson(File.ReadAllText(d.FileName))) { s.Name = Unique(s.Name); vm!.Project.Sequences.Add(s); }
+        FillProject(current);
+        vm!.Log($"Sequences imported: {d.FileName}");
+    }
+
+    void Export()
+    {
+        var d = new Microsoft.Win32.SaveFileDialog { Filter = "Sequences (*.json)|*.json", FileName = "sequences.json" };
+        if (d.ShowDialog() != true) return;
+        File.WriteAllText(d.FileName, SequenceRunner.ToJson(vm!.Project.Sequences));
+        vm.Log($"Sequences exported: {d.FileName}");
+    }
+
+    public IEnumerable<string> RunSelfCheck()
+    {
+        if (vm is null) throw new InvalidOperationException("View not attached.");
+        RunAll();
+        yield return resultSummary.Text;
+        var failed = results.Values.Where(r => r.Verdict != Verdict.Passed).Select(r => r.Name).ToList();
+        if (failed.Count > 0) throw new InvalidOperationException("Sequences not passing: " + string.Join(", ", failed));
+        NewSequence();
+        AddBlock(BlockKind.Check);
+        kind.SelectedItem = BlockKind.Check; variable.Text = "Plant/EgoSpeed"; op.SelectedItem = ">"; value.Text = "500";
+        ApplyBlock();
+        RunCurrent();
+        yield return $"edited sequence {current!.Name}: {results[current.Name].Verdict} (expected Failed)";
+        if (results[current.Name].Verdict != Verdict.Failed) throw new InvalidOperationException("Failing check was not reported.");
+        DeleteSequence();
+        string file = Ui.TempFile("selfcheck-report.html");
+        WriteReport(file);
+        yield return $"report {new FileInfo(file).Length} bytes";
+        var keep = vm.Project.Sequences.FirstOrDefault();
+        if (keep != null) { FillProject(keep); Open(keep); }
+    }
+}

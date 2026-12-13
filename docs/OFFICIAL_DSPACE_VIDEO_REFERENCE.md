@@ -5,6 +5,32 @@ https://www.dspace.com/en/pub/home/medien/videos.cfm?filterterms=term-133%2Cterm
 
 This repository is an independent, software-only learning/test simulator. The linked dSPACE pages describe commercial tools and, where applicable, dedicated hardware. Do not copy their branding, copyrighted visuals, binaries or undocumented APIs, and do not claim product equivalence.
 
+## Training-video interface audit: current engineering release target
+
+Official source used for the UI learning sequence: [Getting Started with ConfigurationDesk](https://www.dspace.com/en/pub/home/medien/videos/tutorials/configurationdesk_videos.cfm) (2025-A and newer), plus [ControlDesk Basic](https://www.dspace.com/en/ltd/home/support/suptrain/controldesk/cdesk.cfm), [Bus Manager Basic](https://www.dspace.com/en/pub/home/support/suptrain/bus_systems/bus-manager.cfm) and the [AutomationDesk introduction](https://www.dspace.com/en/pub/home/medien/videos/productvideos/video_automationdesk.cfm). These are publicly described lesson objectives; this review is **not** frame-by-frame video capture or licensed software inspection.
+
+| Learner workflow / dSPACE interface | Implemented in development PR #4 | Next gap |
+|---|---|---|
+| ConfigurationDesk 1: Projects and applications | Open, save, edit virtual project; Getting Started ribbon selects application | Multiple applications and project revision tracking |
+| ConfigurationDesk 2: Hardware topology | Virtual devices and resources; chapter button selects topology | Editable hardware library and topology diagram |
+| ConfigurationDesk 3: I/O functionality | I/O function table, resource mapping, chapter navigation | Complete function library, interrupts and task periods |
+| ConfigurationDesk 4: Model interfaces | Model port graph; chapter button selects model node | FMU/Simulink import and interface synchronization |
+| ConfigurationDesk 5: Build and load | Virtual validation, build/load, conflict and diagnostics log | Deployment hash and rebuild gating |
+| ControlDesk basic: experiments | Variable browser, layouts, recorder/trigger settings, instruments | True experiment isolation, advanced plotters and multiple rasters |
+| ControlDesk tool windows | Floating/dock-back panes; View/Tool windows controls; Message Viewer search | Drag-to-dock, pane tab groups, persistent arrangements |
+| Bus Manager | DBC, restbus, signals and mapping | CAN FD, LIN/LDF, bus containers and replay |
+| AutomationDesk | Sequence blocks, verdicts and report output | Signal editor, debugging, parallel blocks and traceability |
+
+This platform teaches comparable engineering concepts. It does not execute proprietary dSPACE tools, connect to SCALEXIO hardware, or provide certified ECU validation.
+
+### GUI acceptance gates
+
+1. Configuration Guided Workflow: open the five-step ribbon, select hardware topology, verify the real navigator changes.
+2. Measurement View: hide/show a pane, float and redock live content without breaking its variable list.
+3. Message Viewer: filter to a known message, clear search, restore original list.
+4. Cross-tool scenario: scenario, bus, recorder, AutomationDesk verdict and report agree.
+5. Confirm Windows regression and UI smoke tests pass for the exact target commit.
+
 ## Verified reference workflows and engineering backlog
 
 | dSPACE reference (public page) | Publicly described workflow | Global Scalar work item / gap | Acceptance gate |

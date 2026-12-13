@@ -37,6 +37,10 @@ public sealed class MeasurementView : UserControl, ISelfCheck
     readonly ComboBox triggerVariable = new() { IsEditable = true };
     readonly ComboBox triggerOperator = new() { ItemsSource = SequenceRunner.Operators, SelectedItem = "<" };
     readonly TextBox triggerValue = Ui.Field("30"), preTrigger = Ui.Field("1"), stopAfter = Ui.Field("0");
+    readonly CheckBox stopTriggerOn = new() { Content = "Stop on signal condition", VerticalAlignment = VerticalAlignment.Center };
+    readonly ComboBox stopTriggerVariable = new() { IsEditable = true };
+    readonly ComboBox stopTriggerOperator = new() { ItemsSource = SequenceRunner.Operators, SelectedItem = ">=" };
+    readonly TextBox stopTriggerValue = Ui.Field("0.4");
     // Instrument properties
     readonly TextBlock propInfo = Ui.Label("Select an instrument on the layout.", 11.5);
     readonly TextBox propTitle = Ui.Field(width: 170), propYMin = Ui.Field(width: 70), propYMax = Ui.Field(width: 70);
@@ -119,10 +123,12 @@ public sealed class MeasurementView : UserControl, ISelfCheck
         calibration.ItemsSource = parameters;
 
         // Measurement configuration
-        var config = new StackPanel { Orientation = Orientation.Horizontal };
+        var config = new StackPanel { Orientation = Orientation.Vertical };
         config.Children.Add(Ui.Form(("Raster", raster), ("Stop after [s] (0 = manual)", stopAfter)));
         config.Children.Add(Ui.Form(("", triggerOn), ("Trigger variable", triggerVariable), ("Condition", triggerOperator), ("Value", triggerValue), ("Pre-trigger [s]", preTrigger)));
         triggerVariable.Width = 220;
+        config.Children.Add(Ui.Form(("", stopTriggerOn), ("Stop variable", stopTriggerVariable), ("Stop condition", stopTriggerOperator), ("Stop threshold", stopTriggerValue)));
+        stopTriggerVariable.Width = 220;
 
         // Measurement Data Pool
         measurementData.Columns.Add(Ui.TextColumn("Recording", nameof(RecordingRow.Name), 1.2));
@@ -164,6 +170,8 @@ public sealed class MeasurementView : UserControl, ISelfCheck
         foreach (var v in vm.Bench.Variables.All) rows.Add(new VariableRow(v));
         triggerVariable.ItemsSource = vm.Bench.Variables.All.Select(v => v.Path).ToList();
         triggerVariable.Text = "Environment/Gap";
+        stopTriggerVariable.ItemsSource = vm.Bench.Variables.All.Select(v => v.Path).ToList();
+        stopTriggerVariable.Text = "Simulation/Time";
         ApplyFilter();
         BuildParameters();
         LoadLayout(vm.Project.Layout);
@@ -462,11 +470,17 @@ public sealed class MeasurementView : UserControl, ISelfCheck
             ? new RecorderTrigger(triggerVariable.Text.Trim(), triggerOperator.SelectedItem as string ?? "<", Read(triggerValue, "Trigger value"))
             : null;
         if (rec.Trigger != null && !vm.Bench.Variables.Contains(rec.Trigger.Variable)) throw new ArgumentException($"Unknown trigger variable '{rec.Trigger.Variable}'.");
+        rec.StopTrigger = stopTriggerOn.IsChecked == true
+            ? new RecorderTrigger(stopTriggerVariable.Text.Trim(), stopTriggerOperator.SelectedItem as string ?? ">=", Read(stopTriggerValue, "Stop threshold"))
+            : null;
+        if (rec.StopTrigger != null && !vm.Bench.Variables.Contains(rec.StopTrigger.Variable))
+            throw new ArgumentException($"Unknown stop trigger variable '{rec.StopTrigger.Variable}'.");
         var channels = instruments.SelectMany(i => i.Spec.Variables).Distinct().ToList();
         rec.Channels.Clear();
         rec.Channels.AddRange(channels.Count > 0 ? channels : Recorder.DefaultChannels);
         vm.StartRecording.Execute(null);
         if (rec.Trigger != null) vm.Log($"Recorder armed: trigger {rec.Trigger.Variable} {rec.Trigger.Operator} {Ui.Num(rec.Trigger.Value)}, pre-trigger {Ui.Num(rec.PreTrigger)} s.");
+        if (rec.StopTrigger != null) vm.Log($"Recorder stop trigger: {rec.StopTrigger.Variable} {rec.StopTrigger.Operator} {Ui.Num(rec.StopTrigger.Value)}.");
         if (!vm.IsRunning) vm.Log("Start the platform to capture data.");
         RefreshAll();
     }

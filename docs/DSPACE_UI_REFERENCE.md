@@ -15,7 +15,7 @@ YouTube: [ControlDesk introduction](https://www.youtube.com/watch?v=HaX-9r6O0M8)
 
 ## Shell and context menus
 
-A single Global Scalar launcher should open six selectable workspaces inside one window, each with a contextual toolbar, project/variable browser, central editor, property inspector and bottom log/results pane. Provide resizing first and true floating/docking as a later milestone.
+A single Global Scalar launcher should open six selectable workspaces inside one window, each with a contextual toolbar, project/variable browser, central editor, property inspector and bottom log/results pane. Resizable pane splitters are implemented. PR #4 adds individual pane Float/Dock Back controls; full drag-to-dock zones, auto-hide, tabbed docking and saved layout arrangements remain future milestones.
 
 Right-click actions should depend on object type: project (new/open/save), model or channel (inspect/map/validate), signal (copy/add to plot), test (run/edit/duplicate/export), scenario (edit/reset), and simulated bus message (inspect/configure). Do not enable actions without working implementation. Hardware deployment and electrical fault injection remain unavailable until physical safety and driver gates pass.
 

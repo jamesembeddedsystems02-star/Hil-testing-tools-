@@ -268,6 +268,8 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         yield return $"ASC export {new FileInfo(file).Length} bytes";
         matrix.Items.OfType<TreeViewItem>().First().IsExpanded = true;
         bench.Reset();
+        bench.Run(1);          // leave a populated monitor on screen
+        lastFrameCount = -1;
         RefreshLive();
     }
 

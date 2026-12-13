@@ -1,10 +1,10 @@
 # Global Scalar HIL Testing Setup
 
-Independent dSPACE-inspired C#/.NET 10 WPF engineering workbench for virtual ADAS training and future validated physical ECU testing. Not affiliated with dSPACE.
+Independent dSPACE-inspired C#/.NET 10 WPF engineering workbench for learning virtual ADAS/ECU testing. It reproduces the HIL toolchain workflow — configuration, bus simulation, scenario parameterization, measurement and calibration, 3D animation and test automation — on a virtual platform. Not affiliated with dSPACE.
 
 ## Run without installing development tools (Windows x64)
 
-Download the latest **Global-Scalar-HIL-Testing-Setup-win-x64.zip** from [Releases](https://github.com/jamesembeddedsystems02-star/Hil-testing-tools-/releases). Extract the entire ZIP and double-click `Run-HIL.bat` or `Hil.Desktop.exe`. The portable package is self-contained, unsigned, and requires no separate .NET SDK or Git on supported Windows x64. A release appears only after the packaging workflow succeeds; see [Actions](https://github.com/jamesembeddedsystems02-star/Hil-testing-tools-/actions) for build status.
+Download the latest **Global-Scalar-HIL-Testing-Setup-win-x64.zip** from [Releases](https://github.com/jamesembeddedsystems02-star/Hil-testing-tools-/releases). Extract the entire ZIP and double-click `Run-HIL.bat` or `Hil.Desktop.exe`. The portable package is self-contained, unsigned, and requires no separate .NET SDK or Git on supported Windows x64. A release appears only after the packaging workflow succeeds on `main`; see [Actions](https://github.com/jamesembeddedsystems02-star/Hil-testing-tools-/actions) for build status.
 
 ## Developer quick start (Windows)
 
@@ -15,34 +15,42 @@ git clone https://github.com/jamesembeddedsystems02-star/Hil-testing-tools-.git
 cd Hil-testing-tools-
 dotnet run --project src/Hil.Desktop/Hil.Desktop.csproj
 dotnet run --project tests/Hil.SmokeTests/Hil.SmokeTests.csproj -- results.csv
+dotnet run --project tests/Hil.UiSmoke/Hil.UiSmoke.csproj -- screenshots
 ```
+
+`Hil.Core` and the 45 regression tests also build and run on Linux and macOS.
+
+## Workspaces
+
+| Workspace | Modelled on | What it does |
+|---|---|---|
+| Configuration | ConfigurationDesk | Project Manager, graphical signal chain (external device → function block → model port), hardware resource assignment, Properties Browser, Conflicts Viewer, build of the virtual real-time application |
+| Measurement | ControlDesk | Project Manager, Variable Browser, free-form layout with Time Plotter, Display, Gauge, Slider, Check Button and Lamp, calibration working/reference page, data sets, recorder with MF4/CSV export, Measurement Data Pool |
+| Automation | AutomationDesk | Sequences built from library blocks (Load scenario, Write, Wait, Wait until, Check, Check while, Log), offline execution, Result Browser, HTML report, JSON import/export |
+| Scenario | ModelDesk | Parameter sets, lead-vehicle maneuver segments, traffic fellows, fault events, preview, download to the platform, online control |
+| Motion | MotionDesk | Live 3D view with chase/driver/overhead observers; scenario traffic comes from the model, so radar, AEB and collision react to it |
+| Bus Manager | ConfigurationDesk Bus Manager | DBC import, ECU/frame/signal browser, restbus at GenMsgCycleTime, signal mapping, RX timeout substitution, signal overrides, message switch-off, bus monitor, Vector ASC export |
+
+Everything is saved in one project file (`.gshil`). Each workspace has a ribbon (File · Home · tool tabs), and the window has a quick access toolbar and a Message Viewer.
 
 ## Documentation
 
-- [User guide](docs/USER_GUIDE.md) — installation, interface tour, experiments and troubleshooting.
-- [Developer guide](docs/DEVELOPER_GUIDE.md) — architecture diagram, file inventory, signal dictionary and simulation equations.
-- [Test catalog](docs/TEST_CATALOG.md) — automated model tests, expected outcomes and evidence.
+- [User guide](docs/USER_GUIDE.md) — installation, workflow, workspaces, troubleshooting.
+- [Developer guide](docs/DEVELOPER_GUIDE.md) — architecture, file inventory, signal dictionary, model equations.
+- [Test catalog](docs/TEST_CATALOG.md) — 45 automated tests and the Windows GUI smoke test.
+- [Gap review against dSPACE](docs/DSPACE_GAP_REVIEW.md) — what matches the real toolchain and what is still missing.
 - [Hardware roadmap](docs/HARDWARE_ROADMAP.md) — proposed architecture and safety/acceptance gates.
-- [Virtual bench quick reference](docs/VIRTUAL_BENCH.md).
-- [dSPACE interface reference and roadmap](docs/DSPACE_UI_REFERENCE.md).
-- [Integrated workspace guide](docs/INTEGRATED_WORKSPACES.md).
-- [Live 3D motion workspace](docs/MOTION_VIEW.md).
+- [dSPACE interface reference](docs/DSPACE_UI_REFERENCE.md), [integrated workspaces](docs/INTEGRATED_WORKSPACES.md), [Motion workspace](docs/MOTION_VIEW.md), [software parity acceptance](docs/SOFTWARE_PARITY_ACCEPTANCE.md).
 
-## Current functionality
+## Limits
 
-- Integrated launcher and six workspaces: Configuration, Measurement, Automation, Scenario, Motion (live 3D highway), Bus Manager (read-only virtual signal catalog).
-- Resizable side panels, command toolbar and context-sensitive menus.
-- Educational ACC/AEB longitudinal simulation and virtual radar validity control.
-- Ten independent regression tests and console CSV reporting.
-- Windows build and test workflow; last verified source merge 931d0d1 passed CI.
-- Live speed and gap trends plus GUI CSV test-report export.
-
-No physical I/O, CAN drivers, hard real-time target, actual dSPACE project compatibility, full graphical mapping or graphical test editor is implemented. Do not use the model for production ECU validation or road testing.
+Virtual platform only: no physical I/O, CAN hardware drivers, hard real-time target or dSPACE file compatibility. The ACC/AEB controller and vehicle plant are educational models. Do not use them for production ECU validation or road testing.
 
 ## Repository layout
 
-- `src/Hil.Core`: simulation and test library.
-- `src/Hil.Desktop`: Windows WPF application.
-- `tests/Hil.SmokeTests`: console test runner.
-- `docs`: documentation.
-- `.github/workflows`: automated Windows build and regression tests.
+- `src/Hil.Core` — simulation, platform, scenarios, automation, bus (DBC/CAN/restbus), recorder/MF4, signal chain, project file, regression suite.
+- `src/Hil.Desktop` — Windows WPF application (one view per workspace).
+- `tests/Hil.SmokeTests` — console regression runner (cross-platform).
+- `tests/Hil.UiSmoke` — Windows GUI smoke test with screenshots.
+- `docs` — documentation.
+- `.github/workflows` — Windows build, regression tests, GUI smoke test and portable package.

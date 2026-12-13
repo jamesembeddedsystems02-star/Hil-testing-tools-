@@ -194,6 +194,7 @@ public sealed class MotionView : UserControl, ISelfCheck
         if(trafficPoses.Count!=1) throw new InvalidOperationException("Scenario traffic was not rendered.");
         SetCamera(2); Refresh();
         yield return "overhead camera";
+        SetCamera(0); Refresh();
     }
 
     static string Number(double value)=>value.ToString("G",CultureInfo.InvariantCulture);

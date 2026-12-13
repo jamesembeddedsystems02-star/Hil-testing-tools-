@@ -76,7 +76,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
             library.Children.Add(LibraryButton(k));
         library.Children.Add(Ui.Label("Model (ModelDesk)", 11, true, Ui.Muted));
         library.Children.Add(LibraryButton(BlockKind.LoadScenario));
-        var left = Ui.Rows(Ui.Pane("Project Manager", project), Ui.Pane("Library Browser", new ScrollViewer { Content = library }), 330);
+        var left = Ui.Rows(Ui.Pane("Project Manager", project), Ui.Pane("Library Browser", new ScrollViewer { Content = library }), 250);
 
         builder.SelectionChanged += (_, _) => ShowBlock();
         project.SelectedItemChanged += (_, _) => { if (project.SelectedItem is TreeViewItem { Tag: TestSequence s }) Open(s); };
@@ -101,7 +101,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
         props.Children.Add(Ui.Label("Write: Variable := Value. Wait: Time. Wait until: condition with timeout. Check: condition now. " +
             "Check while: condition held for Time. Load scenario: downloads and resets the offline platform.", 11, color: Ui.Muted));
 
-        blockResults.Columns.Add(Ui.TextColumn("#", nameof(BlockResult.Index), 0.3));
+        blockResults.Columns.Add(Ui.TextColumn("#", nameof(BlockResult.Number), 0.3));
         blockResults.Columns.Add(Ui.TextColumn("Block", nameof(BlockResult.Block), 2.2));
         blockResults.Columns.Add(Ui.TextColumn("Verdict", nameof(BlockResult.Verdict), 0.6));
         blockResults.Columns.Add(Ui.TextColumn("t [s]", nameof(BlockResult.Time), 0.5));

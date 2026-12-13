@@ -60,7 +60,11 @@ public sealed class TestSequence
 
 public enum Verdict { Passed, Failed, Error, Info }
 
-public sealed record BlockResult(int Index, string Block, Verdict Verdict, double Time, string Evidence);
+public sealed record BlockResult(int Index, string Block, Verdict Verdict, double Time, string Evidence)
+{
+    /// <summary>1-based block number as shown in the sequence builder.</summary>
+    public int Number => Index + 1;
+}
 
 public sealed record SequenceResult(string Name, Verdict Verdict, IReadOnlyList<BlockResult> Blocks, double VirtualDuration,
     TimeSpan WallTime, RecordingData Capture)

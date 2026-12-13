@@ -31,11 +31,12 @@ public sealed class HilProject
     public static List<InstrumentSpec> DefaultLayout() => new()
     {
         new("Time Plotter", new[] { "Plant/EgoSpeed", "Environment/LeadSpeed" }, "Speeds", 10, 10),
-        new("Time Plotter", new[] { "Environment/Gap", "Sensor/Radar/TTC" }, "Distance and TTC", 510, 10),
+        new("Time Plotter", new[] { "Environment/Gap", "Sensor/Radar/ObjDistance" }, "Distance to lead / tracked object", 510, 10),
         new("Gauge", new[] { "Plant/EgoSpeed" }, "", 10, 260),
         new("Display", new[] { "ACC/AccelRequest" }, "", 230, 260),
         new("Display", new[] { "ACC/Mode" }, "", 230, 370),
         new("Lamp", new[] { "ACC/AebActive" }, "", 430, 260),
+        new("Display", new[] { "Sensor/Radar/TTC" }, "", 430, 350),
         new("Slider", new[] { "Environment/LeadSpeed" }, "", 630, 260),
         new("Check Button", new[] { "Environment/RadarSensorOk" }, "", 630, 370),
     };

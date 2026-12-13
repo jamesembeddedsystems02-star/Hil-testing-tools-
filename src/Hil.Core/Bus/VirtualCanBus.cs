@@ -15,6 +15,9 @@ public sealed record CanFrame(double Time, uint Id, string Name, byte[] Data, st
     public string DisplayId => CanId.ToString("X", CultureInfo.InvariantCulture) + (Extended ? "x" : "");
 }
 
+/// <summary>A legacy row retained unbound pending an explicit choice.</summary>
+public sealed record PendingBusMapping(int Index, SignalMapping Mapping, IReadOnlyList<string> Candidates);
+
 /// <summary>
 /// Virtual CAN channel with restbus simulation. Every cyclic message is packed from mapped model variables
 /// at its GenMsgCycleTime, written to the trace, and delivered to the receiving ECU (the ACC model):
@@ -33,6 +36,40 @@ public sealed class VirtualCanBus
 
     public DbcDatabase Database { get; private set; }
     public List<SignalMapping> Mappings { get; } = new();
+    readonly List<PendingBusMapping> pendingMappings = new();
+    public IReadOnlyList<PendingBusMapping> PendingMappings => pendingMappings.AsReadOnly();
+
+    /// <summary>Serialize all rows, including the original unresolved rows at their original positions.</summary>
+    public List<SignalMapping> ConfiguredMappings()
+    {
+        var configured = Mappings.ToList();
+        foreach (var pending in pendingMappings)
+            configured.Insert(Math.Min(pending.Index, configured.Count), pending.Mapping);
+        return configured;
+    }
+
+    public void ApplyRepairedMappings(IEnumerable<SignalMapping> mappings, VariableRegistry variables)
+    {
+        var repaired = mappings.ToList();
+        // Every unresolved row must be explicitly resolved, including rows with identical old values.
+        foreach (var group in pendingMappings.GroupBy(p => p.Mapping))
+        {
+            var original = group.Key;
+            var candidates = group.First().Candidates;
+            bool Matches(SignalMapping m) => m.Direction == original.Direction && m.Variable == original.Variable
+                && m.TimeoutSubstitute.Equals(original.TimeoutSubstitute) && candidates.Contains(m.Signal, StringComparer.Ordinal);
+            if (repaired.Count(Matches) < Mappings.Count(Matches) + group.Count())
+                throw new InvalidOperationException($"Resolve each '{original.Signal}' row to a listed Message/Signal before applying.");
+        }
+        var errors = new VirtualCanBus(Database, repaired).ValidateMappings(variables).ToArray();
+        if (errors.Length > 0) throw new InvalidOperationException(string.Join(" ", errors));
+        Mappings.Clear();
+        Mappings.AddRange(repaired);
+        pendingMappings.Clear();
+    }
+
+    public string? RepairMessage => pendingMappings.Count == 0 ? null
+        : $"Bus mapping repair required: {pendingMappings.Count} ambiguous legacy row(s). Open Bus Manager → Signal mapping.";
     /// <summary>Qualified DBC signal key, or unambiguous legacy name, to forced physical value.</summary>
     public Dictionary<string, double> Overrides { get; } = new();
     /// <summary>Messages (by name) whose transmission is switched off by the user.</summary>
@@ -65,9 +102,11 @@ public sealed class VirtualCanBus
         new("ACC_AebActive", "ACC/AebActive", MappingDirection.ModelToBus),
     };
 
-    public void Load(DbcDatabase database, IEnumerable<SignalMapping> mappings)
+    public void Load(DbcDatabase database, IEnumerable<SignalMapping> mappings, IEnumerable<PendingBusMapping>? pending = null)
     {
         Database = database;
+        pendingMappings.Clear();
+        if (pending is not null) pendingMappings.AddRange(pending);
         Mappings.Clear();
         Mappings.AddRange(mappings);
         Overrides.Clear();
@@ -106,6 +145,7 @@ public sealed class VirtualCanBus
     public IEnumerable<string> ValidateMappings(VariableRegistry variables)
     {
         ArgumentNullException.ThrowIfNull(variables);
+        if (RepairMessage is { } repair) yield return repair;
         var transmitRows = new Dictionary<string, int>(StringComparer.Ordinal);
         var receiveRows = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         int row = 0;

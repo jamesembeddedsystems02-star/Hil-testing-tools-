@@ -82,6 +82,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         {
             if (!timer.IsEnabled)
             {
+                if (Bench.Bus.RepairMessage is { } repair) throw new InvalidOperationException(repair);
                 if (Bench.Bus.Enabled)
                 {
                     var mappingProblems = Bench.Bus.ValidateMappings(Bench.Variables).ToArray();
@@ -179,7 +180,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
     public void ApplyProject(HilProject project, string? path)
     {
         timer.Stop();
-        project.ApplyTo(Bench);
+        project.ApplyTo(Bench, allowLegacyBusRepair: true);
         Project = project;
         ProjectPath = path;
         savedProjectState = Project.CaptureLiveState(Bench).ToJson();
@@ -187,6 +188,12 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         TestResult = "Not run";
         Notify(nameof(TestResult));
         Log(path is null ? $"New project '{project.Name}' created." : $"Project opened: {path}");
+        if (Bench.Bus.RepairMessage is { } repair)
+        {
+            Log(repair);
+            foreach (var pending in Bench.Bus.PendingMappings)
+                Log($"Mapping #{pending.Index + 1}: '{pending.Mapping.Signal}' → '{pending.Mapping.Variable}'. Choose {string.Join(" or ", pending.Candidates)}.");
+        }
         RefreshAll();
         ProjectLoaded?.Invoke();
         PlatformReset?.Invoke();
@@ -215,7 +222,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         if (new FileInfo(d.FileName).Length > 20_000_000) throw new InvalidDataException("Project file too large.");
         var project = HilProject.FromJson(File.ReadAllText(d.FileName));
         // Check the incoming project before prompting or changing the live bench.
-        project.ApplyTo(new Bench());
+        project.ApplyTo(new Bench(), allowLegacyBusRepair: true);
         if (ConfirmProjectChange()) ApplyProject(project, d.FileName);
     }
 

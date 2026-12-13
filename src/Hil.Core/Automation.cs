@@ -125,6 +125,7 @@ public static class SequenceRunner
         var watch = System.Diagnostics.Stopwatch.StartNew();
         try
         {
+            if (projectBus?.RepairMessage is { } repair) throw new InvalidOperationException(repair);
             if (initialScenario is not null) bench.LoadScenario(initialScenario);
             var mappingProblems = bench.Bus.ValidateMappings(bench.Variables).ToArray();
             if (mappingProblems.Length > 0)

@@ -25,7 +25,7 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
     {
         Text = "Follow the five ConfigurationDesk-style steps from project setup to virtual build/load.",
         TextWrapping = TextWrapping.Wrap,
-        Width = 275, Margin = new Thickness(8, 4),
+        Width = 275, Margin = new Thickness(8, 4, 8, 4),
         Foreground = Ui.Muted, FontSize = 11.5
     };
     readonly TabControl bottom = new();

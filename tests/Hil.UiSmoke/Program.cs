@@ -176,11 +176,25 @@ internal static class Program
                     paneWindow.Width = 860;
                     paneWindow.Height = 620;
                     Pump(200);
-                    paneWindow.Close();
+                    // Inspect the floating window's real drag handle and dock control,
+                    // then activate the accessible dock action (same Close/Restore path
+                    // as dropping onto the original pane).
+                    var dragHandle = FindVisual<DockPanel>(paneWindow,
+                        p => p.Name == "FloatingPaneDragHandle");
+                    var dockNow = FindVisual<Button>(paneWindow,
+                        b => b.Name == "FloatingDockButton");
+                    var dockTarget = FindVisual<Button>(measurement,
+                        b => Equals(b.Content, "Pane is floating — click to dock it here"));
+                    if (dragHandle == null || dockNow == null || dockTarget == null ||
+                        !dockTarget.AllowDrop)
+                        failures.Add("Floating pane lacks the draggable docking bar or drop target.");
+                    if (dockNow != null)
+                        dockNow.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, dockNow));
+                    else paneWindow.Close();
                     Pump(350);
                     if (!Equals(floatPane.Content, "Float") || paneWindow.IsVisible)
-                        failures.Add("Floating pane failed to dock after window close.");
-                    else Console.WriteLine("[Pane] Measurement floated and docked back.");
+                        failures.Add("Floating pane failed to dock through the Dock now control.");
+                    else Console.WriteLine("[Pane] Measurement drag handle, dock target, and Dock now passed.");
                 }
             }
             // Separate tool window: undock Measurement, screenshot it, close it and confirm it docks back.

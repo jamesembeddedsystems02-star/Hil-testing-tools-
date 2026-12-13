@@ -111,22 +111,26 @@ public static class SequenceRunner
     };
 
     public static SequenceResult Run(TestSequence sequence, IEnumerable<ScenarioDefinition>? scenarios = null, ModelParameters? calibration = null, Bus.VirtualCanBus? projectBus = null,
-        ScenarioDefinition? initialScenario = null)
+        ScenarioDefinition? initialScenario = null, bool includeLiveBusManipulations = false)
     {
         var library = (scenarios ?? ScenarioLibrary.BuiltIn()).ToList();
         var bench = new Bench();
         if (calibration != null) bench.Model.Parameters = calibration;
+        var manipulation = AutomationBusManipulation.Capture(projectBus ?? bench.Bus, includeLiveBusManipulations);
         if (projectBus is not null)
         {
-            // Copy configuration only: never share the live timing counters, trace, or model.
+            // Always use the project's communication setup. Only apply transient operator inputs by opt-in.
             bench.Bus.Load(projectBus.Database, projectBus.Mappings);
             bench.Bus.Enabled = projectBus.Enabled;
-            foreach (var (signal, value) in projectBus.Overrides) bench.Bus.Overrides[signal] = value;
-            bench.Bus.DisabledMessages.UnionWith(projectBus.DisabledMessages);
+            if (manipulation.Applied)
+            {
+                foreach (var (signal, value) in manipulation.Overrides) bench.Bus.Overrides[signal] = value;
+                bench.Bus.DisabledMessages.UnionWith(manipulation.DisabledMessages);
+            }
         }
         var evidence = new AutomationRunEvidence(Guid.NewGuid(), DateTime.UtcNow, AutomationRunEvidence.SequenceFingerprint(sequence),
-            AutomationRunEvidence.SetupFingerprint(library, bench.Model.Parameters, bench.Bus, initialScenario ?? bench.Scenario),
-            (initialScenario ?? bench.Scenario).Name);
+            AutomationRunEvidence.SetupFingerprint(library, bench.Model.Parameters, bench.Bus, initialScenario ?? bench.Scenario, includeLiveBusManipulations),
+            (initialScenario ?? bench.Scenario).Name) { BusManipulation = manipulation };
         var results = new List<BlockResult>();
         var phases = new List<AutomationPhase>();
         double phaseStart = 0;
@@ -543,7 +547,8 @@ public static class SequenceRunner
             if (r.Evidence is { } e)
                 b.Append("<p>Run ID: ").Append(e.RunId).Append(" · UTC start: ").Append(e.StartedUtc.ToString("O", CultureInfo.InvariantCulture))
                  .Append(" · Initial scenario: ").Append(E(e.InitialScenario)).Append("<br>Sequence SHA-256: <code>").Append(e.SequenceSha256)
-                 .Append("</code><br>Setup SHA-256: <code>").Append(e.SetupSha256).Append("</code></p>");
+                 .Append("</code><br>Setup SHA-256: <code>").Append(e.SetupSha256)
+                 .Append("</code><br>").Append(E(e.BusManipulation.Describe())).Append("</p>");
             b.Append("<table><tr><th>#</th><th>Phase</th><th>Block</th><th>Verdict</th><th>Phase t [s]</th><th>Evidence</th></tr>");
             foreach (var x in r.Blocks)
                 b.Append("<tr><td>").Append(x.Index + 1).Append("</td><td>").Append(x.Phase == 0 ? "–" : x.Phase.ToString(CultureInfo.InvariantCulture)).Append("</td><td>").Append(E(x.Block)).Append("</td><td style=\"color:").Append(Color(x.Verdict))

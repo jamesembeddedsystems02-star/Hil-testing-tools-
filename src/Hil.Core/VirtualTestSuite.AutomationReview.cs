@@ -46,12 +46,15 @@ public static partial class VirtualTestSuite
             bool recipe = !evidence.Matches(sequence, Setup());
             sequence.Blocks[0].Value = 0;
             bench.Bus.Overrides["RDR_ObjValid"] = 0;
-            bool bus = !evidence.Matches(sequence, Setup());
+            bool baselineStable = evidence.Matches(sequence, Setup());
             bench.Bus.Overrides.Clear();
+            bench.Bus.Enabled = false;
+            bool bus = !evidence.Matches(sequence, Setup());
+            bench.Bus.Enabled = true;
             scenarios[0].Description += " changed";
             bool scenario = !evidence.Matches(sequence, Setup());
-            return (before && timeOnly && recipe && bus && scenario,
-                $"initial={before}; live step={timeOnly}; recipe drift={recipe}; bus drift={bus}; scenario drift={scenario}");
+            return (before && timeOnly && recipe && baselineStable && bus && scenario,
+                $"initial={before}; live step={timeOnly}; recipe drift={recipe}; ignores transient override={baselineStable}; bus setup drift={bus}; scenario drift={scenario}");
         });
         Test("AUT-012", "Invalid loop values and comparison tolerances fail preflight and import", () =>
         {
@@ -92,6 +95,41 @@ public static partial class VirtualTestSuite
                 repeated.Blocks[^1].Evidence.Contains("phase limit"),
                 $"virtual bound={run.Blocks[^1].Evidence}; phase bound={repeated.Phases.Count}");
         });
+        Test("AUT-014", "Bus manipulations are isolated by default, explicitly included, and accurately reported", () =>
+        {
+            var live = new Bench();
+            const string signal = "RDR_Object/RDR_ObjValid";
+            const string suppressed = "ACC_Status";
+            var recipe = SequenceRunner.BuiltIn().Single(s => s.Name == "TC_ACC_Following");
+            var before = SequenceRunner.Run(recipe, projectBus: live.Bus);
+            live.Bus.Overrides[signal] = 0;
+            live.Bus.DisabledMessages.Add(suppressed);
+            var baseline = SequenceRunner.Run(recipe, projectBus: live.Bus);
+            var manipulated = SequenceRunner.Run(recipe, projectBus: live.Bus, includeLiveBusManipulations: true);
+
+            string Setup(bool optedIn) => AutomationRunEvidence.SetupFingerprint(ScenarioLibrary.BuiltIn(),
+                live.Model.Parameters, live.Bus, live.Scenario, optedIn);
+            bool fingerprint = before.Evidence!.SetupSha256 == baseline.Evidence!.SetupSha256 &&
+                manipulated.Evidence!.Matches(recipe, Setup(true)) && !manipulated.Evidence.Matches(recipe, Setup(false));
+
+            live.Bus.Overrides[signal] = 1;
+            bool staleManipulated = !manipulated.Evidence!.Matches(recipe, Setup(true));
+            var report = SequenceRunner.HtmlReport(new[] { baseline, manipulated });
+            bool reported = report.Contains("ignored (baseline)", StringComparison.Ordinal) &&
+                report.Contains("included by opt-in", StringComparison.Ordinal) &&
+                report.Contains(signal + "=0", StringComparison.Ordinal) &&
+                report.Contains("disabled messages at start: " + suppressed, StringComparison.Ordinal) &&
+                !report.Contains(signal + "=1", StringComparison.Ordinal);
+
+            live.Bus.Enabled = false;
+            var restbusOff = SequenceRunner.Run(recipe, projectBus: live.Bus, includeLiveBusManipulations: true);
+            bool off = restbusOff.Evidence is { BusManipulation.Applied: false } &&
+                restbusOff.Evidence.BusManipulation.Describe().Contains("ignored (restbus off)", StringComparison.Ordinal);
+            return (before.Verdict == Verdict.Passed && baseline.Verdict == Verdict.Passed &&
+                manipulated.Verdict == Verdict.Failed && fingerprint && staleManipulated && reported && off &&
+                live.Bus.Overrides[signal] == 1 && live.Bus.DisabledMessages.Contains(suppressed),
+                $"baseline={baseline.Verdict}; opt-in={manipulated.Verdict}; fingerprint={fingerprint}; after edit stale={staleManipulated}; disclosure={reported}; restbus off={off}");
+        });
         Test("AUT-005", "Offline automation uses active bus configuration without mutating it", () =>
         {
             var live = new Bench();
@@ -111,7 +149,7 @@ public static partial class VirtualTestSuite
                 new() { Kind = BlockKind.LoadScenario, Text = "Manual follow (default)" },
                 new() { Kind = BlockKind.Wait, Time = 0.12 },
                 new() { Kind = BlockKind.Check, Variable = "ACC/SetSpeed", Operator = "==", Value = expected, Tolerance = 0.1 },
-            } }, projectBus: live.Bus);
+            } }, projectBus: live.Bus, includeLiveBusManipulations: true);
 
             var mapped = Run(65);
             bool unchanged = live.Time == time && live.Bus.FrameCount == frameCount && live.Bus.Overrides["DesiredSpeed"] == 65;

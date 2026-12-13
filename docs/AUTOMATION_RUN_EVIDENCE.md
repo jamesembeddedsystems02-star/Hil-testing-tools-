@@ -8,8 +8,11 @@ implement the dSPACE SDK, ASAM XIL, or physical test-bench control.
 ## Operator workflow
 
 1. Open a native project and choose the starting scenario. Check the CAN
-   database, restbus, signal mappings, overrides, suppressed messages, and
-   working-page calibration.
+   database, restbus, signal mappings, and working-page calibration. Live Bus
+   Manager overrides and disabled messages are ignored by default. Enable
+   **Include live Bus Manager manipulations** for intentional fault runs. The
+   checkbox controls subsequent runs until you uncheck it and resets when
+   you open a project.
 2. In **Automation**, author the sequence, set expected conditions and
    tolerances, and apply the edits. Use **Load scenario** for any explicit
    reset during the sequence.
@@ -30,8 +33,11 @@ implement the dSPACE SDK, ASAM XIL, or physical test-bench control.
 - Every run gets a UUID, a UTC start time, and separate SHA-256 fingerprints for
   the applied sequence and the starting setup. The setup covers the full
   scenario library conservatively, starting scenario, calibration, model
-  raster, DBC text, signal mappings, restbus switch, overrides, and suppressed
-  messages. The hash identifies configuration; it is not a digital signature.
+  raster, DBC text, signal mappings, and restbus switch. It includes the
+  manipulation policy, and hashes override/disabled-message values only when
+  that policy includes them and restbus is enabled. The run log and report
+  preserve which live manipulations were present at start, and whether they
+  were included or ignored. The hash is not a digital signature.
 - Applied edits or a different setup make a previous result unavailable as the
   current verdict. An unrun sequence never displays another sequence's results.
 - A scenario load ends the old phase before starting the next. Block times

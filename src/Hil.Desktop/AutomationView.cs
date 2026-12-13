@@ -28,6 +28,12 @@ public sealed class AutomationView : UserControl, ISelfCheck
     readonly DataGrid regression = Ui.Table();
     readonly TextBlock resultSummary = Ui.Label("No results yet", 12);
     readonly TabControl resultTabs = new();
+    readonly CheckBox includeLiveBusManipulations = new()
+    {
+        Content = "Include live Bus Manager manipulations",
+        ToolTip = "Off by default. Turn on to include current signal overrides and disabled messages when executing. Changes invalidate evidence that used a different run setup.",
+        Margin = new Thickness(4, 5, 4, 2)
+    };
     readonly Dictionary<TestSequence, SequenceResult> results = new();
     TestSequence? current;
     readonly StackPanel builderFlowEnds = new();
@@ -87,6 +93,9 @@ public sealed class AutomationView : UserControl, ISelfCheck
         builderHeader.Children.Add(sequenceTitle);
         builderHeader.Children.Add(Ui.Form(("Name", sequenceName), ("Description", sequenceDescription)));
         builderHeader.Children.Add(Ui.Small("Apply name/description", ApplySequenceHeader));
+        builderHeader.Children.Add(includeLiveBusManipulations);
+        includeLiveBusManipulations.Checked += (_, _) => { if (vm is not null) RefreshVerdicts(); };
+        includeLiveBusManipulations.Unchecked += (_, _) => { if (vm is not null) RefreshVerdicts(); };
         var centre = new DockPanel();
         DockPanel.SetDock(builderHeader, Dock.Top);
         centre.Children.Add(builderHeader);
@@ -163,6 +172,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
     void OnProjectLoaded()
     {
         results.Clear();
+        includeLiveBusManipulations.IsChecked = false;
         blockResults.ItemsSource = null;
         resultSummary.Text = "No results yet";
         resultSummary.Foreground = Ui.Muted;
@@ -204,7 +214,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
     }
 
     string CurrentSetup() => AutomationRunEvidence.SetupFingerprint(vm!.Project.Scenarios,
-        vm.Bench.Model.Parameters, vm.Bench.Bus, vm.Bench.Scenario);
+        vm.Bench.Model.Parameters, vm.Bench.Bus, vm.Bench.Scenario, includeLiveBusManipulations.IsChecked == true);
 
     SequenceResult? CurrentResult(TestSequence sequence, string setup) =>
         results.TryGetValue(sequence, out var run) && run.Evidence?.Matches(sequence, setup) == true ? run : null;
@@ -393,9 +403,9 @@ public sealed class AutomationView : UserControl, ISelfCheck
 
     SequenceResult Execute(TestSequence s)
     {
-        var r = SequenceRunner.Run(s, vm!.Project.Scenarios, vm.Bench.Model.Parameters, vm.Bench.Bus, vm.Bench.Scenario);
+        var r = SequenceRunner.Run(s, vm!.Project.Scenarios, vm.Bench.Model.Parameters, vm.Bench.Bus, vm.Bench.Scenario, includeLiveBusManipulations.IsChecked == true);
         results[s] = r;
-        vm.Log($"{r.Summary} — {r.VirtualDuration:F1} s virtual in {r.WallTime.TotalMilliseconds:F0} ms.");
+        vm.Log($"{r.Summary} — {r.VirtualDuration:F1} s virtual in {r.WallTime.TotalMilliseconds:F0} ms. {r.Evidence?.BusManipulation.Describe()}");
         return r;
     }
 
@@ -418,7 +428,8 @@ public sealed class AutomationView : UserControl, ISelfCheck
     void ShowResult(SequenceResult r)
     {
         blockResults.ItemsSource = r.Blocks;
-        resultSummary.Text = r.Summary + $" · virtual {r.VirtualDuration:F1} s";
+        resultSummary.Text = r.Summary + $" · virtual {r.VirtualDuration:F1} s"
+            + (r.Evidence?.BusManipulation.Applied == true ? " · live bus manipulations included" : "");
         resultSummary.Foreground = VerdictBrush(r.Verdict);
         resultTabs.SelectedIndex = 0;
     }
@@ -502,6 +513,32 @@ public sealed class AutomationView : UserControl, ISelfCheck
             throw new InvalidOperationException("A changed bus setup retained reportable evidence.");
         vm.Bench.Bus.Enabled = !vm.Bench.Bus.Enabled;
         RefreshVerdicts();
+
+        var following = vm.Project.Sequences.Single(s => s.Name == "TC_ACC_Following");
+        const string radar = "RDR_Object/RDR_ObjValid";
+        bool hadOverride = vm.Bench.Bus.Overrides.TryGetValue(radar, out double previousOverride);
+        try
+        {
+            vm.Bench.Bus.Overrides[radar] = 0;
+            if (includeLiveBusManipulations.IsChecked != false || CurrentResult(following, CurrentSetup())?.Verdict != Verdict.Passed)
+                throw new InvalidOperationException("Transient live manipulation invalidated baseline evidence.");
+            var baseline = Execute(following);
+            includeLiveBusManipulations.IsChecked = true;
+            var faultRun = Execute(following);
+            string optedInReport = Ui.TempFile("selfcheck-live-manipulation.html");
+            WriteReport(optedInReport);
+            if (baseline.Verdict != Verdict.Passed || faultRun.Verdict != Verdict.Failed ||
+                !File.ReadAllText(optedInReport).Contains("included by opt-in", StringComparison.Ordinal))
+                throw new InvalidOperationException("The Automation opt-in did not distinguish or report the live manipulation.");
+        }
+        finally
+        {
+            includeLiveBusManipulations.IsChecked = false;
+            if (hadOverride) vm.Bench.Bus.Overrides[radar] = previousOverride;
+            else vm.Bench.Bus.Overrides.Remove(radar);
+        }
+        Execute(following);
+        yield return "live bus override ignored by default; explicit opt-in changed verdict and report";
         DeleteSequence();
         NewSequence();
         if (blockResults.ItemsSource is not null || CurrentResult(current!, CurrentSetup()) != null)

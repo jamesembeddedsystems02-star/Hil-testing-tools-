@@ -1,0 +1,136 @@
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Hil.Desktop;
+
+// GUI smoke test for the WPF workbench.
+// 1. Opens MainWindow exactly as the application does.
+// 2. Runs the live simulation for a few seconds of wall-clock time.
+// 3. Visits every workspace tab, runs its optional self-check hook and saves a PNG screenshot.
+// 4. Fails (exit code 1) on any unhandled exception or WPF data-binding error.
+// Set HIL_PRINT_SCREENSHOTS=true to also print JPEG screenshots as base64 lines (@@SHOT) to the log.
+internal static class Program
+{
+    static int bindingErrors;
+    static readonly List<string> failures = new();
+
+    [STAThread]
+    static int Main(string[] args)
+    {
+        string outDir = args.Length > 0 ? args[0] : "screenshots";
+        Directory.CreateDirectory(outDir);
+        bool print = string.Equals(Environment.GetEnvironmentVariable("HIL_PRINT_SCREENSHOTS"), "true", StringComparison.OrdinalIgnoreCase);
+
+        PresentationTraceSources.Refresh();
+        PresentationTraceSources.DataBindingSource.Listeners.Add(new BindingErrorListener());
+        PresentationTraceSources.DataBindingSource.Switch.Level = SourceLevels.Error;
+
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        app.DispatcherUnhandledException += (_, e) => { failures.Add("Unhandled UI exception: " + e.Exception); e.Handled = true; };
+        try
+        {
+            var window = new MainWindow
+            {
+                Width = 1600, Height = 1000, Left = 0, Top = 0,
+                WindowStartupLocation = WindowStartupLocation.Manual, ShowActivated = false
+            };
+            window.Show();
+            Pump(800);
+            Console.WriteLine($"Window actual size: {window.ActualWidth}x{window.ActualHeight}");
+            var tabs = (TabControl)window.FindName("Workspaces");
+            var vm = (WorkbenchViewModel)window.DataContext;
+
+            // Visit every workspace once so lazily created content is loaded before the run.
+            for (int i = 0; i < tabs.Items.Count; i++) { tabs.SelectedIndex = i; Pump(150); }
+            tabs.SelectedIndex = 0; Pump(150);
+
+            vm.Start.Execute(null);
+            Pump(4000);
+            vm.Stop.Execute(null);
+            Pump(300);
+            Console.WriteLine($"Virtual time after run: {vm.VirtualTime:F2} s; mode={vm.Mode}");
+            if (vm.VirtualTime <= 0) failures.Add("Simulation did not advance while running.");
+
+            for (int i = 0; i < tabs.Items.Count; i++)
+            {
+                tabs.SelectedIndex = i;
+                Pump(700);
+                var tab = (TabItem)tabs.Items[i];
+                string header = tab.Header?.ToString() ?? $"tab{i}";
+                if (tab.Content is ISelfCheck check)
+                {
+                    try
+                    {
+                        foreach (var line in check.RunSelfCheck()) Console.WriteLine($"[{header}] {line}");
+                        Pump(500);
+                    }
+                    catch (Exception ex) { failures.Add($"[{header}] self-check failed: {ex}"); }
+                }
+                Save(window, Path.Combine(outDir, $"{i:00}-{Sanitize(header)}.png"), print);
+            }
+            window.Close();
+        }
+        catch (Exception ex) { failures.Add("Smoke test crashed: " + ex); }
+        finally { app.Shutdown(); }
+
+        if (bindingErrors > 0) failures.Add($"{bindingErrors} WPF binding error(s) reported.");
+        foreach (var f in failures) Console.WriteLine("FAIL " + f);
+        Console.WriteLine(failures.Count == 0 ? "UI SMOKE PASS" : $"UI SMOKE FAIL ({failures.Count})");
+        return failures.Count == 0 ? 0 : 1;
+    }
+
+    static void Pump(int milliseconds)
+    {
+        var end = DateTime.UtcNow.AddMilliseconds(milliseconds);
+        do
+        {
+            var frame = new DispatcherFrame();
+            Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => frame.Continue = false));
+            Dispatcher.PushFrame(frame);
+            Thread.Sleep(10);
+        } while (DateTime.UtcNow < end);
+    }
+
+    static void Save(Window window, string path, bool print)
+    {
+        var root = (FrameworkElement)window.Content;
+        int width = Math.Max(1, (int)Math.Ceiling(root.ActualWidth));
+        int height = Math.Max(1, (int)Math.Ceiling(root.ActualHeight));
+        var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        var background = new DrawingVisual();
+        using (var dc = background.RenderOpen())
+            dc.DrawRectangle(window.Background ?? Brushes.White, null, new Rect(0, 0, width, height));
+        bitmap.Render(background);
+        bitmap.Render(root);
+        var png = new PngBitmapEncoder();
+        png.Frames.Add(BitmapFrame.Create(bitmap));
+        using (var file = File.Create(path)) png.Save(file);
+        Console.WriteLine($"Saved {path} ({width}x{height})");
+        if (!print) return;
+        var jpeg = new JpegBitmapEncoder { QualityLevel = 85 };
+        jpeg.Frames.Add(BitmapFrame.Create(bitmap));
+        using var memory = new MemoryStream();
+        jpeg.Save(memory);
+        string data = Convert.ToBase64String(memory.ToArray());
+        string name = Path.GetFileNameWithoutExtension(path);
+        const int chunk = 6000;
+        int count = (data.Length + chunk - 1) / chunk;
+        for (int i = 0; i < count; i++)
+            Console.WriteLine($"@@SHOT {name} {i + 1}/{count} {data.Substring(i * chunk, Math.Min(chunk, data.Length - i * chunk))}");
+    }
+
+    static string Sanitize(string text) => new(text.Select(c => char.IsLetterOrDigit(c) ? c : '-').ToArray());
+
+    sealed class BindingErrorListener : TraceListener
+    {
+        public override void Write(string? message) { }
+        public override void WriteLine(string? message)
+        {
+            bindingErrors++;
+            Console.WriteLine("BINDING " + message);
+        }
+    }
+}

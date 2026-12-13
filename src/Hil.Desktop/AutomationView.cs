@@ -178,7 +178,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
     void RenderBlocks(int select)
     {
         builder.Items.Clear();
-        builderFlowEnds.Clear();
+        builderFlowEnds.Children.Clear();
         if (current is null) return;
         for (int i = 0; i < current.Blocks.Count; i++)
         {
@@ -197,7 +197,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
             builder.Items.Add(row);
         }
         builder.SelectedIndex = Math.Min(select, builder.Items.Count - 1);
-        builderFlowEnds.Add(new TextBlock { Text = current.Blocks.Count == 0 ? "Empty sequence — add blocks from the Library Browser" : $"■ End of Serial ({current.Blocks.Count} blocks)", Foreground = Ui.Muted, Margin = new Thickness(26, 4, 0, 4) });
+        builderFlowEnds.Children.Add(new TextBlock { Text = current.Blocks.Count == 0 ? "Empty sequence — add blocks from the Library Browser" : $"■ End of Serial ({current.Blocks.Count} blocks)", Foreground = Ui.Muted, Margin = new Thickness(26, 4, 0, 4) });
     }
 
     static Brush KindBrush(BlockKind k) => k switch

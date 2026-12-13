@@ -16,6 +16,7 @@ public sealed class PlatformEventJournal
     long lastStepIndex;
     double lastTime;
     public int Capacity { get; }
+    public long DroppedCount => sequence - entries.Count;
     public IReadOnlyList<PlatformEvent> Entries => entries.ToArray();
 
     public PlatformEventJournal(int capacity = 10_000)

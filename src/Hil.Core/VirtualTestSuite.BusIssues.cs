@@ -1,0 +1,117 @@
+using Hil.Core.Bus;
+
+namespace Hil.Core;
+
+public static partial class VirtualTestSuite
+{
+    static void AddBusIssueTests(Action<string, string, Func<(bool, string)>> Test)
+    {
+        Test("FIX-005", "Invalid CAN timeout substitutes are rejected before changing the active bench", () =>
+        {
+            var b = new Bench();
+            var bad = VirtualCanBus.DefaultMappings().Select(m => m.Direction == MappingDirection.BusToModel
+                ? m with { TimeoutSubstitute = 5 } : m).ToList();
+            var p = new HilProject { BusMappings = bad, RestbusEnabled = false };
+            var original = b.Bus.Mappings.ToArray();
+            var rejected = Throws<InvalidDataException>(() => p.ApplyTo(b))
+                && b.Bus.Enabled && b.Bus.Mappings.SequenceEqual(original);
+            b.Bus.Load(b.Bus.Database, bad);
+            b.Bus.DisabledMessages.Add("RDR_Object");
+            b.Bus.Process(0.2, b.Variables);
+            var diagnosed = b.Bus.MappingFault?.Contains("Timeout", StringComparison.OrdinalIgnoreCase) == true;
+            return (rejected && diagnosed, $"Rejected atomically={rejected}, runtime guard diagnosed={diagnosed}");
+        });
+
+        Test("FIX-007", "Sub-step CAN messages keep cadence and do not catch up after disable", () =>
+        {
+            var db = DbcDatabase.Parse("""
+                BO_ 300 F10: 8 A
+                 SG_ X : 0|8@1+ (1,0) [0|255] "" B
+                BO_ 301 F5: 8 A
+                 SG_ Y : 0|8@1+ (1,0) [0|255] "" B
+                BA_ "GenMsgCycleTime" BO_ 300 10;
+                BA_ "GenMsgCycleTime" BO_ 301 5;
+                """);
+            var b = new Bench();
+            b.Bus.Load(db, Array.Empty<SignalMapping>());
+            b.Run(1);
+            var fast = b.Bus.Trace.Where(f => f.Name == "F5").ToArray();
+            var slow = b.Bus.Trace.Count(f => f.Name == "F10");
+            var exact = fast.Where((f, i) => Math.Abs(f.Time - i * .005) < 1e-9).Count() == fast.Length;
+            var ordered = b.Bus.Trace.Select(f => f.Time).SequenceEqual(b.Bus.Trace.Select(f => f.Time).Order());
+            b.Bus.DisabledMessages.Add("F5");
+            b.Run(.1);
+            b.Bus.DisabledMessages.Clear();
+            b.Run(.02);
+            var resumed = b.Bus.Trace.Where(f => f.Name == "F5" && f.Time >= 1.0).ToArray();
+            return (fast.Length == 200 && slow == 100 && exact && ordered && resumed.Length == 4 && resumed[0].Time == 1.1,
+                $"5 ms frames={fast.Length}; 10 ms frames={slow}; resumed={resumed.Length}; ordered={ordered}");
+        });
+
+        Test("FIX-009", "Duplicate signal names require qualification and never share an override", () =>
+        {
+            var db = DbcDatabase.Parse("""
+                BO_ 100 MA: 8 A
+                 SG_ CRC : 0|8@1+ (1,0) [0|255] "" B
+                BO_ 101 MB: 8 A
+                 SG_ CRC : 0|8@1+ (1,0) [0|255] "" B
+                BA_ "GenMsgCycleTime" BO_ 100 20;
+                BA_ "GenMsgCycleTime" BO_ 101 20;
+                """);
+            var variables = new VariableRegistry();
+            double a = -1, b = -1;
+            variables.Add(new Variable("A", "", VariableKind.Input, 0, 255, "", () => a, v => a = v));
+            variables.Add(new Variable("B", "", VariableKind.Input, 0, 255, "", () => b, v => b = v));
+            var bus = new VirtualCanBus(db, new[]
+            {
+                new SignalMapping("MA/CRC", "A", MappingDirection.BusToModel),
+                new SignalMapping("MB/CRC", "B", MappingDirection.BusToModel),
+            });
+            var valid = !bus.ValidateMappings(variables).Any();
+            bus.Overrides["CRC"] = 199;
+            bus.Overrides["MB/CRC"] = 23;
+            bus.Process(0, variables);
+            return (valid && db.FindSignal("CRC") is null && a == 0 && b == 23, $"Qualified A={a}, B={b}; ambiguous ignored");
+        });
+
+        Test("FIX-010", "ASC uses the 29-bit arbitration ID and writes CAN FD records with encoded DLC", () =>
+        {
+            var db = DbcDatabase.Parse("""
+                BO_ 2566834709 EXT: 8 A
+                BO_ 400 FD: 12 A
+                BA_ "GenMsgCycleTime" BO_ 2566834709 10;
+                BA_ "GenMsgCycleTime" BO_ 400 10;
+                """);
+            var bus = new VirtualCanBus(db, Array.Empty<SignalMapping>());
+            bus.Process(0, new VariableRegistry());
+            var records = bus.ExportAsc(new DateTime(2026, 12, 13, 14, 56, 0)).Split('\n')
+                .Select(line => string.Join(' ', line.Split(' ', StringSplitOptions.RemoveEmptyEntries))).ToArray();
+            return (records.Any(r => r.StartsWith("0.000000 1 18FECA15x Tx d 8 ", StringComparison.Ordinal))
+                && records.Any(r => r.StartsWith("0.000000 CANFD 1 Tx 190 0 0 9 12 ", StringComparison.Ordinal)),
+                string.Join(" | ", records.Where(r => r.Contains(" Tx ", StringComparison.Ordinal))));
+        });
+
+        Test("FIX-013-TRACE", "Trace newest lookup and bounded reverse view stay consistent after eviction and clear", () =>
+        {
+            var db = DbcDatabase.Parse("""
+                BO_ 100 ONLY: 1 A
+                BO_ 101 ONCE: 1 A
+                BA_ "GenMsgCycleTime" BO_ 100 1;
+                BA_ "GenMsgCycleTime" BO_ 101 1;
+                """);
+            var bus = new VirtualCanBus(db, Array.Empty<SignalMapping>());
+            var v = new VariableRegistry();
+            bus.Process(0, v);
+            bus.DisabledMessages.Add("ONCE");
+            bus.Process(.001, v, windowSeconds: 5.001);
+            var frames = bus.LatestFrames(3).ToArray();
+            var bounded = frames.Length == 3 && frames[0].Time > frames[1].Time
+                && bus.Trace.Count == VirtualCanBus.TraceCapacity && bus.LatestFrame("ONCE") is null
+                && ReferenceEquals(bus.LatestFrame("ONLY"), frames[0]);
+            var before = bus.TraceVersion;
+            bus.ClearTrace();
+            var cleared = bus.LatestFrame("ONLY") is null && !bus.LatestFrames(3).Any() && bus.TraceVersion > before;
+            return (bounded && cleared, $"Bounded and indexed={bounded}; cleared={cleared}");
+        });
+    }
+}

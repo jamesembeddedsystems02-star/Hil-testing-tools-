@@ -13,7 +13,7 @@ namespace Hil.Desktop;
 /// </summary>
 public sealed class RecordingWindow : Window
 {
-    const double PlotWidth = 900, PlotHeight = 86, Left = 60;
+    const double PlotWidth = 900, PlotHeight = 86, PlotLeft = 60;
     readonly RecordingData data;
     readonly List<Line> cursors = new();
     readonly TextBlock readout = new() { FontFamily = Ui.Mono, FontSize = 12, Margin = new Thickness(8), TextWrapping = TextWrapping.Wrap };
@@ -31,7 +31,7 @@ public sealed class RecordingWindow : Window
             double min = values.Length > 0 ? values.Min() : 0, max = values.Length > 0 ? values.Max() : 1;
             if (max - min < 1e-9) { max += 1; min -= 1; }
             var canvas = new Canvas { Width = PlotWidth, Height = PlotHeight, Background = Ui.Brush("#FBFCFD"), ClipToBounds = true };
-            canvas.Children.Add(new Line { X1 = Left, X2 = PlotWidth - 4, Y1 = PlotHeight - 4, Y2 = PlotHeight - 4, Stroke = Ui.Line });
+            canvas.Children.Add(new Line { X1 = PlotLeft, X2 = PlotWidth - 4, Y1 = PlotHeight - 4, Y2 = PlotHeight - 4, Stroke = Ui.Line });
             var points = new PointCollection(values.Length);
             for (int i = 0; i < values.Length; i++)
                 points.Add(new Point(X(data.Time[i], t0, t1), 4 + (PlotHeight - 10) * (1 - (values[i] - min) / (max - min))));
@@ -40,10 +40,10 @@ public sealed class RecordingWindow : Window
             var cursor = new Line { Y1 = 0, Y2 = PlotHeight, Stroke = Ui.Fail, StrokeThickness = 1, Visibility = Visibility.Hidden };
             canvas.Children.Add(cursor); cursors.Add(cursor);
             canvas.MouseMove += (_, e) => MoveCursor(e.GetPosition(canvas).X, t0, t1);
-            stack.Children.Add(new TextBlock { Text = $"{data.Channels[c].Path} [{data.Channels[c].Unit}]", FontWeight = FontWeights.SemiBold, Margin = new Thickness(Left, 6, 0, 1) });
+            stack.Children.Add(new TextBlock { Text = $"{data.Channels[c].Path} [{data.Channels[c].Unit}]", FontWeight = FontWeights.SemiBold, Margin = new Thickness(PlotLeft, 6, 0, 1) });
             stack.Children.Add(canvas);
         }
-        stack.Children.Add(new TextBlock { Text = $"Time axis: {t0:F2} s … {t1:F2} s · move the mouse over a plot for the measurement cursor", Foreground = Ui.Muted, Margin = new Thickness(Left, 4, 0, 0) });
+        stack.Children.Add(new TextBlock { Text = $"Time axis: {t0:F2} s … {t1:F2} s · move the mouse over a plot for the measurement cursor", Foreground = Ui.Muted, Margin = new Thickness(PlotLeft, 4, 0, 0) });
         var dock = new DockPanel();
         var bottom = new Border { Child = readout, Background = Ui.RibbonBackground, BorderBrush = Ui.Line, BorderThickness = new Thickness(0, 1, 0, 0) };
         DockPanel.SetDock(bottom, Dock.Bottom);
@@ -53,7 +53,7 @@ public sealed class RecordingWindow : Window
         readout.Text = "Cursor: move the mouse over a plot.";
     }
 
-    static double X(double t, double t0, double t1) => Left + (PlotWidth - 4 - Left) * (t - t0) / Math.Max(1e-9, t1 - t0);
+    static double X(double t, double t0, double t1) => PlotLeft + (PlotWidth - 4 - PlotLeft) * (t - t0) / Math.Max(1e-9, t1 - t0);
 
     static void AddLabel(Canvas c, string text, double x, double y)
     {
@@ -65,7 +65,7 @@ public sealed class RecordingWindow : Window
     public void MoveCursor(double x, double t0, double t1)
     {
         if (data.SampleCount == 0) return;
-        double t = t0 + (x - Left) / (PlotWidth - 4 - Left) * (t1 - t0);
+        double t = t0 + (x - PlotLeft) / (PlotWidth - 4 - PlotLeft) * (t1 - t0);
         int i = Array.BinarySearch(data.Time, t);
         if (i < 0) i = Math.Clamp(~i, 0, data.SampleCount - 1);
         double cx = X(data.Time[i], t0, t1);

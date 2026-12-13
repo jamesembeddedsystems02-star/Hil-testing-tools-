@@ -32,7 +32,7 @@ public sealed class BusManagerView : UserControl, ISelfCheck
     readonly DataGridComboBoxColumn variableColumn = new() { Header = "Model variable", Width = new DataGridLength(1.6, DataGridLengthUnitType.Star) };
     readonly DataGridComboBoxColumn signalColumn = new() { Header = "Signal", Width = new DataGridLength(1.2, DataGridLengthUnitType.Star) };
     DbcSignal? selectedSignal;
-    long lastFrameCount = -1;
+    long lastTraceVersion = -1;
 
     public BusManagerView()
     {
@@ -132,6 +132,8 @@ public sealed class BusManagerView : UserControl, ISelfCheck
     {
         var bus = vm!.Bench.Bus;
         restbus.IsChecked = bus.Enabled;
+        selectedSignal = null;
+        properties.Text = "";
         matrix.Items.Clear();
         var cluster = new TreeViewItem { Header = "Cluster VCAN 1 (CAN, 500 kbit/s)", IsExpanded = true };
         foreach (var node in bus.Database.Nodes.DefaultIfEmpty("(no nodes)"))
@@ -146,9 +148,9 @@ public sealed class BusManagerView : UserControl, ISelfCheck
             cluster.Items.Add(ecu);
         }
         matrix.Items.Add(cluster);
-        signalColumn.ItemsSource = bus.Database.AllSignals.Select(s => s.Name).ToList();
+        signalColumn.ItemsSource = bus.Database.AllSignals.Select(VirtualCanBus.SignalKey).ToList();
         mappingRows.Clear();
-        foreach (var m in bus.Mappings) mappingRows.Add(new MappingRow { Signal = m.Signal, Direction = m.Direction, Variable = m.Variable, TimeoutSubstitute = m.TimeoutSubstitute });
+        foreach (var m in bus.Mappings) mappingRows.Add(new MappingRow { Signal = bus.ResolveSignal(m.Signal) is { } signal ? VirtualCanBus.SignalKey(signal) : m.Signal, Direction = m.Direction, Variable = m.Variable, TimeoutSubstitute = m.TimeoutSubstitute });
         manipulationRows.Clear();
         foreach (var s in bus.Database.AllSignals) manipulationRows.Add(new ManipulationRow(s, bus));
         messageRows.Clear();
@@ -160,14 +162,31 @@ public sealed class BusManagerView : UserControl, ISelfCheck
     {
         if (vm is null) return;
         var bus = vm.Bench.Bus;
-        busStatus.Text = $"Restbus {(bus.Enabled ? "running" : "off")} · {bus.FrameCount} frames since reset" +
-            (bus.IsTimedOut("RDR_Object", vm.Bench.Time) ? "\n⚠ RDR_Object receive timeout — ACC substitutes invalid radar" : "");
+        var radarMessages = vm.Bench.RadarReceiveMessages;
+        var timedOut = bus.Enabled ? radarMessages.Where(name => bus.IsTimedOut(name, vm.Bench.Time)).ToArray() : Array.Empty<string>();
+        bool radarFaultActive = vm.Bench.Scenario.FaultActive(ScenarioDefinition.RadarMessageLoss, vm.Bench.Time);
+        busStatus.Text = $"Restbus {(bus.Enabled ? "running" : "off")} · {bus.FrameCount} frames since reset";
+        if (timedOut.Length > 0) busStatus.Text += "\n⚠ Receive timeout: " + string.Join(", ", timedOut);
+        if (radarFaultActive && (!bus.Enabled || radarMessages.Count == 0))
+            busStatus.Text += "\n⚠ Radar CAN loss requires an enabled restbus and a mapped ACC radar-validity input.";
+        if (bus.MappingFault is { } fault) busStatus.Text += "\n⚠ " + fault;
         if (!IsVisible) return;
-        if (pause.IsChecked != true && bus.FrameCount != lastFrameCount)
+        if (pause.IsChecked != true && bus.TraceVersion != lastTraceVersion)
         {
-            lastFrameCount = bus.FrameCount;
-            traceRows.Clear();
-            foreach (var f in bus.Trace.Reverse().Take(200)) traceRows.Add(new TraceRow(f));
+            lastTraceVersion = bus.TraceVersion;
+            var frames = bus.LatestFrames(200).ToList();
+            var previousNewest = traceRows.FirstOrDefault()?.Frame;
+            int sharedAt = frames.FindIndex(frame => ReferenceEquals(frame, previousNewest));
+            if (sharedAt < 0)
+            {
+                traceRows.Clear();
+                foreach (var frame in frames) traceRows.Add(new TraceRow(frame));
+            }
+            else
+            {
+                for (int i = sharedAt - 1; i >= 0; i--) traceRows.Insert(0, new TraceRow(frames[i]));
+                while (traceRows.Count > frames.Count) traceRows.RemoveAt(traceRows.Count - 1);
+            }
         }
         ShowSignal();
     }
@@ -176,13 +195,13 @@ public sealed class BusManagerView : UserControl, ISelfCheck
     {
         if (selectedSignal is not { } s || vm is null) return;
         var bus = vm.Bench.Bus;
-        var last = bus.Trace.LastOrDefault(f => f.Name == s.Message);
+        var last = bus.LatestFrame(s.Message);
         string live = last is null ? "no frame yet" : Ui.Num(CanCodec.Decode(last.Data, s)) + " " + s.Unit;
-        var maps = bus.Mappings.Where(m => m.Signal == s.Name).Select(m => $"{(m.Direction == MappingDirection.ModelToBus ? "from" : "to")} {m.Variable}");
+        var maps = bus.Mappings.Where(m => bus.ResolveSignal(m.Signal) == s).Select(m => $"{(m.Direction == MappingDirection.ModelToBus ? "from" : "to")} {m.Variable}");
         properties.Text = $"{s.Name}\nMessage: {s.Message}\nLayout: start bit {s.StartBit}, length {s.Length}, {s.Order}, {(s.Signed ? "signed" : "unsigned")}\n" +
             $"Scaling: phys = raw × {Ui.Num(s.Factor, "G6")} + {Ui.Num(s.Offset, "G6")}\nRange: {Ui.Num(s.Min, "G6")} … {Ui.Num(s.Max, "G6")} {s.Unit}\n" +
             $"Receivers: {string.Join(", ", s.Receivers)}\nMapping: {string.Join("; ", maps.DefaultIfEmpty("none"))}\n" +
-            $"Forced: {(bus.Overrides.TryGetValue(s.Name, out var f) ? Ui.Num(f) : "no")}\nLast value on bus: {live}";
+            $"Forced: {(bus.TryGetOverride(s, out var f) ? Ui.Num(f) : "no")}\nLast value on bus: {live}";
     }
 
     void SetRestbus(bool on)
@@ -194,7 +213,9 @@ public sealed class BusManagerView : UserControl, ISelfCheck
 
     void AddMapping()
     {
-        mappingRows.Add(new MappingRow { Signal = vm!.Bench.Bus.Database.AllSignals.First().Name, Direction = MappingDirection.ModelToBus, Variable = "Plant/EgoSpeed" });
+        var signal = vm!.Bench.Bus.Database.AllSignals.FirstOrDefault() ??
+            throw new InvalidOperationException("Import a DBC containing signals before creating a mapping.");
+        mappingRows.Add(new MappingRow { Signal = VirtualCanBus.SignalKey(signal), Direction = MappingDirection.ModelToBus, Variable = "Plant/EgoSpeed" });
         mappings.SelectedIndex = mappingRows.Count - 1;
     }
 
@@ -221,7 +242,14 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         var d = new Microsoft.Win32.OpenFileDialog { Filter = "CAN database (*.dbc)|*.dbc" };
         if (d.ShowDialog() != true) return;
         var db = DbcDatabase.Parse(File.ReadAllText(d.FileName));
-        var keep = vm!.Bench.Bus.Mappings.Where(m => db.FindSignal(m.Signal) != null).ToList();
+        var bus = vm!.Bench.Bus;
+        var keep = new List<SignalMapping>();
+        foreach (var mapping in bus.Mappings)
+        {
+            if (bus.ResolveSignal(mapping.Signal) is not { } signal) continue;
+            string key = VirtualCanBus.SignalKey(signal);
+            if (db.FindSignal(key) != null) keep.Add(mapping with { Signal = key });
+        }
         Load(db, keep);
         vm.Project.DbcText = db.SourceText;
         vm.Log($"DBC imported: {d.FileName} ({keep.Count} existing mappings kept).");
@@ -248,20 +276,41 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         bench.Run(1);
         RefreshLive();
         yield return $"{bench.Bus.Database.Messages.Count} messages, {mappingRows.Count} mappings, monitor rows {traceRows.Count}";
-        var valid = manipulationRows.First(r => r.Signal == "RDR_ObjValid");
-        valid.Value = 0; valid.Active = true;
-        bench.Run(0.2);
-        string forced = bench.Model.Current.Mode;
-        valid.Active = false;
-        bench.Run(0.2);
-        yield return $"forcing RDR_ObjValid=0 → {forced}; released → {bench.Model.Current.Mode}";
-        if (forced != Simulation.ModeRadarLost) throw new InvalidOperationException("Manipulation did not reach the ACC.");
-        var radar = messageRows.First(m => m.Name == "RDR_Object");
-        radar.Enabled = false; bench.Run(0.2);
-        bool timeout = bench.Bus.IsTimedOut("RDR_Object", bench.Time);
-        radar.Enabled = true; bench.Run(0.2);
-        yield return $"RDR_Object switched off → timeout={timeout}; ACC input after recovery={bench.Variables.Read("ACC/RadarValidIn")}";
-        if (!timeout) throw new InvalidOperationException("Receive timeout not detected.");
+        var bus = bench.Bus;
+        var map = bus.Mappings.FirstOrDefault(m => m.Direction == MappingDirection.BusToModel &&
+            m.Variable.Equals(Bench.RadarValidityInput, StringComparison.OrdinalIgnoreCase));
+        var signal = map is null ? null : bus.ResolveSignal(map.Signal);
+        var message = signal is null ? null : bus.Database.FindMessage(signal.Message);
+        if (bus.Enabled && message is { CycleTimeMs: > 0 } && signal is not null && signal.Min <= 0 && signal.Max >= 0)
+        {
+            string key = VirtualCanBus.SignalKey(signal);
+            bool hadOverride = bus.Overrides.TryGetValue(key, out double previousOverride);
+            bool wasDisabled = bus.DisabledMessages.Contains(message.Name);
+            // Preserve the operator's live manipulation settings even if this self-check fails.
+            string forced;
+            bool timeout;
+            try
+            {
+                bus.DisabledMessages.Remove(message.Name);
+                bus.Overrides[key] = 0;
+                long cycleSteps = Math.Max(1, (long)Math.Ceiling(message.CycleTimeMs / (Simulation.StepSeconds * 1000)));
+                for (long i = 0; i < cycleSteps + 2; i++) bench.Step();
+                forced = bench.Model.Current.Mode;
+                bus.Overrides.Remove(key);
+                bus.DisabledMessages.Add(message.Name);
+                for (long i = 0; i < 3 * cycleSteps + 2; i++) bench.Step();
+                timeout = bus.IsTimedOut(message.Name, bench.Time);
+            }
+            finally
+            {
+                if (hadOverride) bus.Overrides[key] = previousOverride; else bus.Overrides.Remove(key);
+                if (wasDisabled) bus.DisabledMessages.Add(message.Name); else bus.DisabledMessages.Remove(message.Name);
+            }
+            yield return $"forcing {key}=0 → {forced}; {message.Name} timeout={timeout}";
+            if (forced != Simulation.ModeRadarLost) throw new InvalidOperationException("Manipulation did not reach the ACC.");
+            if (!timeout) throw new InvalidOperationException("Receive timeout not detected.");
+        }
+        else yield return "Radar-specific checks skipped: no enabled cyclic radar-validity mapping with a valid zero value.";
         ApplyMappings();
         string file = Ui.TempFile("selfcheck.asc");
         ExportAsc(file);
@@ -269,7 +318,7 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         matrix.Items.OfType<TreeViewItem>().First().IsExpanded = true;
         bench.Reset();
         bench.Run(1);          // leave a populated monitor on screen
-        lastFrameCount = -1;
+        lastTraceVersion = -1;
         vm.RefreshAll();
         RefreshLive();
     }
@@ -285,7 +334,8 @@ public sealed class BusManagerView : UserControl, ISelfCheck
     sealed class TraceRow(CanFrame f)
     {
         public string Time { get; } = Ui.Num(f.Time, "0.000");
-        public string Id { get; } = "0x" + f.Id.ToString("X3");
+        public CanFrame Frame { get; } = f;
+        public string Id { get; } = "0x" + f.DisplayId;
         public string Name { get; } = f.Name;
         public string Dir { get; } = f.Direction;
         public string Data { get; } = string.Join(" ", f.Data.Select(b => b.ToString("X2")));
@@ -295,18 +345,26 @@ public sealed class BusManagerView : UserControl, ISelfCheck
     sealed class ManipulationRow(DbcSignal s, VirtualCanBus bus)
     {
         double value = s.Min;
-        public string Signal => s.Name;
+        public string Signal => VirtualCanBus.SignalKey(s);
         public string Message => s.Message;
         public string Unit => s.Unit;
         public bool Active
         {
-            get => bus.Overrides.ContainsKey(s.Name);
-            set { if (value) bus.Overrides[s.Name] = this.value; else bus.Overrides.Remove(s.Name); }
+            get => bus.TryGetOverride(s, out _);
+            set
+            {
+                if (value) bus.Overrides[Signal] = this.value;
+                else
+                {
+                    bus.Overrides.Remove(Signal);
+                    if (bus.ResolveSignal(s.Name) == s) bus.Overrides.Remove(s.Name);
+                }
+            }
         }
         public double Value
         {
             get => value;
-            set { this.value = value; if (Active) bus.Overrides[s.Name] = value; }
+            set { this.value = value; if (Active) bus.Overrides[Signal] = value; }
         }
     }
 

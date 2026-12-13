@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Windows;
@@ -11,11 +12,14 @@ namespace Hil.Desktop;
 /// <summary>
 /// Shared state of the integrated workbench: one virtual platform (Bench) running the loaded application,
 /// the open project, the message viewer and the commands used by all workspaces.
-/// The platform runs in soft real time: every 100 ms UI tick executes five 20 ms model steps.
+/// Wall time determines how many fixed virtual steps are due; bounded catch-up keeps the UI responsive.
 /// </summary>
 public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
 {
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(100) };
+    readonly Stopwatch runClock = new();
+    long stepsSinceStart;
+    const int MaxCatchUpSteps = 25;
     public event PropertyChangedEventHandler? PropertyChanged;
     /// <summary>Raised after every UI tick while the platform runs (and after resets).</summary>
     public event Action? Ticked;
@@ -27,6 +31,8 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
     public Bench Bench { get; } = new();
     public HilProject Project { get; private set; } = new();
     public string? ProjectPath { get; private set; }
+    string savedProjectState;
+    public bool HasUnsavedProjectChanges => Project.CaptureLiveState(Bench).ToJson() != savedProjectState;
     public ObservableCollection<string> Messages { get; } = new();
     public ObservableCollection<TestResult> Results { get; } = new();
 
@@ -71,15 +77,16 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
     {
         Ui.ErrorSink = Log;
         Project.ApplyTo(Bench);
-        Start = new ActionCommand(() => { if (!timer.IsEnabled) { timer.Start(); Log($"Platform running: {Bench.ApplicationName}, scenario '{Bench.Scenario.Name}'."); } RefreshAll(); });
+        savedProjectState = Project.CaptureLiveState(Bench).ToJson();
+        Start = new ActionCommand(() => { if (!timer.IsEnabled) { stepsSinceStart = 0; runClock.Restart(); timer.Start(); Log($"Platform running: {Bench.ApplicationName}, scenario '{Bench.Scenario.Name}'."); } RefreshAll(); });
         Stop = new ActionCommand(() => { if (timer.IsEnabled) { timer.Stop(); Log($"Platform stopped at t = {VirtualTime:F2} s."); } RefreshAll(); });
         Reset = new ActionCommand(ResetPlatform);
         Test = new ActionCommand(RunRegression);
         Export = new ActionCommand(ExportRegression);
-        NewProject = new ActionCommand(() => ApplyProject(new HilProject(), null));
+        NewProject = new ActionCommand(() => { if (ConfirmProjectChange()) ApplyProject(new HilProject(), null); });
         OpenProject = new ActionCommand(OpenProjectDialog);
         SaveProject = new ActionCommand(() => { if (ProjectPath is null) SaveProjectDialog(); else SaveProjectTo(ProjectPath); });
-        SaveProjectAs = new ActionCommand(SaveProjectDialog);
+        SaveProjectAs = new ActionCommand(() => SaveProjectDialog());
         StartRecording = new ActionCommand(() => { Bench.Recorder.Start(); Log($"Recorder started: {Bench.Recorder.Channels.Count} variables, raster {Bench.Recorder.Downsample * 20} ms."); RefreshAll(); });
         StopRecording = new ActionCommand(() =>
         {
@@ -90,7 +97,27 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         });
         timer.Tick += (_, _) =>
         {
-            for (int i = 0; i < 5; i++) Bench.Step();
+            long due = (long)(runClock.Elapsed.TotalSeconds / Simulation.StepSeconds);
+            int count = (int)Math.Clamp(due - stepsSinceStart, 0, MaxCatchUpSteps);
+            try
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    bool journalWasComplete = Bench.Events.DroppedCount == 0;
+                    Bench.Step();
+                    stepsSinceStart++;
+                    if (Bench.Bus.MappingFault is { } fault)
+                        throw new InvalidOperationException(fault);
+                    if (journalWasComplete && Bench.Events.DroppedCount > 0)
+                        Log("Virtual event journal reached its retention limit; older events are being dropped.");
+                }
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                timer.Stop();
+                if (Bench.Recorder.IsRecording) Bench.Recorder.Stop();
+                Log($"Platform stopped at t = {VirtualTime:F2} s: {ex.Message}");
+            }
             RefreshAll();
             Ticked?.Invoke();
         };
@@ -139,6 +166,10 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         project.ApplyTo(Bench);
         Project = project;
         ProjectPath = path;
+        savedProjectState = Project.CaptureLiveState(Bench).ToJson();
+        Results.Clear();
+        TestResult = "Not run";
+        Notify(nameof(TestResult));
         Log(path is null ? $"New project '{project.Name}' created." : $"Project opened: {path}");
         RefreshAll();
         ProjectLoaded?.Invoke();
@@ -149,12 +180,13 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
     /// <summary>Copies live bus settings back into the project and writes it.</summary>
     public void SaveProjectTo(string path)
     {
-        Project.BusMappings = Bench.Bus.Mappings.ToList();
-        Project.DbcText = Bench.Bus.Database.SourceText;
-        Project.RestbusEnabled = Bench.Bus.Enabled;
-        Project.Calibration = Bench.Model.Parameters;
-        Ui.EnsureDirectory(path);
-        File.WriteAllText(path, Project.ToJson());
+        var snapshot = Project.CaptureLiveState(Bench);
+        snapshot.SaveAtomic(path);
+        Project.BusMappings = snapshot.BusMappings;
+        Project.DbcText = snapshot.DbcText;
+        Project.RestbusEnabled = snapshot.RestbusEnabled;
+        Project.Calibration = snapshot.Calibration;
+        savedProjectState = snapshot.ToJson();
         ProjectPath = path;
         Log($"Project saved: {path}");
         Notify(nameof(ProjectTitle));
@@ -165,13 +197,31 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         var d = new Microsoft.Win32.OpenFileDialog { Filter = "Global Scalar project (*.gshil)|*.gshil|JSON (*.json)|*.json" };
         if (d.ShowDialog() != true) return;
         if (new FileInfo(d.FileName).Length > 20_000_000) throw new InvalidDataException("Project file too large.");
-        ApplyProject(HilProject.FromJson(File.ReadAllText(d.FileName)), d.FileName);
+        var project = HilProject.FromJson(File.ReadAllText(d.FileName));
+        // Check the incoming project before prompting or changing the live bench.
+        project.ApplyTo(new Bench());
+        if (ConfirmProjectChange()) ApplyProject(project, d.FileName);
     }
 
-    void SaveProjectDialog()
+    bool SaveProjectDialog()
     {
         var d = new Microsoft.Win32.SaveFileDialog { Filter = "Global Scalar project (*.gshil)|*.gshil", FileName = "acc-virtual-bench.gshil" };
-        if (d.ShowDialog() == true) SaveProjectTo(d.FileName);
+        if (d.ShowDialog() != true) return false;
+        SaveProjectTo(d.FileName);
+        return true;
+    }
+
+    bool ConfirmProjectChange()
+    {
+        if (!HasUnsavedProjectChanges) return true;
+        var choice = MessageBox.Show(
+            $"Save changes to '{Project.Name}' before switching projects?\n\nYes: Save. No: Discard changes. Cancel: Keep this project.",
+            "Unsaved project changes", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
+        if (choice == MessageBoxResult.No) return true;
+        if (choice != MessageBoxResult.Yes) return false;
+        if (ProjectPath is null) return SaveProjectDialog();
+        SaveProjectTo(ProjectPath);
+        return true;
     }
 
     public void RunRegression()

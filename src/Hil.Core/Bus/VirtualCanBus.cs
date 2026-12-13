@@ -8,7 +8,12 @@ public enum MappingDirection { ModelToBus, BusToModel }
 /// <summary>Connects a DBC signal to a model variable (Bus Manager "signal mapping").</summary>
 public sealed record SignalMapping(string Signal, string Variable, MappingDirection Direction, double TimeoutSubstitute = 0);
 
-public sealed record CanFrame(double Time, uint Id, string Name, byte[] Data, string Direction, string Decoded);
+public sealed record CanFrame(double Time, uint Id, string Name, byte[] Data, string Direction, string Decoded)
+{
+    public bool Extended => (Id & 0x80000000u) != 0;
+    public uint CanId => Id & 0x1FFFFFFFu;
+    public string DisplayId => CanId.ToString("X", CultureInfo.InvariantCulture) + (Extended ? "x" : "");
+}
 
 /// <summary>
 /// Virtual CAN channel with restbus simulation. Every cyclic message is packed from mapped model variables
@@ -21,18 +26,21 @@ public sealed class VirtualCanBus
 {
     public const int TraceCapacity = 5000;
     readonly LinkedList<CanFrame> trace = new();
-    readonly Dictionary<uint, double> nextDue = new();
+    readonly Dictionary<string, CanFrame> latest = new(StringComparer.Ordinal);
+    readonly Dictionary<uint, long> nextDueMs = new();
     readonly Dictionary<uint, double> lastReceived = new();
     readonly Dictionary<uint, int> aliveCounters = new();
 
     public DbcDatabase Database { get; private set; }
     public List<SignalMapping> Mappings { get; } = new();
-    /// <summary>Signal name → forced physical value (manipulation).</summary>
+    /// <summary>Qualified DBC signal key, or unambiguous legacy name, to forced physical value.</summary>
     public Dictionary<string, double> Overrides { get; } = new();
     /// <summary>Messages (by name) whose transmission is switched off by the user.</summary>
     public HashSet<string> DisabledMessages { get; } = new();
     public bool Enabled { get; set; } = true;
     public long FrameCount { get; private set; }
+    public long TraceVersion { get; private set; }
+    public string? MappingFault { get; private set; }
     public IReadOnlyCollection<CanFrame> Trace => trace;
     public event Action<CanFrame>? FrameTransmitted;
 
@@ -69,41 +77,89 @@ public sealed class VirtualCanBus
 
     public void Reset()
     {
-        trace.Clear(); nextDue.Clear(); lastReceived.Clear(); aliveCounters.Clear(); FrameCount = 0;
+        ClearTrace(); nextDueMs.Clear(); lastReceived.Clear(); aliveCounters.Clear(); FrameCount = 0;
+        MappingFault = null;
     }
 
-    public void ClearTrace() => trace.Clear();
+    public void ClearTrace() { trace.Clear(); latest.Clear(); TraceVersion++; }
+
+    public static string SignalKey(DbcSignal signal) => $"{signal.Message}/{signal.Name}";
+    public DbcSignal? ResolveSignal(string key) => Database.FindSignal(key);
+
+    public bool TryGetOverride(DbcSignal signal, out double value) =>
+        Overrides.TryGetValue(SignalKey(signal), out value) ||
+        (Overrides.TryGetValue(signal.Name, out value) && ResolveSignal(signal.Name) == signal);
+
+    public CanFrame? LatestFrame(string messageName) => latest.GetValueOrDefault(messageName);
+
+    /// <summary>At most count entries, newest first; never scans the complete buffer.</summary>
+    public IEnumerable<CanFrame> LatestFrames(int count)
+    {
+        for (var n = trace.Last; n != null && count-- > 0; n = n.Previous)
+            yield return n.Value;
+    }
+
+    static bool CanWrite(Variable target, double value) =>
+        target.Writable && double.IsFinite(value) && value >= target.Min && value <= target.Max;
 
     /// <summary>Mapping problems: unknown signals or variables, or writes to read-only variables.</summary>
     public IEnumerable<string> ValidateMappings(VariableRegistry variables)
     {
         foreach (var m in Mappings)
         {
-            if (Database.FindSignal(m.Signal) is null) yield return $"Signal '{m.Signal}' is not in the communication matrix.";
-            if (!variables.TryGet(m.Variable, out var v)) yield return $"Variable '{m.Variable}' does not exist.";
-            else if (m.Direction == MappingDirection.BusToModel && !v.Writable) yield return $"Variable '{m.Variable}' is read-only and cannot receive bus data.";
+            if (ResolveSignal(m.Signal) is null)
+                yield return $"Signal '{m.Signal}' is missing or ambiguous; use Message/Signal.";
+            if (!variables.TryGet(m.Variable, out var v))
+                yield return $"Variable '{m.Variable}' does not exist.";
+            else if (m.Direction == MappingDirection.BusToModel && !v.Writable)
+                yield return $"Variable '{m.Variable}' is read-only and cannot receive bus data.";
+            else if (m.Direction == MappingDirection.BusToModel && !CanWrite(v, m.TimeoutSubstitute))
+                yield return $"Timeout substitute for '{m.Variable}' must be finite and in [{v.Min.ToString(CultureInfo.InvariantCulture)}, {v.Max.ToString(CultureInfo.InvariantCulture)}].";
         }
     }
 
-    /// <summary>Runs one bus cycle at virtual time t. suppressed: messages lost due to scenario faults.</summary>
-    public void Process(double t, VariableRegistry variables, ISet<string>? suppressed = null)
+    /// <summary>
+    /// Generates all frames due in [t,t+windowSeconds) with distinct bus timestamps.
+    /// The model is fixed-step: each window holds the current model outputs, and receives
+    /// the latest bus input before its next integration step. A zero window processes t only.
+    /// </summary>
+    public void Process(double t, VariableRegistry variables, ISet<string>? suppressed = null, double windowSeconds = 0)
     {
         if (!Enabled) return;
-        foreach (var msg in Database.Messages)
+        const double epsilonMs = 1e-6;
+        double startMs = t * 1000.0;
+        double endMs = (t + windowSeconds) * 1000.0;
+        var schedule = new List<(long Due, int Index, DbcMessage Message)>();
+        for (int index = 0; index < Database.Messages.Count; index++)
         {
-            if (msg.CycleTimeMs <= 0) continue;
-            double cycle = msg.CycleTimeMs / 1000.0;
-            if (!nextDue.TryGetValue(msg.Id, out var due)) due = 0;
-            if (t + 1e-9 < due) continue;
-            nextDue[msg.Id] = due + cycle * Math.Max(1, Math.Floor((t - due) / cycle + 1e-9) + 1);
-            if (DisabledMessages.Contains(msg.Name) || (suppressed?.Contains(msg.Name) ?? false)) continue;
+            var msg = Database.Messages[index];
+            int cycle = msg.CycleTimeMs;
+            if (cycle <= 0) continue;
+            // Skip periods during a pause or clock jump. Disabled messages also advance
+            // their schedules rather than emit a backlog when subsequently re-enabled.
+            long first = Math.Max(0, (long)Math.Ceiling((startMs - epsilonMs) / cycle)) * cycle;
+            long due = Math.Max(nextDueMs.GetValueOrDefault(msg.Id), first);
+            bool emit = !DisabledMessages.Contains(msg.Name) && !(suppressed?.Contains(msg.Name) ?? false);
+            while (windowSeconds > 0 ? due < endMs - epsilonMs : due <= startMs + epsilonMs)
+            {
+                if (emit) schedule.Add((due, index, msg));
+                due += cycle;
+            }
+            nextDueMs[msg.Id] = due;
+        }
 
+        var resolved = Mappings.Select(m => (Map: m, Signal: ResolveSignal(m.Signal)))
+            .Where(x => x.Signal is not null).ToLookup(x => SignalKey(x.Signal!));
+        foreach (var entry in schedule.OrderBy(x => x.Due).ThenBy(x => x.Index))
+        {
+            var msg = entry.Message;
+            double sentAt = entry.Due / 1000.0;
             var data = new byte[msg.Dlc];
             foreach (var signal in msg.Signals)
             {
                 double value = 0;
-                if (Overrides.TryGetValue(signal.Name, out var forced)) value = forced;
-                else if (signal.Name.EndsWith("AliveCounter", StringComparison.Ordinal))
+                if (TryGetOverride(signal, out var forced)) value = forced;
+                else if (UseBuiltInAliveCounter(signal))
                 {
                     aliveCounters.TryGetValue(msg.Id, out int counter);
                     value = counter;
@@ -111,32 +167,39 @@ public sealed class VirtualCanBus
                 }
                 else
                 {
-                    var map = Mappings.FirstOrDefault(m => m.Signal == signal.Name && m.Direction == MappingDirection.ModelToBus);
+                    var (map, _) = resolved[SignalKey(signal)].FirstOrDefault(x => x.Map.Direction == MappingDirection.ModelToBus);
                     if (map != null && variables.TryGet(map.Variable, out var v)) value = v.Read();
                 }
                 CanCodec.Encode(data, signal, value);
             }
-            var frame = new CanFrame(t, msg.Id, msg.Name, data, "Tx", Describe(msg, data));
+            var frame = new CanFrame(sentAt, msg.Id, msg.Name, data, "Tx", Describe(msg, data));
             Add(frame);
-            lastReceived[msg.Id] = t;
-
+            lastReceived[msg.Id] = sentAt;
             foreach (var signal in msg.Signals)
-                foreach (var map in Mappings.Where(m => m.Signal == signal.Name && m.Direction == MappingDirection.BusToModel))
+                foreach (var (map, _) in resolved[SignalKey(signal)].Where(x => x.Map.Direction == MappingDirection.BusToModel))
                     if (variables.TryGet(map.Variable, out var target) && target.Writable)
-                        target.Write(Math.Clamp(CanCodec.Decode(data, signal), target.Min, target.Max));
+                    {
+                        double physical = CanCodec.Decode(data, signal);
+                        if (double.IsFinite(physical)) target.Write(Math.Clamp(physical, target.Min, target.Max));
+                    }
         }
 
-        // Receive timeout supervision for messages that feed the model.
-        foreach (var map in Mappings.Where(m => m.Direction == MappingDirection.BusToModel))
+        MappingFault = null;
+        // Supervise receiving at the integration boundary (exclusive of the next frame).
+        double observed = windowSeconds > 0 ? t + windowSeconds - 1e-9 : t;
+        foreach (var entry in resolved.SelectMany(g => g).Where(x => x.Map.Direction == MappingDirection.BusToModel))
         {
-            var signal = Database.FindSignal(map.Signal);
-            var msg = signal is null ? null : Database.FindMessage(signal.Message);
-            if (msg is null || msg.CycleTimeMs <= 0) continue;
-            double timeout = 3 * msg.CycleTimeMs / 1000.0;
-            bool missing = !lastReceived.TryGetValue(msg.Id, out var last) ? t >= timeout - 1e-9 : t - last > timeout + 1e-9;
-            if (missing && variables.TryGet(map.Variable, out var target) && target.Writable) target.Write(map.TimeoutSubstitute);
+            var (map, signal) = entry;
+            if (!IsTimedOut(signal!.Message, observed) || !variables.TryGet(map.Variable, out var target)) continue;
+            if (CanWrite(target, map.TimeoutSubstitute)) target.Write(map.TimeoutSubstitute);
+            else MappingFault ??= $"Invalid timeout substitute for '{map.Variable}'; no value written.";
         }
     }
+
+    // The canned demonstration has a counter on one known signal only.
+    // Arbitrary imported matrices do not get a counter merely because of their names.
+    bool UseBuiltInAliveCounter(DbcSignal signal) =>
+        Database.SourceText == DbcDatabase.SampleDbc && SignalKey(signal) == "RDR_Object/RDR_AliveCounter";
 
     public bool IsTimedOut(string messageName, double t)
     {
@@ -149,8 +212,15 @@ public sealed class VirtualCanBus
     void Add(CanFrame frame)
     {
         FrameCount++;
+        TraceVersion++;
         trace.AddLast(frame);
-        while (trace.Count > TraceCapacity) trace.RemoveFirst();
+        latest[frame.Name] = frame;
+        if (trace.Count > TraceCapacity)
+        {
+            var removed = trace.First!.Value;
+            trace.RemoveFirst();
+            if (ReferenceEquals(latest.GetValueOrDefault(removed.Name), removed)) latest.Remove(removed.Name);
+        }
         FrameTransmitted?.Invoke(frame);
     }
 
@@ -161,7 +231,7 @@ public sealed class VirtualCanBus
     public string ExportAsc(DateTime start)
     {
         var b = new StringBuilder();
-        string stamp = start.ToString("ddd MMM dd hh:mm:ss.fff tt yyyy", CultureInfo.InvariantCulture).ToLowerInvariant();
+        string stamp = start.ToString("ddd MMM dd HH:mm:ss.fff yyyy", CultureInfo.InvariantCulture);
         b.Append("date ").Append(stamp).Append('\n');
         b.Append("base hex  timestamps absolute\n");
         b.Append("internal events logged\n");
@@ -171,9 +241,26 @@ public sealed class VirtualCanBus
         foreach (var f in trace)
         {
             b.Append(f.Time.ToString("0.000000", CultureInfo.InvariantCulture).PadLeft(11));
-            b.Append(" 1  ").Append(f.Id.ToString("X", CultureInfo.InvariantCulture).PadRight(16));
-            b.Append(f.Direction == "Tx" ? "Tx" : "Rx").Append("   d ").Append(f.Data.Length);
+            string direction = f.Direction == "Tx" ? "Tx" : "Rx";
+            if (f.Data.Length > 8)
+            {
+                // DBC describes the payload length only; virtual frames do not model BRS or ESI.
+                int dlc = f.Data.Length switch
+                {
+                    12 => 9, 16 => 10, 20 => 11, 24 => 12, 32 => 13, 48 => 14, 64 => 15,
+                    _ => throw new InvalidDataException($"Invalid CAN FD payload length: {f.Data.Length}.")
+                };
+                b.Append(" CANFD 1 ").Append(direction).Append(' ').Append(f.DisplayId)
+                    .Append(" 0 0 ").Append(dlc.ToString("x", CultureInfo.InvariantCulture)).Append(' ')
+                    .Append(f.Data.Length.ToString(CultureInfo.InvariantCulture));
+            }
+            else
+            {
+                b.Append(" 1  ").Append(f.DisplayId.PadRight(16));
+                b.Append(direction).Append("   d ").Append(f.Data.Length.ToString(CultureInfo.InvariantCulture));
+            }
             foreach (var x in f.Data) b.Append(' ').Append(x.ToString("X2", CultureInfo.InvariantCulture));
+            if (f.Data.Length > 8) b.Append(" 0 0 1000 0 0 0 0 0");
             b.Append('\n');
         }
         b.Append("End TriggerBlock\n");

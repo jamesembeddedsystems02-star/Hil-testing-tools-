@@ -40,10 +40,16 @@ public sealed class Simulation
         config.Validate(); EgoTravel = 0; stepCount = 0; ImpactSpeed = 0; CollisionWith = "";
         SetSpeed = config.SetSpeed; LeadSpeed = config.LeadSpeed; RadarValid = config.RadarValid;
         Current = Initial(config);
+        if (Current.Collision)
+        {
+            CollisionWith = "Lead vehicle";
+            ImpactSpeed = Math.Max(0, config.EgoSpeed - config.LeadSpeed);
+        }
     }
 
     static Sample Initial(VirtualBenchConfig c) =>
-        new(0, c.EgoSpeed, c.LeadSpeed, c.Gap, 0, c.RadarValid, ModeReady) { TargetDistance = c.Gap, TargetSpeed = c.LeadSpeed };
+        new(0, c.EgoSpeed, c.LeadSpeed, c.Gap, 0, c.RadarValid, c.Gap == 0 ? ModeCollision : ModeReady)
+        { Collision = c.Gap == 0, TargetDistance = c.Gap, TargetSpeed = c.LeadSpeed };
 
     /// <summary>The object the radar tracks: nearest in-path object ahead within sensor range.</summary>
     public (double Distance, double Speed, string Name, bool Found) FindTarget(double time, double gap)

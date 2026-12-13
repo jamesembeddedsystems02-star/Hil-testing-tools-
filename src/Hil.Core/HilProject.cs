@@ -49,10 +49,71 @@ public sealed class HilProject
 
     public string ToJson() => JsonSerializer.Serialize(this, Json);
 
+    /// <summary>Writes the project through a sibling temporary file before replacing the target.</summary>
+    public void SaveAtomic(string path)
+    {
+        var destination = Path.GetFullPath(path);
+        var directory = Path.GetDirectoryName(destination)
+            ?? throw new ArgumentException("Project path has no parent directory.", nameof(path));
+        // Serialize before creating the temporary file or touching the previous project.
+        var json = ToJson();
+        Directory.CreateDirectory(directory);
+        var temporary = Path.Combine(directory, $".gshil-{Guid.NewGuid():N}.tmp");
+        bool ownsTemporary = false;
+        try
+        {
+            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                ownsTemporary = true;
+                using (var writer = new StreamWriter(stream, leaveOpen: true))
+                    writer.Write(json);
+                stream.Flush(flushToDisk: true);
+            }
+            if (File.Exists(destination))
+                File.Replace(temporary, destination, destinationBackupFileName: null);
+            else
+                File.Move(temporary, destination);
+            ownsTemporary = false;
+        }
+        finally
+        {
+            if (ownsTemporary)
+            {
+                try { File.Delete(temporary); }
+                catch (IOException) { /* Preserve the original save error. */ }
+                catch (UnauthorizedAccessException) { /* Preserve the original save error. */ }
+            }
+        }
+    }
+
     public static HilProject FromJson(string json)
     {
-        var p = JsonSerializer.Deserialize<HilProject>(json, Json) ?? throw new InvalidDataException("Empty project file.");
-        if (p.Version > FormatVersion) throw new InvalidDataException($"Project format {p.Version} is newer than this application supports ({FormatVersion}).");
+        // Recognize native projects explicitly: unrelated JSON used to deserialize to a
+        // fully populated default project because every property has an initializer.
+        using var document = JsonDocument.Parse(json);
+        var root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty(nameof(Version), out var version) ||
+            version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var format))
+            throw new InvalidDataException("Not a Global Scalar HIL project: missing integer Version.");
+        if (format != FormatVersion)
+            throw new InvalidDataException($"Project format {format} is not supported ({FormatVersion}).");
+        foreach (var (name, kind) in new (string, JsonValueKind)[]
+        {
+            (nameof(Name), JsonValueKind.String), (nameof(Configuration), JsonValueKind.Object),
+            (nameof(DbcText), JsonValueKind.String), (nameof(BusMappings), JsonValueKind.Array),
+            (nameof(Scenarios), JsonValueKind.Array), (nameof(ActiveScenario), JsonValueKind.String),
+            (nameof(Sequences), JsonValueKind.Array), (nameof(Layout), JsonValueKind.Array),
+            (nameof(Calibration), JsonValueKind.Object)
+        })
+        {
+            if (!root.TryGetProperty(name, out var property) || property.ValueKind != kind)
+                throw new InvalidDataException($"Not a Global Scalar HIL project: missing or invalid {name}.");
+        }
+        if (!root.TryGetProperty(nameof(RestbusEnabled), out var enabled)
+            || enabled.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            throw new InvalidDataException("Not a Global Scalar HIL project: missing or invalid RestbusEnabled.");
+        var p = root.Deserialize<HilProject>(Json) ?? throw new InvalidDataException("Empty project file.");
         p.Calibration.Validate();
         DbcDatabase.Parse(p.DbcText);
         foreach (var s in p.Scenarios) s.Validate();
@@ -62,10 +123,25 @@ public sealed class HilProject
         return p;
     }
 
+    /// <summary>Snapshot the serialized state without mutating the live project or platform.</summary>
+    public HilProject CaptureLiveState(Bench bench)
+    {
+        var snapshot = (HilProject)MemberwiseClone();
+        snapshot.BusMappings = bench.Bus.Mappings.ToList();
+        snapshot.DbcText = bench.Bus.Database.SourceText;
+        snapshot.RestbusEnabled = bench.Bus.Enabled;
+        snapshot.Calibration = bench.Model.Parameters;
+        return snapshot;
+    }
+
     /// <summary>Applies configuration, bus setup, calibration and active scenario to a platform.</summary>
     public void ApplyTo(Bench bench)
     {
-        bench.Bus.Load(DbcDatabase.Parse(DbcText), BusMappings);
+        var database = DbcDatabase.Parse(DbcText);
+        var candidateBus = new VirtualCanBus(database, BusMappings);
+        var problems = candidateBus.ValidateMappings(bench.Variables).ToArray();
+        if (problems.Length > 0) throw new InvalidDataException(string.Join(" ", problems));
+        bench.Bus.Load(database, BusMappings);
         bench.Bus.Enabled = RestbusEnabled;
         bench.Model.Parameters = Calibration;
         bench.ApplicationName = Configuration.ApplicationName;

@@ -107,11 +107,19 @@ public static class SequenceRunner
         _ => throw new ArgumentException($"Unknown operator '{op}'.")
     };
 
-    public static SequenceResult Run(TestSequence sequence, IEnumerable<ScenarioDefinition>? scenarios = null, ModelParameters? calibration = null)
+    public static SequenceResult Run(TestSequence sequence, IEnumerable<ScenarioDefinition>? scenarios = null, ModelParameters? calibration = null, Bus.VirtualCanBus? projectBus = null)
     {
         var library = (scenarios ?? ScenarioLibrary.BuiltIn()).ToList();
         var bench = new Bench();
         if (calibration != null) bench.Model.Parameters = calibration;
+        if (projectBus is not null)
+        {
+            // Copy configuration only: never share the live timing counters, trace, or model.
+            bench.Bus.Load(projectBus.Database, projectBus.Mappings);
+            bench.Bus.Enabled = projectBus.Enabled;
+            foreach (var (signal, value) in projectBus.Overrides) bench.Bus.Overrides[signal] = value;
+            bench.Bus.DisabledMessages.UnionWith(projectBus.DisabledMessages);
+        }
         var results = new List<BlockResult>();
         var watch = System.Diagnostics.Stopwatch.StartNew();
         bench.Recorder.Channels.Clear();
@@ -270,7 +278,7 @@ public static class SequenceRunner
                         return new(index, d, Verdict.Failed, bench.Time, $"Timeout: {b.Variable} = {Value(v.Read())}");
                     bench.Step();
                 }
-                return new(index, d, Verdict.Passed, bench.Time, $"Reached at t = {bench.Time:F2} s ({b.Variable} = {Value(v.Read())})");
+                return new(index, d, Verdict.Passed, bench.Time, FormattableString.Invariant($"Reached at t = {bench.Time:F2} s ({b.Variable} = {Value(v.Read())})"));
             }
             case BlockKind.Check:
             {
@@ -288,11 +296,11 @@ public static class SequenceRunner
                     double actual = v.Read();
                     min = Math.Min(min, actual); max = Math.Max(max, actual);
                     if (!Compare(actual, b.Operator, b.Value, b.Tolerance))
-                        return new(index, d, Verdict.Failed, bench.Time, $"Violated at t = {bench.Time:F2} s: {b.Variable} = {Value(actual)}");
+                        return new(index, d, Verdict.Failed, bench.Time, FormattableString.Invariant($"Violated at t = {bench.Time:F2} s: {b.Variable} = {Value(actual)}"));
                     if (bench.Time >= end - 1e-9) break;
                     bench.Step();
                 }
-                return new(index, d, Verdict.Passed, bench.Time, $"Held for {b.Time} s (min {Value(min)}, max {Value(max)})");
+                return new(index, d, Verdict.Passed, bench.Time, $"Held for {Value(b.Time)} s (min {Value(min)}, max {Value(max)})");
             }
             case BlockKind.Log:
                 return new(index, d, Verdict.Info, bench.Time, $"{b.Variable} = {Value(bench.Variables.Read(b.Variable))}");
@@ -303,10 +311,12 @@ public static class SequenceRunner
                 if (!v.Writable) throw new InvalidOperationException($"{b.Variable} is read-only.");
                 if (!double.IsFinite(b.Value) || b.Value < v.Min || b.Value > v.Max) throw new ArgumentOutOfRangeException(b.Variable, $"{b.Variable} accepts {Value(v.Min)}..{Value(v.Max)} {v.Unit}.");
                 double from = v.Read();
-                long steps = Math.Max(1, (long)Math.Round(b.Time / Simulation.StepSeconds));
+                long steps = Bench.DurationSteps(b.Time);
+                if (steps == 0)
+                    bench.Variables.Write(b.Variable, b.Value); // Immediate stimulus; no clock advance.
                 for (long i = 1; i <= steps; i++)
                 {
-                    v.Write(from + (b.Value - from) * i / steps);
+                    bench.Variables.Write(b.Variable, i == steps ? b.Value : from + (b.Value - from) * i / steps);
                     bench.Step();
                 }
                 return new(index, d, Verdict.Info, bench.Time, $"{b.Variable}: {Value(from)} → {Value(v.Read())} {v.Unit}");
@@ -320,7 +330,8 @@ public static class SequenceRunner
     {
         if (!double.IsFinite(seconds) || seconds < 0 || seconds > MaxVirtualSeconds)
             throw new ArgumentOutOfRangeException(nameof(seconds), $"Time must be within 0..{MaxVirtualSeconds} s.");
-        if (bench.Time + seconds > MaxVirtualSeconds) throw new InvalidOperationException("Sequence exceeds the 3600 s virtual time limit.");
+        _ = Bench.DurationSteps(seconds);
+        if (bench.Time + seconds > MaxVirtualSeconds + 1e-9) throw new InvalidOperationException("Sequence exceeds the 3600 s virtual time limit.");
     }
 
     // ---------- Built-in test library ----------
@@ -466,7 +477,7 @@ public static class SequenceRunner
                 points.Append(x.ToString("F1", CultureInfo.InvariantCulture)).Append(',').Append(y.ToString("F1", CultureInfo.InvariantCulture)).Append(' ');
             }
             b.Append("<svg width=\"380\" height=\"150\" style=\"border:1px solid #cfd8dc\"><text x=\"4\" y=\"140\" font-size=\"11\">")
-             .Append(WebUtility.HtmlEncode($"{data.Channels[c].Path} [{data.Channels[c].Unit}]  {min:G4} … {max:G4}"))
+             .Append(WebUtility.HtmlEncode(FormattableString.Invariant($"{data.Channels[c].Path} [{data.Channels[c].Unit}]  {min:G4} … {max:G4}")))
              .Append("</text><polyline fill=\"none\" stroke=\"").Append(colors[c % colors.Length]).Append("\" stroke-width=\"1.5\" points=\"")
              .Append(points).Append("\"/></svg>");
         }

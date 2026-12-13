@@ -145,10 +145,26 @@ public sealed class AutomationView : UserControl, ISelfCheck
         {
             vm = model;
             regression.ItemsSource = vm.Results;
-            vm.ProjectLoaded += () => { results.Clear(); FillProject(); };
+            vm.ProjectLoaded += OnProjectLoaded;
             variable.ItemsSource = vm.Bench.Variables.All.Select(v => v.Path).ToList();
             FillProject();
         }
+        RefreshScenarios();
+    }
+
+    void OnProjectLoaded()
+    {
+        results.Clear();
+        blockResults.ItemsSource = null;
+        resultSummary.Text = "No results yet";
+        resultSummary.Foreground = Ui.Muted;
+        resultTabs.SelectedIndex = 0;
+        RefreshScenarios();
+        FillProject();
+    }
+
+    void RefreshScenarios()
+    {
         if (vm != null) scenario.ItemsSource = vm.Project.Scenarios.Select(s => s.Name).ToList();
     }
 
@@ -336,7 +352,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
 
     SequenceResult Execute(TestSequence s)
     {
-        var r = SequenceRunner.Run(s, vm!.Project.Scenarios, vm.Bench.Model.Parameters);
+        var r = SequenceRunner.Run(s, vm!.Project.Scenarios, vm.Bench.Model.Parameters, vm.Bench.Bus);
         results[s.Name] = r;
         vm.Log($"{r.Summary} — {r.VirtualDuration:F1} s virtual in {r.WallTime.TotalMilliseconds:F0} ms.");
         return r;

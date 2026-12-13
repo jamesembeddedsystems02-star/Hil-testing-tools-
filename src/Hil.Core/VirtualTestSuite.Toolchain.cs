@@ -138,6 +138,46 @@ public static partial class VirtualTestSuite
             return (r.SampleCount == 11 && Math.Abs(r.Time[^1] - 1) < 1e-9 && csv.StartsWith("time[s],\"Plant/EgoSpeed [km/h]\"", StringComparison.Ordinal),
                 $"samples={r.SampleCount}; channels={r.Channels.Count}");
         });
+        Test("REC-010", "Signal start and stop triggers capture a bounded measurement window", () =>
+        {
+            var b = new Bench();
+            b.Recorder.Trigger = new RecorderTrigger("Simulation/Time", ">=", 0.2);
+            b.Recorder.StopTrigger = new RecorderTrigger("Simulation/Time", ">=", 0.4);
+            b.Recorder.PreTrigger = 0.04;
+            b.Recorder.Start();
+            b.Run(1);
+            var r = b.Recorder.Last;
+            bool ok = r is not null && !b.Recorder.IsRecording &&
+                Math.Abs(b.Recorder.TriggerTime.GetValueOrDefault() - 0.2) < 1e-8 &&
+                Math.Abs(b.Recorder.StopTriggerTime.GetValueOrDefault() - 0.4) < 1e-8 &&
+                Math.Abs(r.Time[0] - 0.16) < 1e-8 && Math.Abs(r.Time[^1] - 0.4) < 1e-8;
+            return (ok, $"start={F(b.Recorder.TriggerTime ?? -1)}; stop={F(b.Recorder.StopTriggerTime ?? -1)}; samples={r?.SampleCount}");
+        });
+        Test("REC-011", "Stop trigger is ignored while the start trigger remains armed", () =>
+        {
+            var b = new Bench();
+            b.Recorder.Trigger = new RecorderTrigger("Simulation/Time", ">=", 0.3);
+            b.Recorder.StopTrigger = new RecorderTrigger("Simulation/Time", "<", 0.1);
+            b.Recorder.Start();
+            b.Run(0.2);
+            bool armed = b.Recorder.IsArmed && b.Recorder.IsRecording;
+            b.Run(0.2);
+            bool running = !b.Recorder.IsArmed && b.Recorder.IsRecording && b.Recorder.StopTriggerTime is null;
+            var r = b.Recorder.Stop();
+            return (armed && running && r.SampleCount > 0, $"armed={armed}; running after trigger={running}");
+        });
+        Test("REC-012", "Recorder validates stop trigger path, operator and finite threshold", () =>
+        {
+            var b = new Bench();
+            b.Recorder.StopTrigger = new RecorderTrigger("NoSuch/Variable", ">=", 1);
+            bool path = Throws<KeyNotFoundException>(() => b.Recorder.Start());
+            b.Recorder.StopTrigger = new RecorderTrigger("Simulation/Time", "???", 1);
+            bool op = Throws<ArgumentException>(() => b.Recorder.Start());
+            b.Recorder.StopTrigger = new RecorderTrigger("Simulation/Time", ">=", double.NaN);
+            bool finite = Throws<ArgumentOutOfRangeException>(() => b.Recorder.Start());
+            return (path && op && finite && !b.Recorder.IsRecording,
+                $"path={path}; operator={op}; finite={finite}; running={b.Recorder.IsRecording}");
+        });
         Test("REC-002", "Recorder start trigger with pre-trigger and automatic stop", () =>
         {
             var b = new Bench();

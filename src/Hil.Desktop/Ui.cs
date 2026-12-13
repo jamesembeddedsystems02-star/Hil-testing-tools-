@@ -131,12 +131,12 @@ internal static class Ui
                     IsCheckable = true,
                     IsChecked = target.Visibility == Visibility.Visible
                 };
-                item.Click += (_, _) => target.Visibility = item.IsChecked ? Visibility.Visible : Visibility.Collapsed;
+                item.Click += (_, _) => SetPaneVisible(target, item.IsChecked);
                 menu.Items.Add(item);
             }
             menu.Items.Add(new Separator());
             var show = new MenuItem { Header = "Show all tool windows" };
-            show.Click += (_, _) => { foreach (var pane in WorkspacePanes(tc)) pane.Visibility = Visibility.Visible; };
+            show.Click += (_, _) => { foreach (var pane in WorkspacePanes(tc)) SetPaneVisible(pane, true); };
             menu.Items.Add(show);
             menu.IsOpen = true;
         });
@@ -181,6 +181,27 @@ internal static class Ui
         pane.Tag is string name && name.StartsWith("ToolPane:", StringComparison.Ordinal)
             ? name["ToolPane:".Length..] : "Tool window";
 
+    static bool TryPaneKey(Border pane, out string key)
+    {
+        for (DependencyObject? current = pane; current != null;)
+        {
+            if (current is UserControl workspace)
+            {
+                key = workspace.GetType().Name + "/" + PaneTitle(pane);
+                return true;
+            }
+            current = LogicalTreeHelper.GetParent(current) ?? VisualTreeHelper.GetParent(current);
+        }
+        key = "";
+        return false;
+    }
+
+    static void SetPaneVisible(Border pane, bool visible)
+    {
+        pane.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        if (TryPaneKey(pane, out var key)) ToolPaneLayoutStore.SetVisibility(key, visible);
+    }
+
     /// <summary>
     /// A docked tool pane that can float into an owned window and return without rebuilding
     /// its controls or disconnecting the shared platform. Closing the floating window docks
@@ -219,6 +240,13 @@ internal static class Ui
             Background = Brushes.White, Margin = new Thickness(2),
             Tag = "ToolPane:" + title
         };
+        bool restoredLayout = false;
+        pane.Loaded += (_, _) =>
+        {
+            if (restoredLayout || !TryPaneKey(pane, out var key)) return;
+            restoredLayout = true;
+            pane.Visibility = ToolPaneLayoutStore.Read(key).Visible ? Visibility.Visible : Visibility.Collapsed;
+        };
 
         var hideButton = new Button
         {
@@ -248,7 +276,7 @@ internal static class Ui
         hideButton.Click += (_, _) =>
         {
             if (floating != null) floating.Close();
-            pane.Visibility = Visibility.Collapsed;
+            SetPaneVisible(pane, false);
         };
 
         floatButton.Click += (_, _) => Safe(() =>
@@ -275,6 +303,30 @@ internal static class Ui
                 Content = content
             };
             if (owner != null) window.Owner = owner;
+            if (TryPaneKey(pane, out var restoreKey))
+            {
+                var saved = ToolPaneLayoutStore.Read(restoreKey);
+                window.Width = Math.Clamp(saved.FloatWidth, 380, 4000);
+                window.Height = Math.Clamp(saved.FloatHeight, 250, 3000);
+                // Avoid opening permanently off-screen when monitors are disconnected.
+                if (saved.FloatLeft is double x && saved.FloatTop is double y &&
+                    double.IsFinite(x) && double.IsFinite(y) &&
+                    x >= SystemParameters.VirtualScreenLeft - 80 &&
+                    x <= SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth - 80 &&
+                    y >= SystemParameters.VirtualScreenTop - 50 &&
+                    y <= SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight - 50)
+                {
+                    window.WindowStartupLocation = WindowStartupLocation.Manual;
+                    window.Left = x;
+                    window.Top = y;
+                }
+                window.Closed += (_, _) =>
+                {
+                    var bounds = window.RestoreBounds;
+                    ToolPaneLayoutStore.SetFloatingBounds(restoreKey,
+                        bounds.Width, bounds.Height, bounds.Left, bounds.Top);
+                };
+            }
             floating = window;
             floatButton.Content = "Show";
             dockButton.Click += (_, _) => window.Close();

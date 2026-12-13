@@ -1,0 +1,241 @@
+using System.Globalization;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+
+namespace Hil.Desktop;
+
+/// <summary>
+/// Shared look of the workspaces: ribbon with labelled command groups on top, docked panes with
+/// header bars (navigator left, working area centre, properties right, messages bottom), as in the dSPACE tools.
+/// </summary>
+internal static class Ui
+{
+    public static readonly SolidColorBrush Accent = Brush("#0B5CAD");
+    public static readonly SolidColorBrush AccentLight = Brush("#DCE8F5");
+    public static readonly SolidColorBrush RibbonBackground = Brush("#F5F7FA");
+    public static readonly SolidColorBrush PaneHeader = Brush("#E4EAF1");
+    public static readonly SolidColorBrush Line = Brush("#C5CFDA");
+    public static readonly SolidColorBrush Muted = Brush("#5B6775");
+    public static readonly SolidColorBrush Pass = Brush("#1E7D32");
+    public static readonly SolidColorBrush Fail = Brush("#C62828");
+    public static readonly SolidColorBrush Warn = Brush("#B26A00");
+    public static readonly SolidColorBrush Error = Brush("#8E24AA");
+    public static readonly Brush[] Series = { Brush("#1565C0"), Brush("#EF6C00"), Brush("#2E7D32"), Brush("#6A1B9A") };
+    public static readonly FontFamily Icons = new("Segoe MDL2 Assets");
+    public static readonly FontFamily Mono = new("Consolas");
+
+    public static SolidColorBrush Brush(string hex)
+    {
+        var b = (SolidColorBrush)new BrushConverter().ConvertFromString(hex)!;
+        b.Freeze();
+        return b;
+    }
+
+    public static string Num(double v, string format = "0.###") => v.ToString(format, CultureInfo.InvariantCulture);
+
+    /// <summary>Large ribbon button with an icon glyph above its label.</summary>
+    public static Button Command(string label, string glyph, Action action, string? tooltip = null)
+    {
+        var panel = new StackPanel { Orientation = Orientation.Vertical, HorizontalAlignment = HorizontalAlignment.Center };
+        panel.Children.Add(new TextBlock { Text = glyph, FontFamily = Icons, FontSize = 18, Foreground = Accent, HorizontalAlignment = HorizontalAlignment.Center });
+        panel.Children.Add(new TextBlock { Text = label, FontSize = 11, TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap, MaxWidth = 84, Margin = new Thickness(0, 2, 0, 0) });
+        var b = new Button
+        {
+            Content = panel, Padding = new Thickness(6, 4, 6, 4), Margin = new Thickness(1), MinWidth = 54, MinHeight = 50,
+            Background = Brushes.Transparent, BorderBrush = Brushes.Transparent, ToolTip = tooltip ?? label, VerticalAlignment = VerticalAlignment.Top
+        };
+        b.Click += (_, _) => Safe(action);
+        return b;
+    }
+
+    /// <summary>Small inline button.</summary>
+    public static Button Small(string label, Action action, string? tooltip = null)
+    {
+        var b = new Button { Content = label, Padding = new Thickness(8, 3, 8, 3), Margin = new Thickness(2), ToolTip = tooltip };
+        b.Click += (_, _) => Safe(action);
+        return b;
+    }
+
+    public static Action<string>? ErrorSink { get; set; }
+
+    /// <summary>Runs a UI action; exceptions go to the message viewer instead of crashing the workbench.</summary>
+    public static void Safe(Action action)
+    {
+        try { action(); }
+        catch (Exception ex) { ErrorSink?.Invoke("Error: " + ex.Message); }
+    }
+
+    /// <summary>A ribbon group: commands side by side with the group caption underneath.</summary>
+    public static FrameworkElement Group(string caption, params UIElement[] items)
+    {
+        var commands = new StackPanel { Orientation = Orientation.Horizontal };
+        foreach (var i in items) commands.Children.Add(i);
+        var stack = new StackPanel();
+        stack.Children.Add(commands);
+        stack.Children.Add(new TextBlock { Text = caption, FontSize = 10.5, Foreground = Muted, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 2, 0, 0) });
+        return new Border { Child = stack, BorderBrush = Line, BorderThickness = new Thickness(0, 0, 1, 0), Padding = new Thickness(4, 2, 6, 2), Margin = new Thickness(0, 0, 4, 0) };
+    }
+
+    public static Border Ribbon(params FrameworkElement[] groups)
+    {
+        var panel = new WrapPanel();
+        foreach (var g in groups) panel.Children.Add(g);
+        return new Border { Child = panel, Background = RibbonBackground, BorderBrush = Line, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(4, 3, 4, 3) };
+    }
+
+    /// <summary>
+    /// Office-style ribbon: a blue File tab (project commands shared by all tools) followed by the tool's own tabs,
+    /// each holding labelled command groups — the layout used by ControlDesk, ConfigurationDesk and AutomationDesk.
+    /// </summary>
+    public static FrameworkElement RibbonTabs(Func<WorkbenchViewModel?> model, params (string Header, FrameworkElement[] Groups)[] tabs)
+    {
+        var tc = new TabControl { Background = RibbonBackground, BorderBrush = Line, BorderThickness = new Thickness(0, 1, 0, 1), Padding = new Thickness(3, 3, 3, 2) };
+        var tabStyle = Application.Current?.TryFindResource("RibbonTabItem") as Style;
+        var fileStyle = Application.Current?.TryFindResource("FileTabItem") as Style;
+        var file = new WrapPanel();
+        file.Children.Add(Group("Project",
+            Command("New project", Glyph.New, () => model()?.NewProject.Execute(null)),
+            Command("Open project", Glyph.Open, () => model()?.OpenProject.Execute(null)),
+            Command("Save project", Glyph.Save, () => model()?.SaveProject.Execute(null)),
+            Command("Save as", Glyph.Save, () => model()?.SaveProjectAs.Execute(null))));
+        file.Children.Add(Group("Platform",
+            Command("Start", Glyph.Play, () => model()?.Start.Execute(null)),
+            Command("Stop", Glyph.Stop, () => model()?.Stop.Execute(null)),
+            Command("Reset", Glyph.Reset, () => model()?.Reset.Execute(null))));
+        tc.Items.Add(new TabItem { Header = "File", Content = file, Style = fileStyle });
+        foreach (var (header, groups) in tabs)
+        {
+            var panel = new WrapPanel();
+            foreach (var g in groups) panel.Children.Add(g);
+            tc.Items.Add(new TabItem { Header = header, Content = panel, Style = tabStyle });
+        }
+        tc.SelectedIndex = tabs.Length > 0 ? 1 : 0;
+        return tc;
+    }
+
+    /// <summary>Docked pane with a header bar, like a tool window.</summary>
+    public static Border Pane(string title, UIElement content, UIElement? headerExtra = null)
+    {
+        var header = new DockPanel { Background = PaneHeader };
+        if (headerExtra != null) { DockPanel.SetDock(headerExtra, Dock.Right); header.Children.Add(headerExtra); }
+        header.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, Margin = new Thickness(8, 4, 8, 4) });
+        var dock = new DockPanel();
+        DockPanel.SetDock(header, Dock.Top);
+        dock.Children.Add(header);
+        dock.Children.Add(content);
+        return new Border { Child = dock, BorderBrush = Line, BorderThickness = new Thickness(1), Background = Brushes.White, Margin = new Thickness(2) };
+    }
+
+    public static TextBlock Label(string text, double size = 12, bool bold = false, Brush? color = null) => new()
+    {
+        Text = text, FontSize = size, FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal,
+        Foreground = color ?? Brushes.Black, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4, 2, 4, 2)
+    };
+
+    public static DataGrid Table(bool readOnly = true)
+    {
+        return new DataGrid
+        {
+            AutoGenerateColumns = false, IsReadOnly = readOnly, CanUserAddRows = false, CanUserDeleteRows = false,
+            HeadersVisibility = DataGridHeadersVisibility.Column, GridLinesVisibility = DataGridGridLinesVisibility.Horizontal,
+            HorizontalGridLinesBrush = Brush("#E3E8EE"), SelectionMode = DataGridSelectionMode.Single, RowHeaderWidth = 0,
+            BorderThickness = new Thickness(0), Background = Brushes.White, FontSize = 12
+        };
+    }
+
+    public static DataGridTextColumn TextColumn(string header, string path, double width = double.NaN, bool readOnly = true)
+    {
+        var c = new DataGridTextColumn { Header = header, Binding = new System.Windows.Data.Binding(path), IsReadOnly = readOnly };
+        if (!double.IsNaN(width)) c.Width = new DataGridLength(width, DataGridLengthUnitType.Star);
+        return c;
+    }
+
+    /// <summary>Three-column docked layout: left navigator, centre, right properties, each separated by splitters.</summary>
+    public static Grid Columns(UIElement left, UIElement centre, UIElement? right, double leftWidth = 240, double rightWidth = 280)
+    {
+        var g = new Grid();
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(leftWidth), MinWidth = 140 });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(5) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 300 });
+        if (right != null)
+        {
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(5) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(rightWidth), MinWidth = 160 });
+        }
+        Place(g, left, 0);
+        Place(g, new GridSplitter { Width = 5, HorizontalAlignment = HorizontalAlignment.Stretch, Background = Brushes.Transparent }, 1);
+        Place(g, centre, 2);
+        if (right != null)
+        {
+            Place(g, new GridSplitter { Width = 5, HorizontalAlignment = HorizontalAlignment.Stretch, Background = Brushes.Transparent }, 3);
+            Place(g, right, 4);
+        }
+        return g;
+    }
+
+    /// <summary>Two rows: main content above, a resizable bottom pane below.</summary>
+    public static Grid Rows(UIElement top, UIElement bottom, double bottomHeight = 190)
+    {
+        var g = new Grid();
+        g.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star), MinHeight = 120 });
+        g.RowDefinitions.Add(new RowDefinition { Height = new GridLength(5) });
+        g.RowDefinitions.Add(new RowDefinition { Height = new GridLength(bottomHeight), MinHeight = 60 });
+        Grid.SetRow(top, 0); g.Children.Add(top);
+        var split = new GridSplitter { Height = 5, HorizontalAlignment = HorizontalAlignment.Stretch, Background = Brushes.Transparent };
+        Grid.SetRow(split, 1); g.Children.Add(split);
+        Grid.SetRow(bottom, 2); g.Children.Add(bottom);
+        return g;
+    }
+
+    static void Place(Grid g, UIElement e, int column) { Grid.SetColumn(e, column); g.Children.Add(e); }
+
+    /// <summary>Workspace frame: ribbon on top, body below.</summary>
+    public static DockPanel Workspace(FrameworkElement ribbon, UIElement body)
+    {
+        var d = new DockPanel { Background = Brush("#EEF2F6") };
+        DockPanel.SetDock(ribbon, Dock.Top);
+        d.Children.Add(ribbon);
+        d.Children.Add(body);
+        return d;
+    }
+
+    public static TextBox Field(string text = "", double width = 90) => new() { Text = text, Width = width, Margin = new Thickness(2), VerticalContentAlignment = VerticalAlignment.Center };
+
+    public static bool TryParse(string text, out double value) =>
+        double.TryParse(text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out value) && double.IsFinite(value);
+
+    /// <summary>Label/value grid used by property editors.</summary>
+    public static Grid Form(params (string Label, UIElement Editor)[] rows)
+    {
+        var g = new Grid { Margin = new Thickness(4) };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        for (int i = 0; i < rows.Length; i++)
+        {
+            g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var l = new TextBlock { Text = rows[i].Label, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 3, 8, 3), Foreground = Muted };
+            Grid.SetRow(l, i); g.Children.Add(l);
+            if (rows[i].Editor is FrameworkElement fe) fe.Margin = new Thickness(2);
+            Grid.SetRow(rows[i].Editor, i); Grid.SetColumn(rows[i].Editor, 1); g.Children.Add(rows[i].Editor);
+        }
+        return g;
+    }
+
+    public static string TempFile(string name) => System.IO.Path.Combine(System.IO.Path.GetTempPath(), "GlobalScalarHIL", name);
+
+    public static void EnsureDirectory(string file)
+    {
+        var dir = System.IO.Path.GetDirectoryName(file);
+        if (!string.IsNullOrEmpty(dir)) System.IO.Directory.CreateDirectory(dir);
+    }
+}
+
+/// <summary>Glyphs from the Segoe MDL2 Assets font (Windows 10/11).</summary>
+internal static class Glyph
+{
+    public const string Play = "", Stop = "", Reset = "", Save = "", Open = "", New = "",
+        Add = "", Delete = "", Record = "", Build = "", Check = "", Up = "", Down = "",
+        Export = "", Report = "", Filter = "", Settings = "", Car = "", Copy = "",
+        Download = "", Warning = "", Network = "", Chart = "", Lock = "", Pause = "", Clear = "";
+}

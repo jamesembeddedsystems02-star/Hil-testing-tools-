@@ -1,0 +1,232 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Shapes;
+using Hil.Core;
+
+namespace Hil.Desktop;
+
+/// <summary>Base for ControlDesk-style instruments placed on a measurement layout.</summary>
+internal abstract class Instrument : Border
+{
+    protected readonly Bench Bench;
+    public InstrumentSpec Spec { get; set; }
+    public event Action<Instrument>? Selected;
+    readonly TextBlock caption;
+
+    protected Instrument(Bench bench, InstrumentSpec spec, double width, double height)
+    {
+        Bench = bench; Spec = spec;
+        Width = width; Height = height;
+        Background = Brushes.White; BorderBrush = Ui.Line; BorderThickness = new Thickness(1);
+        caption = new TextBlock { Text = string.IsNullOrWhiteSpace(spec.Title) ? spec.Type + ": " + string.Join(", ", spec.Variables.Select(Short)) : spec.Title,
+            FontWeight = FontWeights.SemiBold, FontSize = 11.5, Margin = new Thickness(6, 3, 6, 3), TextTrimming = TextTrimming.CharacterEllipsis };
+        MouseLeftButtonDown += (_, _) => Selected?.Invoke(this);
+    }
+
+    public bool IsSelected { set => BorderBrush = value ? Ui.Accent : Ui.Line; }
+
+    protected void SetBody(UIElement body)
+    {
+        var dock = new DockPanel();
+        var header = new Border { Background = Ui.PaneHeader, Child = caption };
+        DockPanel.SetDock(header, Dock.Top);
+        dock.Children.Add(header);
+        dock.Children.Add(body);
+        Child = dock;
+    }
+
+    protected static string Short(string path) => path[(path.LastIndexOf('/') + 1)..];
+    protected Variable Var(int i = 0) => Bench.Variables[Spec.Variables[i]];
+    protected static string Format(Variable v, double value) => v.Path == "ACC/Mode" ? VariableRegistry.ModeName(value) : Ui.Num(value, Math.Abs(value) >= 100 ? "0.0" : "0.###");
+
+    public virtual void OnStep() { }
+    public abstract void Refresh();
+    public virtual void Clear() { }
+
+    public static Instrument Create(Bench bench, InstrumentSpec spec)
+    {
+        foreach (var v in spec.Variables)
+            if (!bench.Variables.Contains(v)) throw new KeyNotFoundException($"Variable '{v}' does not exist.");
+        bool writable = bench.Variables[spec.Variables[0]].Writable;
+        return spec.Type switch
+        {
+            "Time Plotter" => new TimePlotter(bench, spec),
+            "Gauge" => new Gauge(bench, spec),
+            "Slider" when writable => new SliderInstrument(bench, spec),
+            "Check Button" when writable => new CheckInstrument(bench, spec),
+            "Lamp" => new Lamp(bench, spec),
+            _ => new Display(bench, spec)
+        };
+    }
+}
+
+/// <summary>Scrolling time plotter (10 s window), up to four signals with a shared auto-scaled axis.</summary>
+internal sealed class TimePlotter : Instrument
+{
+    const double Window = 10, W = 470, H = 170, Left = 46, Bottom = 22;
+    readonly List<(double T, double[] V)> history = new();
+    readonly Canvas canvas = new() { Width = W, Height = H, ClipToBounds = true, Background = Ui.Brush("#FBFCFD") };
+    readonly Polyline[] lines;
+    readonly TextBlock[] legend;
+    readonly TextBlock yMax = new() { FontSize = 10, Foreground = Ui.Muted }, yMin = new() { FontSize = 10, Foreground = Ui.Muted }, xLabel = new() { FontSize = 10, Foreground = Ui.Muted };
+
+    public TimePlotter(Bench bench, InstrumentSpec spec) : base(bench, spec, W + 12, H + 62)
+    {
+        int n = Math.Min(4, spec.Variables.Count);
+        lines = new Polyline[n]; legend = new TextBlock[n];
+        for (int y = 0; y <= 4; y++)
+            canvas.Children.Add(new Line { X1 = Left, X2 = W - 6, Y1 = 6 + y * (H - Bottom - 6) / 4, Y2 = 6 + y * (H - Bottom - 6) / 4, Stroke = Ui.Brush("#E3E8EE") });
+        for (int x = 0; x <= 5; x++)
+            canvas.Children.Add(new Line { X1 = Left + x * (W - 6 - Left) / 5, X2 = Left + x * (W - 6 - Left) / 5, Y1 = 6, Y2 = H - Bottom, Stroke = Ui.Brush("#EEF1F4") });
+        Canvas.SetLeft(yMax, 2); Canvas.SetTop(yMax, 0); Canvas.SetLeft(yMin, 2); Canvas.SetTop(yMin, H - Bottom - 12);
+        Canvas.SetLeft(xLabel, Left); Canvas.SetTop(xLabel, H - Bottom + 4);
+        canvas.Children.Add(yMax); canvas.Children.Add(yMin); canvas.Children.Add(xLabel);
+        var legendPanel = new WrapPanel { Margin = new Thickness(6, 0, 6, 2) };
+        for (int i = 0; i < n; i++)
+        {
+            lines[i] = new Polyline { Stroke = Ui.Series[i], StrokeThickness = 1.6 };
+            canvas.Children.Add(lines[i]);
+            legend[i] = new TextBlock { Foreground = Ui.Series[i], FontSize = 11, Margin = new Thickness(0, 0, 12, 0) };
+            legendPanel.Children.Add(legend[i]);
+        }
+        var stack = new DockPanel();
+        DockPanel.SetDock(legendPanel, Dock.Bottom);
+        stack.Children.Add(legendPanel);
+        stack.Children.Add(canvas);
+        SetBody(stack);
+    }
+
+    public override void OnStep()
+    {
+        var values = new double[lines.Length];
+        for (int i = 0; i < lines.Length; i++) values[i] = Var(i).Read();
+        double t = Bench.Time;
+        if (history.Count > 0 && t < history[^1].T) history.Clear();
+        history.Add((t, values));
+        while (history.Count > 0 && history[0].T < t - Window) history.RemoveAt(0);
+    }
+
+    public override void Clear() { history.Clear(); OnStep(); Refresh(); }
+
+    public override void Refresh()
+    {
+        if (history.Count == 0) OnStep();
+        double min = double.MaxValue, max = double.MinValue;
+        foreach (var h in history) foreach (var v in h.V) { min = Math.Min(min, v); max = Math.Max(max, v); }
+        if (max - min < 1e-6) { max += 1; min -= 1; }
+        double pad = (max - min) * 0.08; max += pad; min -= pad;
+        double t1 = history[^1].T, t0 = Math.Max(0, t1 - Window);
+        if (t1 - t0 < Window) t1 = t0 + Window;
+        for (int i = 0; i < lines.Length; i++)
+        {
+            var pts = new PointCollection(history.Count);
+            foreach (var h in history)
+                pts.Add(new Point(Left + (W - 6 - Left) * (h.T - t0) / (t1 - t0), 6 + (H - Bottom - 6) * (1 - (h.V[i] - min) / (max - min))));
+            lines[i].Points = pts;
+            var v = Var(i);
+            legend[i].Text = $"■ {Short(v.Path)} = {Format(v, history[^1].V[i])} {v.Unit}";
+        }
+        yMax.Text = Ui.Num(max, "0.#"); yMin.Text = Ui.Num(min, "0.#");
+        xLabel.Text = $"{t0:F1} s … {t1:F1} s";
+    }
+}
+
+internal sealed class Display : Instrument
+{
+    readonly TextBlock value = new() { FontSize = 26, FontWeight = FontWeights.SemiBold, Margin = new Thickness(10, 4, 10, 0) };
+    readonly TextBlock unit = new() { Foreground = Ui.Muted, Margin = new Thickness(10, 0, 10, 4) };
+    public Display(Bench bench, InstrumentSpec spec) : base(bench, spec, 180, 96)
+    {
+        var s = new StackPanel(); s.Children.Add(value); s.Children.Add(unit); SetBody(s);
+        unit.Text = $"{Var().Unit}  ·  {Var().Path}";
+    }
+    public override void Refresh() => value.Text = Format(Var(), Var().Read());
+}
+
+/// <summary>Semicircular gauge from the variable's minimum to maximum.</summary>
+internal sealed class Gauge : Instrument
+{
+    readonly Line needle = new() { Stroke = Ui.Fail, StrokeThickness = 2.5, X1 = 90, Y1 = 92 };
+    readonly TextBlock value = new() { FontSize = 15, FontWeight = FontWeights.SemiBold };
+    public Gauge(Bench bench, InstrumentSpec spec) : base(bench, spec, 200, 160)
+    {
+        var c = new Canvas { Width = 180, Height = 112 };
+        var arc = new Path { Stroke = Ui.Line, StrokeThickness = 8, Data = Geometry.Parse("M 20,92 A 70,70 0 0 1 160,92") };
+        c.Children.Add(arc);
+        var v = Var();
+        for (int i = 0; i <= 4; i++)
+        {
+            double a = Math.PI * (1 - i / 4.0);
+            var tick = new TextBlock { Text = Ui.Num(v.Min + (v.Max - v.Min) * i / 4, "0"), FontSize = 9, Foreground = Ui.Muted };
+            Canvas.SetLeft(tick, 84 + 84 * Math.Cos(a) - 8); Canvas.SetTop(tick, 88 - 84 * Math.Sin(a) - 6);
+            c.Children.Add(tick);
+        }
+        c.Children.Add(needle);
+        Canvas.SetLeft(value, 62); Canvas.SetTop(value, 72);
+        c.Children.Add(value);
+        var s = new StackPanel(); s.Children.Add(c);
+        s.Children.Add(new TextBlock { Text = v.Unit, HorizontalAlignment = HorizontalAlignment.Center, Foreground = Ui.Muted });
+        SetBody(s);
+    }
+    public override void Refresh()
+    {
+        var v = Var(); double x = v.Read();
+        double f = Math.Clamp((x - v.Min) / (v.Max - v.Min), 0, 1), a = Math.PI * (1 - f);
+        needle.X2 = 90 + 62 * Math.Cos(a); needle.Y2 = 92 - 62 * Math.Sin(a);
+        value.Text = Ui.Num(x, "0.0");
+    }
+}
+
+/// <summary>Writes the variable through the variable port while dragging (online calibration/stimulation).</summary>
+internal sealed class SliderInstrument : Instrument
+{
+    readonly Slider slider = new() { Margin = new Thickness(10, 8, 10, 2) };
+    readonly TextBlock value = new() { Margin = new Thickness(10, 0, 10, 4) };
+    bool updating;
+    public SliderInstrument(Bench bench, InstrumentSpec spec) : base(bench, spec, 240, 96)
+    {
+        var v = Var();
+        slider.Minimum = v.Min; slider.Maximum = Math.Min(v.Max, v.Unit == "km/h" ? 160 : v.Max);
+        slider.ValueChanged += (_, e) => { if (!updating) Ui.Safe(() => v.Write(e.NewValue)); };
+        var s = new StackPanel(); s.Children.Add(slider); s.Children.Add(value); SetBody(s);
+    }
+    public override void Refresh()
+    {
+        var v = Var(); double x = v.Read();
+        updating = true; slider.Value = Math.Clamp(x, slider.Minimum, slider.Maximum); updating = false;
+        value.Text = $"{Ui.Num(x, "0.0")} {v.Unit}";
+    }
+}
+
+internal sealed class CheckInstrument : Instrument
+{
+    readonly CheckBox box = new() { Margin = new Thickness(10, 10, 10, 4), VerticalContentAlignment = VerticalAlignment.Center };
+    bool updating;
+    public CheckInstrument(Bench bench, InstrumentSpec spec) : base(bench, spec, 200, 76)
+    {
+        box.Content = Short(spec.Variables[0]);
+        box.Checked += (_, _) => { if (!updating) Ui.Safe(() => Var().Write(1)); };
+        box.Unchecked += (_, _) => { if (!updating) Ui.Safe(() => Var().Write(0)); };
+        SetBody(box);
+    }
+    public override void Refresh() { updating = true; box.IsChecked = Var().Read() >= 0.5; updating = false; }
+}
+
+internal sealed class Lamp : Instrument
+{
+    readonly Ellipse lamp = new() { Width = 26, Height = 26, Stroke = Ui.Line, Margin = new Thickness(10, 8, 10, 8) };
+    readonly TextBlock state = new() { VerticalAlignment = VerticalAlignment.Center };
+    public Lamp(Bench bench, InstrumentSpec spec) : base(bench, spec, 180, 76)
+    {
+        var s = new StackPanel { Orientation = Orientation.Horizontal }; s.Children.Add(lamp); s.Children.Add(state); SetBody(s);
+    }
+    public override void Refresh()
+    {
+        bool on = Var().Read() >= 0.5;
+        lamp.Fill = on ? Ui.Fail : Ui.Brush("#E0E4E8");
+        state.Text = on ? "ON" : "off";
+    }
+}

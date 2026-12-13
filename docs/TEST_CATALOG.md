@@ -1,30 +1,86 @@
-# Virtual regression test catalog
+# Regression test catalog
 
-These tests validate only the simplified in-process model. They do not establish ISO 26262 compliance, OEM requirements coverage, sensor performance or hardware readiness.
+These tests validate the simplified in-process model and the toolchain layer around it. They do not establish ISO 26262 compliance, OEM requirements coverage, sensor performance or hardware readiness.
 
-| ID | Setup and action | Implemented pass condition |
-|---|---|---|
-| SIM-001 | Default model; run 500 steps | Virtual time equals 10 s within 1e-8 s |
-| ACC-001 | Default model; run 500 steps | Ego speed below 22.22 m/s and gap positive |
-| AEB-001 | Reset to ego 20 m/s, lead 0 m/s, gap 10 m, set speed 20 m/s; run one step | Mode AEB demo and acceleration exactly -6 m/s² |
-| FI-001 | Default model; step once, invalidate radar, step again | Radar invalid, acceleration zero, mode Radar unavailable |
-| FI-002 | Default model; invalidate radar and step, restore radar and step | Radar valid and mode ACC |
-| CFG-001 | Reset with gap -1 m | ArgumentOutOfRangeException thrown |
-| SIM-002 | Step from defaults, reset, step again | First and second Sample records equal |
+## Model and toolchain tests (45)
 
-## Execution and evidence
+Run on any OS with the .NET 10 SDK:
+
 ```powershell
 dotnet run --project tests/Hil.SmokeTests/Hil.SmokeTests.csproj -c Release -- results.csv
 ```
 
-CSV fields: id, name, result, evidence. A result is PASS or FAIL. Exceptions within individual tests are captured as failed evidence. GitHub Actions runs the console test and attempts to upload the CSV artifact even if the test step fails.
+Exit code 0 means every test passed. CSV fields: id, name, result (PASS/FAIL), evidence. Exceptions inside a test are captured as failed evidence. CI runs the suite on every push and uploads `results.csv`.
 
-## Example expected CSV (illustrative, not a measured report)
-```csv
-id,name,result,evidence
-"SIM-001","Fixed virtual time",PASS,"time=10.000000 s"
+| ID | Test | Evidence from the last verified run |
+|---|---|---|
+| SIM-001 | Fixed virtual time | time=10.000000 s |
+| ACC-001 | Following response | speed=13.919 m/s; gap=23.883 m |
+| AEB-001 | Toy model TTC threshold | mode=AEB demo; accel=-6 m/s^2 |
+| FI-001 | Radar loss fallback | Radar unavailable |
+| FI-002 | Radar recovery | ACC |
+| CFG-001 | Reject invalid scenario | Invalid gap rejected |
+| SIM-002 | Repeatable reset | First sample equality after reset |
+| MOT-001 | Ego travel integration | travel=0.443800 m; expected=0.443800 m |
+| MOT-002 | Travel reset and repeatability | travel=38.679605 m; reset=True |
+| MOT-003 | Gap changes consistently with travel | gap=39.834000 m; expected=39.834000 m |
+| MOT-004 | Timed pedestrian crossing | before=(-4, -25); middle=(0, -25); after=(4, -25) |
+| MOT-005 | Signal and trajectory composition | pose=(0, -30.4) |
+| MOT-006 | Trajectory reset and invalid input | Reset pose restored; invalid duration rejected |
+| PAR-001 | Reference calibration equals original model; invalid parameter rejected | defaults match; AebTtc=-1 rejected |
+| COL-001 | Collision detected and latched (100 km/h, stopped vehicle) | collision=True; impact=34.56 km/h; with=Lead vehicle |
+| COL-002 | Stop without contact from 50 km/h | speed=0.025 m/s; gap=3.045 m |
+| TRF-001 | Pedestrian crossing triggers AEB without contact | AEB=True on 'Pedestrian'; collision=False |
+| TRF-002 | Object outside the ego path is ignored by the radar | target=Lead vehicle; mode=ACC |
+| SCN-001 | Lead maneuver ramps at the configured deceleration | lead 100.008 → 85.608 km/h in 1 s |
+| SCN-002 | All built-in scenarios survive JSON round trip and validation | 8 scenarios |
+| SCN-003 | Invalid scenario rejected | negative accel rejected |
+| VAR-001 | Variable access: calibration write, read-only and range protection | 28 variables; write=True; readOnly=True; range=True |
+| REC-001 | Recorder raster and CSV export | samples=11; channels=8 |
+| MDF-001 | MF4 export structure (ID, HD, DG/CG/CN, DT size) | 10096 bytes; DT=7296 (expected 7296) |
+| DBC-001 | Sample DBC parses messages, signals and cycle times | messages=3; signals=9; cycles=20/20/100 |
+| CAN-001 | Intel and Motorola bit layout | intel=34 12; motorola=12 34 |
+| CAN-002 | Signed scaling round trip and saturation | relSpeed=-12.34; distance saturated=655.35 |
+| RBS-001 | Restbus transmits at GenMsgCycleTime | RDR_Object=50; ACC_Status=10 |
+| RBS-002 | Radar message loss: COM timeout substitutes invalid, then recovers | invalid at 5.08 s; valid again at 8.02 s |
+| RBS-003 | Bus manipulation of RDR_ObjValid reaches the ACC | forced: Radar unavailable; released: ACC |
+| ASC-001 | Trace exports in Vector ASC format | 0.000000 1  300             Tx   d 8 A0 0F 41 03 01 00 00 00 |
+| AUT-TC_ACC_Following | Built-in sequence: ACC settles behind a slower lead vehicle without contact. | 7 blocks; 25 s virtual |
+| AUT-TC_ACC_LeadBraking | Built-in sequence: Lead brakes to 30 km/h at 4 m/s² and recovers; no contact, gap stays above 5 m. | 4 blocks; 30 s virtual |
+| AUT-TC_AEB_StoppedVehicle_50kph | Built-in sequence: AEB/ACC stop before a stationary vehicle from 50 km/h. | 5 blocks; 14.82 s virtual |
+| AUT-TC_AEB_Limit_100kph | Built-in sequence: Documents the AEB design limit: a collision is expected from 100 km/h (closing speed above ~65 km/h). | 4 blocks; 3.98 s virtual |
+| AUT-TC_FI_RadarDropout | Built-in sequence: Radar invalid 5–8 s: controller degrades to zero request and recovers afterwards. | 6 blocks; 8.02 s virtual |
+| AUT-TC_BUS_RadarTimeout | Built-in sequence: RDR_Object not sent 5–8 s: COM timeout (60 ms) substitutes invalid; recovers when frames return. | 6 blocks; 8.1 s virtual |
+| AUT-TC_AEB_Pedestrian | Built-in sequence: AEB brakes for a crossing pedestrian; no contact. | 4 blocks; 10.06 s virtual |
+| AUT-TC_ACC_CutIn | Built-in sequence: A slower car cuts in 25 m ahead; ACC/AEB adapt without contact. | 4 blocks; 20 s virtual |
+| AUT-TC_CAL_TimeGap | Built-in sequence: Calibration: a larger time gap gives a larger steady-state gap. | 5 blocks; 40 s virtual |
+| AUT-002 | Failed checks and errors are reported, not hidden | fail=Failed; error=Error after 1 block |
+| AUT-003 | Sequence JSON round trip and HTML report | 9 sequences; report 17306 chars |
+| CFG-002 | Default signal chain has no conflicts and builds | 1 info; ACC_VirtualBench.rta |
+| CFG-003 | Conflicts block the build (resource clash, direction mismatch) | 2 errors |
+| PRJ-001 | Project file round trip and apply to platform | 22174 chars; scenario=Cut-in |
+
+Groups: SIM/ACC/AEB/FI/CFG-001/MOT — original model tests (unchanged). PAR calibration · COL collision · TRF traffic · SCN scenarios · VAR variable access · REC/MDF recorder and MF4 · DBC/CAN/RBS/ASC bus · AUT automation sequences · CFG-002/003 signal chain · PRJ project file.
+
+## Windows GUI smoke test
+
+```powershell
+dotnet run --project tests/Hil.UiSmoke/Hil.UiSmoke.csproj -c Release -- screenshots
 ```
-Numeric formatting can depend on the runtime culture. Inspect actual results instead of treating this sample as a test record.
 
-## Missing coverage
-Boundary and non-finite inputs across each parameter, long-duration behavior, virtual time versus wall time, collision and sensor model validity, UI command and binding tests, CAN communication and diagnostic timeout/recovery, hardware safe states, scheduler jitter and end-to-end latency. Add separate requirements and test IDs when those functions are implemented.
+Opens the real workbench window, runs the platform for 4 s, then visits every workspace and runs its self-check:
+
+| Workspace | Self-check |
+|---|---|
+| Configuration | Build the default application; inject a resource conflict and confirm it is reported; restore |
+| Measurement | Add an instrument from the Variable Browser, calibrate TimeGap, record 2 s at 100 ms, export MF4 |
+| Automation | Execute all sequences (all must pass); build a failing sequence and confirm it fails; write the HTML report |
+| Scenario | Download 'Pedestrian crossing' and run it; reject an invalid gap; restore the default scenario |
+| Motion | Load the crossing scenario, confirm the model object is rendered and AEB is active |
+| Bus Manager | Force RDR_ObjValid = 0 (ACC loses radar), switch RDR_Object off (timeout detected), apply mappings, export ASC |
+
+The test fails on any exception, on a WPF data-binding error, or if the simulation does not advance. It saves one PNG per workspace (CI artifact `ui-screenshots`).
+
+## Not covered
+
+Hardware I/O, real-time timing and jitter, CAN FD and ARXML, multiplexed signals, pixel-level visual regression, user interaction timing (drag and drop, typing). Manual GUI checks remain listed in USER_GUIDE.md.

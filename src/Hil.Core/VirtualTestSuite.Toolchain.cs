@@ -1,0 +1,223 @@
+using System.Globalization;
+using System.Text;
+using Hil.Core.Bus;
+
+namespace Hil.Core;
+
+// Regression tests for the dSPACE-style toolchain layer: calibration, collision, traffic, scenarios,
+// variable access, recorder/MF4, DBC/CAN codec, restbus, automation, signal chain and project files.
+public static partial class VirtualTestSuite
+{
+    static string F(double v) => v.ToString("0.###", CultureInfo.InvariantCulture);
+
+    static void AddToolchainTests(Action<string, string, Func<(bool, string)>> Test)
+    {
+        Test("PAR-001", "Reference calibration equals original model; invalid parameter rejected", () =>
+        {
+            var s = new Simulation();
+            bool same = s.Parameters == new ModelParameters();
+            try { s.Parameters = s.Parameters with { AebTtc = -1 }; return (false, "Negative TTC accepted"); }
+            catch (ArgumentOutOfRangeException) { return (same, "defaults match; AebTtc=-1 rejected"); }
+        });
+        Test("COL-001", "Collision detected and latched (100 km/h, stopped vehicle)", () =>
+        {
+            var b = new Bench(); b.LoadScenario(Scenario("Stopped vehicle 100 km/h")); b.Run(15);
+            var c = b.Model.Current;
+            return (c.Collision && c.Mode == Simulation.ModeCollision && b.Model.ImpactSpeed > 0 && c.EgoSpeed == 0 && c.Gap == 0,
+                $"collision={c.Collision}; impact={F(b.Model.ImpactSpeed * 3.6)} km/h; with={b.Model.CollisionWith}");
+        });
+        Test("COL-002", "Stop without contact from 50 km/h", () =>
+        {
+            var b = new Bench(); b.LoadScenario(Scenario("Stopped vehicle 50 km/h")); b.Run(15);
+            var c = b.Model.Current;
+            return (!c.Collision && c.EgoSpeed < 0.1 && c.Gap > 0, $"speed={F(c.EgoSpeed)} m/s; gap={F(c.Gap)} m");
+        });
+        Test("TRF-001", "Pedestrian crossing triggers AEB without contact", () =>
+        {
+            var b = new Bench(); b.LoadScenario(Scenario("Pedestrian crossing"));
+            bool aeb = false; string target = "";
+            for (int i = 0; i < 750; i++) { var x = b.Step(); if (x.Mode == Simulation.ModeAeb && !aeb) { aeb = true; target = x.Target; } }
+            return (aeb && target == "Pedestrian" && !b.Model.Collided, $"AEB={aeb} on '{target}'; collision={b.Model.Collided}");
+        });
+        Test("TRF-002", "Object outside the ego path is ignored by the radar", () =>
+        {
+            var s = new Simulation();
+            s.Traffic.Add(new TrafficObject("Parked car", "Car", 10, 3.6, 0));
+            var x = s.Step();
+            return (x.Target == "Lead vehicle" && x.Mode == Simulation.ModeAcc, $"target={x.Target}; mode={x.Mode}");
+        });
+        Test("SCN-001", "Lead maneuver ramps at the configured deceleration", () =>
+        {
+            var b = new Bench(); b.LoadScenario(Scenario("Lead vehicle brakes"));
+            b.Run(5); double v0 = b.Model.LeadSpeed; b.Run(1); double v1 = b.Model.LeadSpeed;
+            return (Math.Abs(v0 - v1 - 4) < 0.03, $"lead {F(v0 * 3.6)} → {F(v1 * 3.6)} km/h in 1 s");
+        });
+        Test("SCN-002", "All built-in scenarios survive JSON round trip and validation", () =>
+        {
+            foreach (var s in ScenarioLibrary.BuiltIn())
+            {
+                var json = ScenarioDefinition.ToJson(s);
+                if (ScenarioDefinition.ToJson(ScenarioDefinition.FromJson(json)) != json) return (false, s.Name);
+            }
+            return (true, $"{ScenarioLibrary.BuiltIn().Count} scenarios");
+        });
+        Test("SCN-003", "Invalid scenario rejected", () =>
+        {
+            var s = ScenarioLibrary.Default.Clone(); s.LeadProfile.Add(new SpeedSegment(1, 50, -2));
+            try { s.Validate(); return (false, "negative accel accepted"); } catch (ArgumentOutOfRangeException) { return (true, "negative accel rejected"); }
+        });
+        Test("VAR-001", "Variable access: calibration write, read-only and range protection", () =>
+        {
+            var b = new Bench();
+            b.Variables.Write("Parameters/TimeGap", 2);
+            bool written = b.Model.Parameters.TimeGap == 2;
+            bool ro = Throws<InvalidOperationException>(() => b.Variables.Write("Plant/EgoSpeed", 10));
+            bool range = Throws<ArgumentOutOfRangeException>(() => b.Variables.Write("ACC/SetSpeed", 999));
+            bool unknown = Throws<KeyNotFoundException>(() => b.Variables.Read("Nope/Nothing"));
+            return (written && ro && range && unknown, $"{b.Variables.All.Count} variables; write={written}; readOnly={ro}; range={range}");
+        });
+        Test("REC-001", "Recorder raster and CSV export", () =>
+        {
+            var b = new Bench(); b.Recorder.Downsample = 5; b.Recorder.Start(); b.Run(1); var r = b.Recorder.Stop();
+            var csv = r.ToCsv();
+            return (r.SampleCount == 11 && Math.Abs(r.Time[^1] - 1) < 1e-9 && csv.StartsWith("time[s],\"Plant/EgoSpeed [km/h]\"", StringComparison.Ordinal),
+                $"samples={r.SampleCount}; channels={r.Channels.Count}");
+        });
+        Test("MDF-001", "MF4 export structure (ID, HD, DG/CG/CN, DT size)", () =>
+        {
+            var b = new Bench(); b.Recorder.Start(); b.Run(2); var r = b.Recorder.Stop();
+            var bytes = r.ToMf4();
+            string id = Encoding.ASCII.GetString(bytes, 0, 16);
+            int dt = IndexOf(bytes, "##DT"u8.ToArray());
+            long dtLen = dt < 0 ? 0 : BitConverter.ToInt64(bytes, dt + 8);
+            long expected = 24 + (long)r.SampleCount * 8 * (r.Channels.Count + 1);
+            return (id == "MDF     4.10    " && BitConverter.ToUInt16(bytes, 28) == 410 && dtLen == expected && IndexOf(bytes, "##HD"u8.ToArray()) == 64,
+                $"{bytes.Length} bytes; DT={dtLen} (expected {expected})");
+        });
+        Test("DBC-001", "Sample DBC parses messages, signals and cycle times", () =>
+        {
+            var db = DbcDatabase.Parse(DbcDatabase.SampleDbc);
+            var cycles = string.Join("/", db.Messages.Select(m => m.CycleTimeMs));
+            var esp = db.FindSignal("ESP_VehSpeed");
+            return (db.Messages.Count == 3 && db.AllSignals.Count() == 9 && cycles == "20/20/100" && esp?.Order == ByteOrder.Motorola && db.Nodes.Count == 3,
+                $"messages={db.Messages.Count}; signals={db.AllSignals.Count()}; cycles={cycles}");
+        });
+        Test("CAN-001", "Intel and Motorola bit layout", () =>
+        {
+            var intel = new DbcSignal("I", 0, 16, ByteOrder.Intel, false, 1, 0, 0, 65535, "", Array.Empty<string>());
+            var moto = new DbcSignal("M", 7, 16, ByteOrder.Motorola, false, 1, 0, 0, 65535, "", Array.Empty<string>());
+            var a = new byte[8]; CanCodec.Encode(a, intel, 0x1234);
+            var m = new byte[8]; CanCodec.Encode(m, moto, 0x1234);
+            bool ok = a[0] == 0x34 && a[1] == 0x12 && m[0] == 0x12 && m[1] == 0x34 && CanCodec.Decode(a, intel) == 0x1234 && CanCodec.Decode(m, moto) == 0x1234;
+            return (ok, $"intel={a[0]:X2} {a[1]:X2}; motorola={m[0]:X2} {m[1]:X2}");
+        });
+        Test("CAN-002", "Signed scaling round trip and saturation", () =>
+        {
+            var db = DbcDatabase.Parse(DbcDatabase.SampleDbc);
+            var rel = db.FindSignal("RDR_ObjRelSpeed")!; var dist = db.FindSignal("RDR_ObjDistance")!;
+            var d = new byte[8];
+            CanCodec.Encode(d, rel, -12.34); double back = CanCodec.Decode(d, rel);
+            CanCodec.Encode(d, dist, 9999); double sat = CanCodec.Decode(d, dist);
+            return (Math.Abs(back + 12.34) < 1e-9 && Math.Abs(sat - 655.35) < 1e-9 && Math.Abs(CanCodec.Decode(d, rel) + 12.34) < 1e-9,
+                $"relSpeed={F(back)}; distance saturated={F(sat)}");
+        });
+        Test("RBS-001", "Restbus transmits at GenMsgCycleTime", () =>
+        {
+            var b = new Bench(); b.Run(1);
+            int rdr = b.Bus.Trace.Count(f => f.Name == "RDR_Object"), acc = b.Bus.Trace.Count(f => f.Name == "ACC_Status");
+            var last = b.Bus.Trace.Last(f => f.Name == "RDR_Object");
+            return (rdr == 50 && acc == 10 && last.Decoded.Contains("RDR_ObjValid=1", StringComparison.Ordinal), $"RDR_Object={rdr}; ACC_Status={acc}");
+        });
+        Test("RBS-002", "Radar message loss: COM timeout substitutes invalid, then recovers", () =>
+        {
+            var b = new Bench(); b.LoadScenario(Scenario("Radar CAN message loss"));
+            double invalidAt = -1, recoveredAt = -1;
+            for (int i = 0; i < 500; i++)
+            {
+                b.Step();
+                bool valid = b.Variables.Read("ACC/RadarValidIn") >= 0.5;
+                if (!valid && invalidAt < 0) invalidAt = b.Time;
+                if (valid && invalidAt > 0 && recoveredAt < 0) recoveredAt = b.Time;
+            }
+            return (invalidAt > 5.05 && invalidAt < 5.12 && recoveredAt > 7.99 && recoveredAt < 8.05, $"invalid at {F(invalidAt)} s; valid again at {F(recoveredAt)} s");
+        });
+        Test("RBS-003", "Bus manipulation of RDR_ObjValid reaches the ACC", () =>
+        {
+            var b = new Bench(); b.Run(1); b.Bus.Overrides["RDR_ObjValid"] = 0; b.Run(0.2);
+            string mode = b.Model.Current.Mode; b.Bus.Overrides.Clear(); b.Run(0.2);
+            return (mode == Simulation.ModeRadarLost && b.Model.Current.Mode == Simulation.ModeAcc, $"forced: {mode}; released: {b.Model.Current.Mode}");
+        });
+        Test("ASC-001", "Trace exports in Vector ASC format", () =>
+        {
+            var b = new Bench(); b.Run(0.1);
+            var lines = b.Bus.ExportAsc(new DateTime(2026, 12, 13, 7, 0, 0)).Split('\n');
+            var frame = lines.FirstOrDefault(l => l.Contains(" 300 ", StringComparison.Ordinal)) ?? "";
+            return (lines[0].StartsWith("date ", StringComparison.Ordinal) && lines[1] == "base hex  timestamps absolute" && frame.Contains("Tx   d 8", StringComparison.Ordinal),
+                frame.Trim());
+        });
+        foreach (var seq in SequenceRunner.BuiltIn())
+            Test("AUT-" + seq.Name, "Built-in sequence: " + seq.Description, () =>
+            {
+                var r = SequenceRunner.Run(seq);
+                var bad = r.Blocks.FirstOrDefault(x => x.Verdict is Verdict.Failed or Verdict.Error);
+                return (r.Verdict == Verdict.Passed, bad is null ? $"{r.Blocks.Count} blocks; {F(r.VirtualDuration)} s virtual" : $"{bad.Block}: {bad.Evidence}");
+            });
+        Test("AUT-002", "Failed checks and errors are reported, not hidden", () =>
+        {
+            var fail = SequenceRunner.Run(new TestSequence { Name = "f", Blocks = { new() { Kind = BlockKind.Check, Variable = "Plant/EgoSpeed", Operator = ">", Value = 500 } } });
+            var err = SequenceRunner.Run(new TestSequence { Name = "e", Blocks = { new() { Kind = BlockKind.Check, Variable = "No/Such", Operator = ">", Value = 0 }, new() { Kind = BlockKind.Wait, Time = 1 } } });
+            return (fail.Verdict == Verdict.Failed && err.Verdict == Verdict.Error && err.Blocks.Count == 1, $"fail={fail.Verdict}; error={err.Verdict} after {err.Blocks.Count} block");
+        });
+        Test("AUT-003", "Sequence JSON round trip and HTML report", () =>
+        {
+            var json = SequenceRunner.ToJson(SequenceRunner.BuiltIn());
+            var back = SequenceRunner.FromJson(json);
+            var report = SequenceRunner.HtmlReport(new[] { SequenceRunner.Run(back[0]) });
+            return (SequenceRunner.ToJson(back) == json && report.Contains("Passed", StringComparison.Ordinal) && report.Contains("<svg", StringComparison.Ordinal),
+                $"{back.Count} sequences; report {report.Length} chars");
+        });
+        Test("CFG-002", "Default signal chain has no conflicts and builds", () =>
+        {
+            var chain = SignalChainProject.Default(); var b = new Bench();
+            var conflicts = chain.Validate(b.Variables); var build = chain.Build(b.Variables);
+            return (!conflicts.Any(c => c.Severity is "Error" or "Warning") && build.Success, $"{conflicts.Count} info; {build.ApplicationFile}");
+        });
+        Test("CFG-003", "Conflicts block the build (resource clash, direction mismatch)", () =>
+        {
+            var chain = SignalChainProject.Default();
+            chain.Functions[2].Resource = "AI 1";
+            chain.Functions.Add(new FunctionBlock { Name = "Extra AI", Type = "Voltage In", Direction = "In", Resource = "AI 1", ModelPort = "AccelRequest_Out", DevicePin = "Driver controls/Main_Switch" });
+            var conflicts = chain.Validate(new Bench().Variables);
+            bool clash = conflicts.Any(c => c.Message.Contains("several functions", StringComparison.Ordinal));
+            bool dir = conflicts.Any(c => c.Message.StartsWith("Direction mismatch", StringComparison.Ordinal));
+            return (clash && dir && !chain.Build(new Bench().Variables).Success, $"{conflicts.Count(c => c.Severity == "Error")} errors");
+        });
+        Test("PRJ-001", "Project file round trip and apply to platform", () =>
+        {
+            var p = new HilProject { ActiveScenario = "Cut-in" };
+            p.Calibration = p.Calibration with { TimeGap = 2 };
+            var json = p.ToJson(); var back = HilProject.FromJson(json);
+            var b = new Bench(); back.ApplyTo(b);
+            return (back.ToJson() == json && b.Scenario.Name == "Cut-in" && b.Model.Parameters.TimeGap == 2 && b.Model.Traffic.Count == 1,
+                $"{json.Length} chars; scenario={b.Scenario.Name}");
+        });
+    }
+
+    static ScenarioDefinition Scenario(string name) => ScenarioLibrary.BuiltIn().First(s => s.Name == name);
+
+    static bool Throws<T>(Action action) where T : Exception
+    {
+        try { action(); return false; } catch (T) { return true; }
+    }
+
+    static int IndexOf(byte[] data, byte[] pattern)
+    {
+        for (int i = 0; i <= data.Length - pattern.Length; i++)
+        {
+            int j = 0;
+            while (j < pattern.Length && data[i + j] == pattern[j]) j++;
+            if (j == pattern.Length) return i;
+        }
+        return -1;
+    }
+}

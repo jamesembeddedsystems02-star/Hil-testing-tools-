@@ -28,7 +28,13 @@ public sealed class AutomationView : UserControl, ISelfCheck
     readonly DataGrid regression = Ui.Table();
     readonly TextBlock resultSummary = Ui.Label("No results yet", 12);
     readonly TabControl resultTabs = new();
-    readonly Dictionary<string, SequenceResult> results = new();
+    readonly CheckBox includeLiveBusManipulations = new()
+    {
+        Content = "Include live Bus Manager manipulations",
+        ToolTip = "Off by default. Turn on to include current signal overrides and disabled messages when executing. Changes invalidate evidence that used a different run setup.",
+        Margin = new Thickness(4, 5, 4, 2)
+    };
+    readonly Dictionary<TestSequence, SequenceResult> results = new();
     TestSequence? current;
     readonly StackPanel builderFlowEnds = new();
 
@@ -87,6 +93,9 @@ public sealed class AutomationView : UserControl, ISelfCheck
         builderHeader.Children.Add(sequenceTitle);
         builderHeader.Children.Add(Ui.Form(("Name", sequenceName), ("Description", sequenceDescription)));
         builderHeader.Children.Add(Ui.Small("Apply name/description", ApplySequenceHeader));
+        builderHeader.Children.Add(includeLiveBusManipulations);
+        includeLiveBusManipulations.Checked += (_, _) => { if (vm is not null) RefreshVerdicts(); };
+        includeLiveBusManipulations.Unchecked += (_, _) => { if (vm is not null) RefreshVerdicts(); };
         var centre = new DockPanel();
         DockPanel.SetDock(builderHeader, Dock.Top);
         centre.Children.Add(builderHeader);
@@ -105,6 +114,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
             "Check while: condition held for Time. Load scenario: downloads and resets the offline platform.", 11, color: Ui.Muted));
 
         blockResults.Columns.Add(Ui.TextColumn("#", nameof(BlockResult.Number), 0.3));
+        blockResults.Columns.Add(Ui.TextColumn("Phase", nameof(BlockResult.Phase), 0.45));
         blockResults.Columns.Add(Ui.TextColumn("Block", nameof(BlockResult.Block), 2.2));
         blockResults.Columns.Add(Ui.TextColumn("Verdict", nameof(BlockResult.Verdict), 0.6));
         blockResults.Columns.Add(Ui.TextColumn("t [s]", nameof(BlockResult.Time), 0.5));
@@ -124,6 +134,12 @@ public sealed class AutomationView : UserControl, ISelfCheck
         var top = Ui.Columns(left, Ui.Pane("Sequence Builder", centre), Ui.Pane("Properties", new ScrollViewer { Content = props }), 250, 300);
         Content = Ui.Workspace(ribbon, Ui.Rows(top, Ui.Pane("Result Browser", resultTabs), 230));
         Loaded += (_, _) => Attach();
+        IsVisibleChanged += (_, _) =>
+        {
+            if (!IsVisible || vm is null) return;
+            RefreshScenarios();
+            RefreshVerdicts();
+        };
     }
 
     Button LibraryButton(BlockKind k)
@@ -150,11 +166,13 @@ public sealed class AutomationView : UserControl, ISelfCheck
             FillProject();
         }
         RefreshScenarios();
+        RefreshVerdicts();
     }
 
     void OnProjectLoaded()
     {
         results.Clear();
+        includeLiveBusManipulations.IsChecked = false;
         blockResults.ItemsSource = null;
         resultSummary.Text = "No results yet";
         resultSummary.Foreground = Ui.Muted;
@@ -173,10 +191,11 @@ public sealed class AutomationView : UserControl, ISelfCheck
         project.Items.Clear();
         var root = new TreeViewItem { Header = $"Project: {vm!.Project.Name}", IsExpanded = true };
         var folder = new TreeViewItem { Header = "Sequences", IsExpanded = true };
+        string setup = CurrentSetup();
         foreach (var s in vm.Project.Sequences)
         {
-            string mark = results.TryGetValue(s.Name, out var r) ? r.Verdict switch { Verdict.Passed => "✔ ", Verdict.Failed => "✘ ", Verdict.Error => "⚠ ", _ => "• " } : "○ ";
-            var item = new TreeViewItem { Header = mark + s.Name, Tag = s, Foreground = r is null ? Brushes.Black : VerdictBrush(r.Verdict) };
+            var item = new TreeViewItem { Tag = s };
+            SetTreeVerdict(item, s, setup);
             folder.Items.Add(item);
             if (s == (select ?? current)) item.IsSelected = true;
         }
@@ -191,7 +210,42 @@ public sealed class AutomationView : UserControl, ISelfCheck
         sequenceTitle.Text = s is null ? "No sequence" : s.Name;
         sequenceName.Text = s?.Name ?? ""; sequenceDescription.Text = s?.Description ?? "";
         RenderBlocks(0);
-        if (s != null && results.TryGetValue(s.Name, out var r)) ShowResult(r);
+        ShowCurrentVerdict(CurrentSetup());
+    }
+
+    string CurrentSetup() => AutomationRunEvidence.SetupFingerprint(vm!.Project.Scenarios,
+        vm.Bench.Model.Parameters, vm.Bench.Bus, vm.Bench.Scenario, includeLiveBusManipulations.IsChecked == true);
+
+    SequenceResult? CurrentResult(TestSequence sequence, string setup) =>
+        results.TryGetValue(sequence, out var run) && run.Evidence?.Matches(sequence, setup) == true ? run : null;
+
+    void SetTreeVerdict(TreeViewItem item, TestSequence sequence, string setup)
+    {
+        var run = CurrentResult(sequence, setup);
+        var mark = run?.Verdict switch { Verdict.Passed => "✔ ", Verdict.Failed => "✘ ", Verdict.Error => "⚠ ",
+            Verdict.Info => "• ", _ => results.ContainsKey(sequence) ? "↻ " : "○ " };
+        item.Header = mark + sequence.Name;
+        item.Foreground = run is null ? Brushes.Black : VerdictBrush(run.Verdict);
+    }
+
+    void ShowCurrentVerdict(string setup)
+    {
+        if (current != null && CurrentResult(current, setup) is { } run) { ShowResult(run); return; }
+        blockResults.ItemsSource = null;
+        resultSummary.Foreground = Ui.Muted;
+        resultSummary.Text = current != null && results.ContainsKey(current)
+            ? "Sequence or setup changed. Execute again for a current verdict."
+            : "No run for the selected sequence.";
+    }
+
+    void RefreshVerdicts()
+    {
+        string setup = CurrentSetup();
+        if (project.Items.Count > 0 && project.Items[0] is TreeViewItem root &&
+                root.Items.Count > 0 && root.Items[0] is TreeViewItem folder)
+            foreach (var item in folder.Items.OfType<TreeViewItem>())
+                if (item.Tag is TestSequence sequence) SetTreeVerdict(item, sequence, setup);
+        ShowCurrentVerdict(setup);
     }
 
     /// <summary>Draws the sequence as a vertical flow of blocks inside a Serial container, from Start to End.</summary>
@@ -242,7 +296,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
         if (current is null || builder.SelectedIndex < 0 || builder.SelectedIndex >= current.Blocks.Count) return;
         var b = current.Blocks[builder.SelectedIndex];
         kind.SelectedItem = b.Kind; variable.Text = b.Variable; op.SelectedItem = b.Operator;
-        value.Text = Ui.Num(b.Value, "G6"); time.Text = Ui.Num(b.Time, "G6"); tolerance.Text = Ui.Num(b.Tolerance, "G6");
+        value.Text = Ui.Num(b.Value, "G17"); time.Text = Ui.Num(b.Time, "G17"); tolerance.Text = Ui.Num(b.Tolerance, "G17");
         scenario.Text = b.Kind == BlockKind.LoadScenario ? b.Text : ""; text.Text = b.Kind == BlockKind.LoadScenario ? "" : b.Text;
     }
 
@@ -257,17 +311,12 @@ public sealed class AutomationView : UserControl, ISelfCheck
             Value = Read(value, "Value"), Time = Read(time, "Time"), Tolerance = Read(tolerance, "Tolerance"),
             Text = k == BlockKind.LoadScenario ? scenario.Text.Trim() : text.Text
         };
-        if (k is BlockKind.Write or BlockKind.WaitUntil or BlockKind.Check or BlockKind.CheckWhile or BlockKind.Log or BlockKind.If or BlockKind.Ramp && !vm!.Bench.Variables.Contains(b.Variable))
-            throw new ArgumentException($"Unknown variable '{b.Variable}'. Pick one from the list.");
-        if (k is BlockKind.Write or BlockKind.Ramp && !vm!.Bench.Variables[b.Variable].Writable)
-            throw new ArgumentException($"'{b.Variable}' is read-only; pick an input or parameter.");
-        if (k == BlockKind.Loop && (b.Value < 0 || b.Value > SequenceRunner.MaxLoopCount || b.Value != Math.Round(b.Value)))
-            throw new ArgumentException($"Loop count (Value) must be a whole number 0..{SequenceRunner.MaxLoopCount}.");
-        if (k == BlockKind.LoadScenario && vm!.Project.Scenarios.All(s => s.Name != b.Text))
-            throw new ArgumentException($"Unknown scenario '{b.Text}'.");
+        if (SequenceRunner.ValidateBlock(b, vm!.Bench.Variables, vm.Project.Scenarios) is { } problem)
+            throw new ArgumentException(problem);
         int i = builder.SelectedIndex;
         current.Blocks[i] = b;
         RenderBlocks(i);
+        RefreshVerdicts();
         vm!.Log($"{current.Name}: block {i + 1} = {b.Describe()}");
     }
 
@@ -287,6 +336,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
         if (k == BlockKind.If) current.Blocks.Insert(at + 1, new TestBlock { Kind = BlockKind.EndIf });
         if (k == BlockKind.Loop) current.Blocks.Insert(at + 1, new TestBlock { Kind = BlockKind.EndLoop });
         RenderBlocks(at);
+        RefreshVerdicts();
     }
 
     void RemoveBlock()
@@ -295,6 +345,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
         int i = builder.SelectedIndex;
         current.Blocks.RemoveAt(i);
         RenderBlocks(Math.Max(0, i - 1));
+        RefreshVerdicts();
     }
 
     void Move(int delta)
@@ -304,6 +355,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
         if (i < 0 || j < 0 || j >= current.Blocks.Count) return;
         (current.Blocks[i], current.Blocks[j]) = (current.Blocks[j], current.Blocks[i]);
         RenderBlocks(j);
+        RefreshVerdicts();
     }
 
     void ApplySequenceHeader()
@@ -312,7 +364,6 @@ public sealed class AutomationView : UserControl, ISelfCheck
         string n = sequenceName.Text.Trim();
         if (n.Length == 0) throw new ArgumentException("Sequence name must not be empty.");
         if (vm!.Project.Sequences.Any(s => s != current && s.Name == n)) throw new ArgumentException($"A sequence named '{n}' already exists.");
-        results.Remove(current.Name);
         current.Name = n; current.Description = sequenceDescription.Text.Trim();
         FillProject(current);
         sequenceTitle.Text = n;
@@ -338,7 +389,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
     {
         if (current is null) return;
         vm!.Project.Sequences.Remove(current);
-        results.Remove(current.Name);
+        results.Remove(current);
         current = null;
         FillProject();
     }
@@ -352,9 +403,9 @@ public sealed class AutomationView : UserControl, ISelfCheck
 
     SequenceResult Execute(TestSequence s)
     {
-        var r = SequenceRunner.Run(s, vm!.Project.Scenarios, vm.Bench.Model.Parameters, vm.Bench.Bus, vm.Bench.Scenario);
-        results[s.Name] = r;
-        vm.Log($"{r.Summary} — {r.VirtualDuration:F1} s virtual in {r.WallTime.TotalMilliseconds:F0} ms.");
+        var r = SequenceRunner.Run(s, vm!.Project.Scenarios, vm.Bench.Model.Parameters, vm.Bench.Bus, vm.Bench.Scenario, includeLiveBusManipulations.IsChecked == true);
+        results[s] = r;
+        vm.Log($"{r.Summary} — {r.VirtualDuration:F1} s virtual in {r.WallTime.TotalMilliseconds:F0} ms. {r.Evidence?.BusManipulation.Describe()}");
         return r;
     }
 
@@ -370,31 +421,44 @@ public sealed class AutomationView : UserControl, ISelfCheck
     {
         var all = vm!.Project.Sequences.Select(Execute).ToList();
         FillProject(current);
-        if (current != null && results.TryGetValue(current.Name, out var r)) ShowResult(r);
+        ShowCurrentVerdict(CurrentSetup());
         resultSummary.Text = $"Run all: {all.Count(x => x.Verdict == Verdict.Passed)}/{all.Count} sequences passed. Select a sequence to see its blocks.";
     }
 
     void ShowResult(SequenceResult r)
     {
         blockResults.ItemsSource = r.Blocks;
-        resultSummary.Text = r.Summary + $" · virtual {r.VirtualDuration:F1} s";
+        resultSummary.Text = r.Summary + $" · virtual {r.VirtualDuration:F1} s"
+            + (r.Evidence?.BusManipulation.Applied == true ? " · live bus manipulations included" : "");
         resultSummary.Foreground = VerdictBrush(r.Verdict);
         resultTabs.SelectedIndex = 0;
     }
 
     void ReportDialog()
     {
-        if (results.Count == 0) { vm?.Log("Run sequences before generating a report."); return; }
+        RefreshVerdicts();
+        if (ReportableRuns().Length == 0)
+            throw new InvalidOperationException("No current run evidence. Execute a sequence before generating a report.");
         var d = new Microsoft.Win32.SaveFileDialog { Filter = "HTML report (*.html)|*.html", FileName = $"test-report-{DateTime.Now:yyyyMMdd-HHmm}.html" };
         if (d.ShowDialog() == true) WriteReport(d.FileName);
     }
 
+    SequenceResult[] ReportableRuns()
+    {
+        string setup = CurrentSetup();
+        return vm!.Project.Sequences.Select(s => CurrentResult(s, setup)).OfType<SequenceResult>().ToArray();
+    }
+
     void WriteReport(string path)
     {
+        var ordered = ReportableRuns();
+        if (ordered.Length == 0)
+            throw new InvalidOperationException("No current run evidence. Execute a sequence before generating a report.");
         Ui.EnsureDirectory(path);
-        var ordered = vm!.Project.Sequences.Where(s => results.ContainsKey(s.Name)).Select(s => results[s.Name]);
-        File.WriteAllText(path, SequenceRunner.HtmlReport(ordered, $"{vm.Project.Name} — test report"));
-        vm.Log($"HTML report written: {path}");
+        var omitted = vm!.Project.Sequences.Count - ordered.Length;
+        File.WriteAllText(path, SequenceRunner.HtmlReport(ordered,
+            $"{vm.Project.Name} — test report ({ordered.Length} included, {omitted} without current evidence)"));
+        vm.Log($"HTML report written: {path} ({omitted} sequences without current evidence omitted).");
     }
 
     void Import()
@@ -426,10 +490,60 @@ public sealed class AutomationView : UserControl, ISelfCheck
         kind.SelectedItem = BlockKind.Check; variable.Text = "Plant/EgoSpeed"; op.SelectedItem = ">"; value.Text = "500";
         ApplyBlock();
         RunCurrent();
-        yield return $"edited sequence {current!.Name}: {results[current.Name].Verdict} (expected Failed)";
-        if (results[current.Name].Verdict != Verdict.Failed) throw new InvalidOperationException("Failing check was not reported.");
+        yield return $"edited sequence {current!.Name}: {results[current].Verdict} (expected Failed)";
+        if (results[current].Verdict != Verdict.Failed) throw new InvalidOperationException("Failing check was not reported.");
+        // Turn the failed test into a pass, then edit the applied check and ensure the old
+        // PASS is no longer in either the visible grid or the actual generated report.
+        builder.SelectedIndex = 1; value.Text = "0"; ApplyBlock(); RunCurrent();
+        var edited = current;
+        var passing = CurrentResult(edited, CurrentSetup());
+        if (passing?.Verdict != Verdict.Passed) throw new InvalidOperationException("Expected an initial PASS.");
+        builder.SelectedIndex = 1; value.Text = "500"; ApplyBlock();
+        string staleReport = Ui.TempFile("selfcheck-stale-filter.html");
+        WriteReport(staleReport);
+        if (blockResults.ItemsSource is not null || CurrentResult(edited, CurrentSetup()) != null
+            || File.ReadAllText(staleReport).Contains(edited.Name, StringComparison.Ordinal))
+            throw new InvalidOperationException("An edited sequence retained stale verdict evidence.");
+        yield return "edited PASS cleared from the result browser and excluded from the exported report";
+        var another = vm.Project.Sequences.First(s => s != edited);
+        var previouslyRun = CurrentResult(another, CurrentSetup());
+        vm.Bench.Bus.Enabled = !vm.Bench.Bus.Enabled;
+        RefreshVerdicts();
+        if (previouslyRun == null || ReportableRuns().Length != 0)
+            throw new InvalidOperationException("A changed bus setup retained reportable evidence.");
+        vm.Bench.Bus.Enabled = !vm.Bench.Bus.Enabled;
+        RefreshVerdicts();
+
+        var following = vm.Project.Sequences.Single(s => s.Name == "TC_ACC_Following");
+        const string radar = "RDR_Object/RDR_ObjValid";
+        bool hadOverride = vm.Bench.Bus.Overrides.TryGetValue(radar, out double previousOverride);
+        try
+        {
+            vm.Bench.Bus.Overrides[radar] = 0;
+            if (includeLiveBusManipulations.IsChecked != false || CurrentResult(following, CurrentSetup())?.Verdict != Verdict.Passed)
+                throw new InvalidOperationException("Transient live manipulation invalidated baseline evidence.");
+            var baseline = Execute(following);
+            includeLiveBusManipulations.IsChecked = true;
+            var faultRun = Execute(following);
+            string optedInReport = Ui.TempFile("selfcheck-live-manipulation.html");
+            WriteReport(optedInReport);
+            if (baseline.Verdict != Verdict.Passed || faultRun.Verdict != Verdict.Failed ||
+                !File.ReadAllText(optedInReport).Contains("included by opt-in", StringComparison.Ordinal))
+                throw new InvalidOperationException("The Automation opt-in did not distinguish or report the live manipulation.");
+        }
+        finally
+        {
+            includeLiveBusManipulations.IsChecked = false;
+            if (hadOverride) vm.Bench.Bus.Overrides[radar] = previousOverride;
+            else vm.Bench.Bus.Overrides.Remove(radar);
+        }
+        Execute(following);
+        yield return "live bus override ignored by default; explicit opt-in changed verdict and report";
         DeleteSequence();
         NewSequence();
+        if (blockResults.ItemsSource is not null || CurrentResult(current!, CurrentSetup()) != null)
+            throw new InvalidOperationException("An unrun sequence displayed another sequence's verdict.");
+        yield return "unrun sequence shows no verdict; changed bus setup blocks stale evidence";
         builder.SelectedIndex = 0;
         AddBlock(BlockKind.Loop);                       // Loop + End loop after "Load scenario"
         builder.SelectedIndex = 1;
@@ -437,7 +551,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
         builder.SelectedIndex = 1;
         AddBlock(BlockKind.Ramp);                       // inside the loop
         RunCurrent();
-        var loopResult = results[current!.Name];
+        var loopResult = results[current!];
         yield return $"UI-built loop sequence: {loopResult.Verdict}, {loopResult.VirtualDuration:F1} s virtual ({current.Blocks.Count} blocks, depth of ramp = {SequenceRunner.Depths(current.Blocks)[2]})";
         if (loopResult.Verdict == Verdict.Error || Math.Abs(loopResult.VirtualDuration - 10) > 1e-6) throw new InvalidOperationException("Loop/Ramp did not execute as built.");
         DeleteSequence();

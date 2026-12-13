@@ -21,6 +21,13 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
     readonly DataGrid conflicts = Ui.Table();
     readonly ListBox buildLog = new() { FontFamily = Ui.Mono, FontSize = 11.5, BorderThickness = new Thickness(0) };
     readonly TextBlock summary = Ui.Label("", 11.5, color: Ui.Muted);
+    readonly TextBlock guideInstruction = new()
+    {
+        Text = "Follow the five ConfigurationDesk-style steps from project setup to virtual build/load.",
+        TextWrapping = TextWrapping.Wrap,
+        Width = 275, Margin = new Thickness(8, 4),
+        Foreground = Ui.Muted, FontSize = 11.5
+    };
     readonly TabControl bottom = new();
     readonly StackPanel propertyPanel = new() { Margin = new Thickness(4) };
     readonly TextBox propName = Ui.Field(width: 160);
@@ -68,8 +75,10 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
                     Ui.Command("Model interfaces", Glyph.Chart, () => GuideSection(4),
                         "Step 4: inspect model interface ports and mappings")),
                 Ui.Group("5 · Deploy",
-                    Ui.Command("Build & load", Glyph.Build, Build,
-                        "Step 5: validate, build and load the virtual application"))
+                    Ui.Command("Build & load", Glyph.Build, () => { Build(); guideInstruction.Text =
+                        "Step 5/5: build/load requested. Review the Conflicts Viewer and Build Log for the result."; },
+                        "Step 5: validate, build and load the virtual application")),
+                Ui.Group("Current lesson", guideInstruction)
             }));
 
         functions.Columns.Add(Ui.TextColumn("Function block", nameof(FunctionBlock.Name), 1.2, readOnly: false));
@@ -113,7 +122,8 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
                 functions.SelectedIndex = 0;
                 functions.ScrollIntoView(functions.SelectedItem);
             }
-            vm.Log("Getting Started 3/5: edit the I/O function type, direction, resource and device pin; check conflicts.");
+            guideInstruction.Text = "Step 3/5: edit a function type, direction, resource and device pin in the I/O table. Check conflicts.";
+            vm.Log(guideInstruction.Text);
             return;
         }
         if (tree.Items.Count == 0) Rebuild();
@@ -138,6 +148,7 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
             4 => "Getting Started 4/5: inspect model interface ports and connect them to function blocks.",
             _ => "Getting Started"
         };
+        guideInstruction.Text = instruction;
         vm.Log(instruction);
     }
 

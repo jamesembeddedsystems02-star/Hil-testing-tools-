@@ -79,6 +79,59 @@ public static partial class VirtualTestSuite
             }
             finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
         });
+        test("PRJ-008", "Open, preserve, repair and reopen an ambiguous legacy bus project", () =>
+        {
+            const string dbc = """
+                BO_ 120 Radar: 8 RadarEcu
+                 SG_ CRC : 0|8@1+ (1,0) [0|255] "" ACC
+                BO_ 121 Speed: 8 SpeedEcu
+                 SG_ CRC : 0|8@1+ (1,0) [0|255] "" ACC
+                 SG_ Valid : 8|8@1+ (1,0) [0|255] "" ACC
+                """;
+            var project = new HilProject
+            {
+                DbcText = dbc,
+                RestbusEnabled = false,
+                BusMappings = [
+                    new("CRC", "Plant/EgoSpeed", Hil.Core.Bus.MappingDirection.ModelToBus),
+                    new("Speed/Valid", "Environment/LeadSpeed", Hil.Core.Bus.MappingDirection.ModelToBus)]
+            };
+            var reopened = HilProject.FromJson(project.ToJson());
+            var bench = new Bench();
+            bool strictRejects = Throws<InvalidDataException>(() => reopened.ApplyTo(bench));
+            reopened.ApplyTo(bench, allowLegacyBusRepair: true);
+            bool pending = bench.Bus.Mappings.Count == 1 && bench.Bus.PendingMappings.Single().Index == 0
+                && bench.Bus.PendingMappings.Single().Candidates.SequenceEqual(["Radar/CRC", "Speed/CRC"]);
+            bool preservesOriginal = HilProject.FromJson(reopened.CaptureLiveState(bench).ToJson())
+                .BusMappings.SequenceEqual(project.BusMappings);
+            var sequence = new TestSequence { Name = "Must not pass" };
+            var setup = SequenceRunner.Run(sequence, reopened.Scenarios, bench.Model.Parameters, bench.Bus, bench.Scenario);
+            string CurrentSetup() => AutomationRunEvidence.SetupFingerprint(reopened.Scenarios,
+                bench.Model.Parameters, bench.Bus, bench.Scenario);
+            bool setupEvidenceMatches = setup.Evidence?.Matches(sequence, CurrentSetup()) == true;
+            bool blocked = Throws<InvalidOperationException>(() => bench.Step()) && bench.Time == 0
+                && setup.Verdict == Verdict.Error && setup.Blocks.Any(b => b.Evidence.Contains("repair", StringComparison.OrdinalIgnoreCase));
+            bool cannotDrop = Throws<InvalidOperationException>(() =>
+                bench.Bus.ApplyRepairedMappings(bench.Bus.Mappings, bench.Variables));
+            var repaired = reopened.BusMappings.ToList();
+            repaired[0] = repaired[0] with { Signal = "Radar/CRC" };
+            bench.Bus.ApplyRepairedMappings(repaired, bench.Variables);
+            bool repairedInvalidatesOldResult = setup.Evidence?.Matches(sequence, CurrentSetup()) == false;
+            var next = HilProject.FromJson(reopened.CaptureLiveState(bench).ToJson());
+            next.ApplyTo(bench);
+            bool resolved = bench.Bus.PendingMappings.Count == 0 && bench.Bus.Mappings.SequenceEqual(repaired);
+            bench.Step();
+            return (strictRejects && pending && preservesOriginal && blocked && cannotDrop && resolved && bench.Time > 0
+                && setupEvidenceMatches && repairedInvalidatesOldResult,
+                $"pending={pending}; save preserves={preservesOriginal}; blocked={blocked}; no dropped mappings={cannotDrop}; reopens repaired={resolved}");
+        });
+        test("PRJ-009", "Repair-mode open still rejects invalid native mappings", () =>
+        {
+            var project = new HilProject();
+            project.BusMappings = [new("DoesNotExist", "Plant/EgoSpeed", Hil.Core.Bus.MappingDirection.ModelToBus)];
+            return (Throws<InvalidDataException>(() => project.ApplyTo(new Bench(), allowLegacyBusRepair: true)),
+                "A missing DBC signal is not mistaken for an ambiguous legacy row.");
+        });
         test("PRJ-005", "Only native project JSON opens as a HIL project", () =>
         {
             const string scenarioJson = """{"Name":"Scenario only","LeadProfile":[]}""";

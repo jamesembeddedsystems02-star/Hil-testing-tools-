@@ -7,6 +7,69 @@ public static partial class VirtualTestSuite
     static void AddBusIssueTests(Action<string, string, Func<(bool, string)>> Test)
     {
 
+        Test("TC-BUS-03", "DBC cyclic timing uses defaults, honors explicit overrides and starts on phase", () =>
+        {
+            var db = DbcDatabase.Parse("""
+                BO_ 100 Uses_Default: 8 A
+                 SG_ X : 0|8@1+ (1,0) [0|255] "" B
+                BO_ 101 Explicit_50ms: 8 A
+                 SG_ Y : 0|8@1+ (1,0) [0|255] "" B
+                BO_ 102 Noncyclic_Override: 1 A
+                BO_ 103 Explicit_Zero_Delay: 1 A
+                BA_DEF_ BO_ "GenMsgCycleTime" INT 0 10000;
+                BA_DEF_ BO_ "GenMsgStartDelayTime" INT 0 10000;
+                BA_DEF_DEF_ "GenMsgCycleTime" 100;
+                BA_DEF_DEF_ "GenMsgStartDelayTime" 3;
+                BA_ "GenMsgCycleTime" BO_ 101 50;
+                BA_ "GenMsgStartDelayTime" BO_ 101 7;
+                BA_ "GenMsgCycleTime" BO_ 102 0;
+                BA_ "GenMsgStartDelayTime" BO_ 103 0;
+                """);
+            var b = new Bench();
+            b.Bus.Load(db, Array.Empty<SignalMapping>());
+            b.Run(1);
+            var a = b.Bus.Trace.Where(f => f.Id == 100).Select(f => f.Time).ToArray();
+            var e = b.Bus.Trace.Where(f => f.Id == 101).Select(f => f.Time).ToArray();
+            var exact = a.Length == 10 && a.Where((t, i) => Math.Abs(t - (.003 + i * .1)) < 1e-9).Count() == a.Length
+                && e.Length == 20 && e.Where((t, i) => Math.Abs(t - (.007 + i * .05)) < 1e-9).Count() == e.Length;
+            var zeros = !b.Bus.Trace.Any(f => f.Id == 102) && b.Bus.Trace.First(f => f.Id == 103).Time == 0;
+            b.Bus.DisabledMessages.Add("Explicit_50ms");
+            b.Run(.1);
+            b.Bus.DisabledMessages.Clear();
+            b.Run(.1);
+            var resumed = b.Bus.Trace.Where(f => f.Id == 101 && f.Time >= 1).Select(f => f.Time).ToArray();
+            return (exact && zeros && resumed.SequenceEqual(new[] { 1.107, 1.157 }),
+                $"Default frames={a.Length}; explicit frames={e.Length}; exact delayed phase={exact}; zero overrides={zeros}; resumed={resumed.Length}");
+        });
+
+        Test("TC-BUS-03-SENDTYPE", "DBC send types honor enum/default and warn on unsupported schedules", () =>
+        {
+            var db = DbcDatabase.Parse("""
+                BO_ 100 Defaults_To_Cyclic: 1 A
+                BO_ 101 Event: 1 A
+                BO_ 102 Delayed: 1 A
+                BO_ 103 Mixed: 1 A
+                BA_DEF_ BO_ "GenMsgSendType" ENUM "onWrite", "cyclic";
+                BA_DEF_DEF_ "GenMsgSendType" "cyclic";
+                BA_DEF_DEF_ "GenMsgCycleTime" 100;
+                BA_ "GenMsgSendType" BO_ 101 0;
+                BA_ "GenMsgSendType" BO_ 102 1;
+                BA_ "GenMsgStartDelayTime" BO_ 102 650;
+                BA_ "GenMsgSendType" BO_ 103 "cyclicAndSpontaneous";
+                """);
+            var bus = new VirtualCanBus(db, Array.Empty<SignalMapping>());
+            var noPrematureTimeout = !bus.IsTimedOut("Delayed", .949) && bus.IsTimedOut("Delayed", .950)
+                && !bus.IsTimedOut("Event", 30);
+            bus.Process(0, new VariableRegistry(), windowSeconds: 1);
+            var noEvents = bus.Trace.All(f => f.Id is 100 or 102)
+                && bus.Trace.First(f => f.Id == 102).Time == .650;
+            var warned = db.Warnings.Count == 2 && db.Warnings.Any(w => w.Contains("onWrite", StringComparison.Ordinal))
+                && db.Warnings.Any(w => w.Contains("cyclicAndSpontaneous", StringComparison.Ordinal));
+            return (noPrematureTimeout && noEvents && warned,
+                $"Unsupported send type warnings={db.Warnings.Count}; only cyclic frames={noEvents}; delayed timeout gate={noPrematureTimeout}");
+        });
+
+
         Test("MAP-001", "Mapping preflight rejects duplicate transmit and receive destinations", () =>
         {
             var bus = new VirtualCanBus();

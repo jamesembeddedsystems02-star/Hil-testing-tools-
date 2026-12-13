@@ -40,11 +40,18 @@ public sealed class VariableRegistry
     readonly List<Variable> ordered = new();
 
     public IReadOnlyList<Variable> All => ordered;
+    /// <summary>Raised only after a successful write through the registry.</summary>
+    public event Action<Variable, double>? Written;
     public bool Contains(string path) => byPath.ContainsKey(path);
     public Variable this[string path] => byPath.TryGetValue(path, out var v) ? v : throw new KeyNotFoundException($"Unknown variable '{path}'.");
     public bool TryGet(string path, out Variable variable) => byPath.TryGetValue(path, out variable!);
     public double Read(string path) => this[path].Read();
-    public void Write(string path, double value) => this[path].Write(value);
+    public void Write(string path, double value)
+    {
+        var variable = this[path];
+        variable.Write(value);
+        Written?.Invoke(variable, value);
+    }
 
     public void Add(Variable v)
     {

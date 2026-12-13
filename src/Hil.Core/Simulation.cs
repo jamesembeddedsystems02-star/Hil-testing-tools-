@@ -1,33 +1,117 @@
 namespace Hil.Core;
-public sealed record Sample(double Time, double EgoSpeed, double LeadSpeed, double Gap, double Accel, bool RadarValid, string Mode);
+
+public sealed record Sample(double Time, double EgoSpeed, double LeadSpeed, double Gap, double Accel, bool RadarValid, string Mode)
+{
+    /// <summary>Latched once the ego touches the lead vehicle or an in-path traffic object.</summary>
+    public bool Collision { get; init; }
+    /// <summary>Distance (m) to the object the controller is tracking.</summary>
+    public double TargetDistance { get; init; }
+    /// <summary>Longitudinal speed (m/s) of the tracked object.</summary>
+    public double TargetSpeed { get; init; }
+    public string Target { get; init; } = "Lead vehicle";
+}
+
 // Demonstration model only. SI units; fixed virtual time step, no physical I/O.
 public sealed class Simulation
 {
     public const double StepSeconds = 0.02;
+    public const string ModeReady = "Ready", ModeAcc = "ACC", ModeAeb = "AEB demo", ModeRadarLost = "Radar unavailable", ModeCollision = "Collision";
+
+    ModelParameters parameters = ModelParameters.Reference;
+    long stepCount;
+
     public double SetSpeed { get; set; } = 22.22;
     public double LeadSpeed { get; set; } = 13.89;
+    /// <summary>Radar validity as seen by the ACC/AEB controller (written directly or via the virtual CAN bus).</summary>
     public bool RadarValid { get; set; } = true;
     public double EgoTravel { get; private set; }
-    public Sample Current { get; private set; } = new(0,22.22,13.89,40,0,true,"Ready");
+    /// <summary>Closing speed (m/s) at the moment of first contact; zero when no collision occurred.</summary>
+    public double ImpactSpeed { get; private set; }
+    public string CollisionWith { get; private set; } = "";
+    public bool Collided => Current.Collision;
+    /// <summary>Scenario traffic participants that the radar can detect (empty in the original model).</summary>
+    public List<TrafficObject> Traffic { get; } = new();
+    public ModelParameters Parameters { get => parameters; set { ArgumentNullException.ThrowIfNull(value); value.Validate(); parameters = value; } }
+    public Sample Current { get; private set; } = Initial(new VirtualBenchConfig());
+
     public void Reset() => Reset(new VirtualBenchConfig());
     public void Reset(VirtualBenchConfig config)
     {
-        config.Validate(); EgoTravel=0; SetSpeed=config.SetSpeed; LeadSpeed=config.LeadSpeed;
-        RadarValid=config.RadarValid;
-        Current=new(0,config.EgoSpeed,config.LeadSpeed,config.Gap,0,RadarValid,"Ready");
+        config.Validate(); EgoTravel = 0; stepCount = 0; ImpactSpeed = 0; CollisionWith = "";
+        SetSpeed = config.SetSpeed; LeadSpeed = config.LeadSpeed; RadarValid = config.RadarValid;
+        Current = Initial(config);
     }
+
+    static Sample Initial(VirtualBenchConfig c) =>
+        new(0, c.EgoSpeed, c.LeadSpeed, c.Gap, 0, c.RadarValid, ModeReady) { TargetDistance = c.Gap, TargetSpeed = c.LeadSpeed };
+
+    /// <summary>The object the radar tracks: nearest in-path object ahead within sensor range.</summary>
+    public (double Distance, double Speed, string Name, bool Found) FindTarget(double time, double gap)
+    {
+        double distance = gap, speed = LeadSpeed; string name = "Lead vehicle";
+        foreach (var obj in Traffic)
+        {
+            var (d, lateral) = obj.StateAt(time, EgoTravel);
+            if (obj.InPath(lateral) && d > -obj.Length && d < distance) { distance = Math.Max(0, d); speed = obj.Speed; name = obj.Name; }
+        }
+        return (distance, speed, name, distance <= parameters.SensorRange);
+    }
+
     public Sample Step()
     {
-        var s=Current;
-        var relative=s.EgoSpeed-LeadSpeed;
-        var desiredGap=3+1.5*s.EgoSpeed;
-        var a=RadarValid ? Math.Clamp(Math.Min(0.7*(SetSpeed-s.EgoSpeed),0.35*(s.Gap-desiredGap)-0.65*relative),-3,2) : 0;
-        var mode=RadarValid ? "ACC" : "Radar unavailable";
-        if(RadarValid && relative>0 && s.Gap/relative<1.5) { a=-6; mode="AEB demo"; }
-        var v=Math.Max(0,s.EgoSpeed+a*StepSeconds);
-        EgoTravel+=(s.EgoSpeed+v)*0.5*StepSeconds;
-        var gap=Math.Max(0,s.Gap+(LeadSpeed-(s.EgoSpeed+v)/2)*StepSeconds);
-        return Current=new(s.Time+StepSeconds,v,LeadSpeed,gap,a,RadarValid,mode);
+        var s = Current;
+        var p = parameters;
+        double t = s.Time;
+        if (s.Collision) return StepAfterCollision(s);
+
+        var target = FindTarget(t, s.Gap);
+        double relative = s.EgoSpeed - target.Speed;
+        double a; string mode;
+        if (!RadarValid) { a = 0; mode = ModeRadarLost; }
+        else
+        {
+            double speedTerm = p.KpSpeed * (SetSpeed - s.EgoSpeed);
+            double gapTerm = target.Found ? p.KpGap * (target.Distance - (p.StandstillGap + p.TimeGap * s.EgoSpeed)) - p.KdRelative * relative : double.PositiveInfinity;
+            a = Math.Clamp(Math.Min(speedTerm, gapTerm), p.DecelMax, p.AccelMax);
+            mode = ModeAcc;
+            if (target.Found && relative > 0 && target.Distance / relative < p.AebTtc) { a = p.AebDecel; mode = ModeAeb; }
+        }
+
+        double v = Math.Max(0, s.EgoSpeed + a * StepSeconds);
+        double meanSpeed = (s.EgoSpeed + v) * 0.5;
+        double previousTravel = EgoTravel;
+        EgoTravel += meanSpeed * StepSeconds;
+        double rawGap = s.Gap + (LeadSpeed - meanSpeed) * StepSeconds;
+        double gap = Math.Max(0, rawGap);
+        double time = ++stepCount * StepSeconds;
+
+        // Contact detection: the lead vehicle, or any in-path object whose near edge we just passed.
+        bool collision = false;
+        if (rawGap <= 0 && s.Gap > 0) { collision = true; CollisionWith = "Lead vehicle"; ImpactSpeed = meanSpeed - LeadSpeed; }
+        foreach (var obj in Traffic)
+        {
+            if (collision) break;
+            var before = obj.StateAt(t, previousTravel);
+            var after = obj.StateAt(time, EgoTravel);
+            if (before.Distance > 0 && after.Distance <= 0 && (obj.InPath(before.Lateral) || obj.InPath(after.Lateral)))
+            { collision = true; CollisionWith = obj.Name; ImpactSpeed = meanSpeed - obj.Speed; }
+        }
+        if (collision) { mode = ModeCollision; a = 0; }
+        var next = FindTarget(time, gap);
+        return Current = new(time, v, LeadSpeed, gap, a, RadarValid, mode)
+        { Collision = collision, TargetDistance = next.Distance, TargetSpeed = next.Speed, Target = next.Name };
+    }
+
+    // Simplified post-impact behaviour: the ego is held against the struck object (no rebound or damage model).
+    Sample StepAfterCollision(Sample s)
+    {
+        double objectSpeed = CollisionWith == "Lead vehicle" ? LeadSpeed : Traffic.FirstOrDefault(o => o.Name == CollisionWith)?.Speed ?? 0;
+        double v = Math.Min(s.EgoSpeed, objectSpeed);
+        double meanSpeed = (s.EgoSpeed + v) * 0.5;
+        EgoTravel += meanSpeed * StepSeconds;
+        double gap = Math.Max(0, s.Gap + (LeadSpeed - meanSpeed) * StepSeconds);
+        double time = ++stepCount * StepSeconds;
+        return Current = s with { Time = time, EgoSpeed = v, LeadSpeed = LeadSpeed, Gap = gap, Accel = 0, RadarValid = RadarValid };
     }
 }
 

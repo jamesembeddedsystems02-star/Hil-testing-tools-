@@ -1,7 +1,8 @@
 using System.Text;
 namespace Hil.Core;
+// Original model tests (SIM/ACC/AEB/FI/CFG/MOT) plus the toolchain tests in VirtualTestSuite.Toolchain.cs.
 public sealed record TestResult(string Id,string Name,bool Passed,string Evidence);
-public static class VirtualTestSuite
+public static partial class VirtualTestSuite
 {
     public static IReadOnlyList<TestResult> Run()
     {
@@ -56,6 +57,7 @@ public static class VirtualTestSuite
             var reset=SceneMotion.Position(0,-20,0,0,0,0,5,1,2);
             try { SceneMotion.Position(0,0,0,0,1,0,-1,0,0); return (false,"Negative duration accepted"); }
             catch(ArgumentOutOfRangeException){return (reset==(0d,-20d),"Reset pose restored; invalid duration rejected");} });
+        AddToolchainTests(Test);
         return results;
     }
     public static string ToCsv(IEnumerable<TestResult> results)

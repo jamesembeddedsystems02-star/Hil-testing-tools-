@@ -1,0 +1,173 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+
+namespace Hil.Core;
+
+/// <summary>External device (ECU, sensor, load) with its connector pins.</summary>
+public sealed class ExternalDevice
+{
+    public string Name { get; set; } = "";
+    public List<string> Pins { get; set; } = new();
+}
+
+/// <summary>
+/// I/O function block. Types follow the ConfigurationDesk function library in simplified form.
+/// Direction is seen from the model: In = hardware → model, Out = model → hardware.
+/// </summary>
+public sealed class FunctionBlock
+{
+    public static readonly string[] Types = { "CAN", "Voltage In", "Voltage Out", "Digital In", "Digital Out", "PWM Out" };
+    public string Name { get; set; } = "";
+    public string Type { get; set; } = "Voltage In";
+    public string Direction { get; set; } = "In";
+    /// <summary>Hardware resource (channel) assigned on the virtual platform, e.g. "VCAN 1" or "AI 1".</summary>
+    public string Resource { get; set; } = "";
+    /// <summary>External device pin wired to this function ("Device/Pin").</summary>
+    public string DevicePin { get; set; } = "";
+    /// <summary>Model port connected to this function.</summary>
+    public string ModelPort { get; set; } = "";
+    public bool IsDigital => Type is "Digital In" or "Digital Out";
+}
+
+/// <summary>Model port block (Data Inport/Outport) exported by the behaviour model.</summary>
+public sealed class ModelPort
+{
+    public string Name { get; set; } = "";
+    public string Direction { get; set; } = "In";
+    public string DataType { get; set; } = "double";
+    public string Unit { get; set; } = "";
+    /// <summary>Platform variable the port reads or writes.</summary>
+    public string Variable { get; set; } = "";
+}
+
+public sealed record Conflict(string Severity, string Element, string Message);
+
+public sealed record BuildResult(bool Success, string ApplicationFile, IReadOnlyList<string> Log);
+
+/// <summary>ConfigurationDesk-style application: external device topology, function blocks, model ports and their mapping.</summary>
+public sealed class SignalChainProject
+{
+    public string ApplicationName { get; set; } = "ACC_VirtualBench";
+    public string Platform { get; set; } = "Virtual platform (VEOS-like, 20 ms task)";
+    public List<ExternalDevice> Devices { get; set; } = new();
+    public List<FunctionBlock> Functions { get; set; } = new();
+    public List<ModelPort> Ports { get; set; } = new();
+
+    public static IReadOnlyList<string> Resources(string type) => type switch
+    {
+        "CAN" => new[] { "VCAN 1", "VCAN 2" },
+        "Voltage In" => Enumerable.Range(1, 8).Select(i => $"AI {i}").ToArray(),
+        "Voltage Out" => Enumerable.Range(1, 8).Select(i => $"AO {i}").ToArray(),
+        "Digital In" => Enumerable.Range(1, 16).Select(i => $"DI {i}").ToArray(),
+        "Digital Out" => Enumerable.Range(1, 16).Select(i => $"DO {i}").ToArray(),
+        "PWM Out" => Enumerable.Range(1, 4).Select(i => $"PWM {i}").ToArray(),
+        _ => Array.Empty<string>()
+    };
+
+    public static SignalChainProject Default() => new()
+    {
+        Devices =
+        {
+            new() { Name = "Radar ECU", Pins = { "CAN_H", "CAN_L", "KL30", "KL31" } },
+            new() { Name = "ESP ECU", Pins = { "CAN_H", "CAN_L" } },
+            new() { Name = "Driver controls", Pins = { "SetSpeed_Pot", "Main_Switch" } },
+            new() { Name = "Brake lamp", Pins = { "Lamp_Plus" } },
+        },
+        Functions =
+        {
+            new() { Name = "Chassis CAN", Type = "CAN", Direction = "In", Resource = "VCAN 1", DevicePin = "Radar ECU/CAN_H", ModelPort = "RadarValid_In" },
+            new() { Name = "ACC status CAN", Type = "CAN", Direction = "Out", Resource = "VCAN 2", DevicePin = "ESP ECU/CAN_H", ModelPort = "AccelRequest_Out" },
+            new() { Name = "Set speed input", Type = "Voltage In", Direction = "In", Resource = "AI 1", DevicePin = "Driver controls/SetSpeed_Pot", ModelPort = "SetSpeed_In" },
+            new() { Name = "AEB brake lamp", Type = "Digital Out", Direction = "Out", Resource = "DO 1", DevicePin = "Brake lamp/Lamp_Plus", ModelPort = "AebActive_Out" },
+        },
+        Ports =
+        {
+            new() { Name = "RadarValid_In", Direction = "In", DataType = "bool", Variable = "ACC/RadarValidIn" },
+            new() { Name = "SetSpeed_In", Direction = "In", DataType = "double", Unit = "km/h", Variable = "ACC/SetSpeed" },
+            new() { Name = "AccelRequest_Out", Direction = "Out", DataType = "double", Unit = "m/s²", Variable = "ACC/AccelRequest" },
+            new() { Name = "AebActive_Out", Direction = "Out", DataType = "bool", Variable = "ACC/AebActive" },
+            new() { Name = "EgoSpeed_Out", Direction = "Out", DataType = "double", Unit = "km/h", Variable = "Plant/EgoSpeed" },
+        }
+    };
+
+    /// <summary>Conflict check, comparable to the ConfigurationDesk Conflicts Viewer.</summary>
+    public List<Conflict> Validate(VariableRegistry? variables = null)
+    {
+        var c = new List<Conflict>();
+        var pins = Devices.SelectMany(d => d.Pins.Select(p => $"{d.Name}/{p}")).ToHashSet(StringComparer.Ordinal);
+        foreach (var dup in Devices.GroupBy(d => d.Name).Where(g => g.Count() > 1)) c.Add(new("Error", dup.Key, "Duplicate external device name."));
+        foreach (var dup in Functions.GroupBy(f => f.Name).Where(g => g.Count() > 1)) c.Add(new("Error", dup.Key, "Duplicate function block name."));
+        foreach (var dup in Ports.GroupBy(p => p.Name).Where(g => g.Count() > 1)) c.Add(new("Error", dup.Key, "Duplicate model port name."));
+        foreach (var f in Functions)
+        {
+            if (string.IsNullOrWhiteSpace(f.Name)) c.Add(new("Error", "(unnamed)", "Function block needs a name."));
+            if (!FunctionBlock.Types.Contains(f.Type)) c.Add(new("Error", f.Name, $"Unknown function type '{f.Type}'."));
+            if (f.Direction is not ("In" or "Out")) c.Add(new("Error", f.Name, "Direction must be In or Out."));
+            if (f.Type is "Voltage In" or "Digital In" && f.Direction != "In") c.Add(new("Error", f.Name, $"{f.Type} can only provide model inputs."));
+            if (f.Type is "Voltage Out" or "Digital Out" or "PWM Out" && f.Direction != "Out") c.Add(new("Error", f.Name, $"{f.Type} can only drive outputs."));
+            if (string.IsNullOrWhiteSpace(f.Resource)) c.Add(new("Error", f.Name, "No hardware resource assigned."));
+            else if (!Resources(f.Type).Contains(f.Resource)) c.Add(new("Error", f.Name, $"Resource '{f.Resource}' is not available for {f.Type}."));
+            if (string.IsNullOrWhiteSpace(f.DevicePin)) c.Add(new("Warning", f.Name, "Not connected to an external device pin."));
+            else if (!pins.Contains(f.DevicePin)) c.Add(new("Error", f.Name, $"Device pin '{f.DevicePin}' does not exist."));
+            if (string.IsNullOrWhiteSpace(f.ModelPort)) c.Add(new("Warning", f.Name, "Not mapped to a model port."));
+            else
+            {
+                var port = Ports.FirstOrDefault(p => p.Name == f.ModelPort);
+                if (port is null) c.Add(new("Error", f.Name, $"Model port '{f.ModelPort}' does not exist."));
+                else
+                {
+                    if (port.Direction != f.Direction) c.Add(new("Error", f.Name, $"Direction mismatch: function is {f.Direction}, model port {port.Name} is {port.Direction}."));
+                    if (f.IsDigital && port.DataType != "bool") c.Add(new("Warning", f.Name, $"Digital function mapped to {port.DataType} port {port.Name}; values are thresholded at 0.5."));
+                    if (!f.IsDigital && f.Type != "CAN" && port.DataType == "bool") c.Add(new("Warning", f.Name, $"Analog function mapped to bool port {port.Name}."));
+                }
+            }
+        }
+        foreach (var g in Functions.Where(f => !string.IsNullOrWhiteSpace(f.Resource)).GroupBy(f => f.Resource).Where(g => g.Count() > 1))
+            if (!g.All(f => f.Type == "CAN")) c.Add(new("Error", g.Key, $"Hardware resource used by several functions: {string.Join(", ", g.Select(f => f.Name))}."));
+        foreach (var p in Ports)
+        {
+            var drivers = Functions.Where(f => f.ModelPort == p.Name).ToList();
+            if (p.Direction == "In" && drivers.Count == 0) c.Add(new("Warning", p.Name, "Model input is not driven by any function block (keeps its default value)."));
+            if (p.Direction == "In" && drivers.Count > 1) c.Add(new("Error", p.Name, "Model input is driven by more than one function block."));
+            if (p.Direction == "Out" && drivers.Count == 0) c.Add(new("Info", p.Name, "Model output is not connected to hardware (still measurable)."));
+            if (variables != null && !variables.Contains(p.Variable)) c.Add(new("Error", p.Name, $"Model variable '{p.Variable}' does not exist."));
+            else if (variables != null && p.Direction == "In" && !variables[p.Variable].Writable) c.Add(new("Error", p.Name, $"Model variable '{p.Variable}' is read-only."));
+        }
+        return c;
+    }
+
+    /// <summary>Builds the virtual real-time application description. Fails when the conflict list has errors.</summary>
+    public BuildResult Build(VariableRegistry variables)
+    {
+        var log = new List<string> { $"Build started {DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}", $"Application: {ApplicationName}", $"Platform: {Platform}" };
+        var conflicts = Validate(variables);
+        foreach (var x in conflicts) log.Add($"{x.Severity}: {x.Element}: {x.Message}");
+        int errors = conflicts.Count(x => x.Severity == "Error");
+        if (errors > 0)
+        {
+            log.Add($"Build failed: {errors} error(s). Resolve the conflicts and build again.");
+            return new(false, "", log);
+        }
+        log.Add($"Generated I/O code for {Functions.Count} function block(s) and {Ports.Count} model port(s).");
+        log.Add("Task configuration: periodic task 20 ms (model step, bus cycle, recorder).");
+        log.Add($"Build finished: {ApplicationName}.rta (virtual) — {conflicts.Count(x => x.Severity == "Warning")} warning(s).");
+        return new(true, ApplicationName + ".rta", log);
+    }
+
+    static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
+    public string ToJson() => JsonSerializer.Serialize(this, Json);
+    public static SignalChainProject FromJson(string json) => JsonSerializer.Deserialize<SignalChainProject>(json, Json) ?? throw new InvalidDataException("Empty configuration.");
+
+    /// <summary>Text description of the built application (written next to the project on build).</summary>
+    public string ApplicationDescription()
+    {
+        var b = new StringBuilder();
+        b.AppendLine($"# {ApplicationName}.rta — virtual real-time application description");
+        b.AppendLine($"platform: {Platform}");
+        b.AppendLine("io:");
+        foreach (var f in Functions)
+            b.AppendLine($"  - {f.Name}: {f.Type} {f.Direction} on {f.Resource}; device {f.DevicePin}; model port {f.ModelPort}");
+        return b.ToString();
+    }
+}

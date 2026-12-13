@@ -1,0 +1,141 @@
+using Hil.Core.Bus;
+
+namespace Hil.Core;
+
+/// <summary>
+/// The virtual platform running the real-time application (comparable to a VEOS/SCALEXIO simulation):
+/// ACC/AEB model + plant, scenario player (ModelDesk), virtual CAN restbus (Bus Manager),
+/// variable access port (XIL MAPort) and recorder (ControlDesk). One step = 20 ms virtual time.
+/// Execution order per step: scenario → sensor truth → bus cycle → model step → recorder.
+/// </summary>
+public sealed class Bench
+{
+    public Simulation Model { get; } = new();
+    public VariableRegistry Variables { get; }
+    public VirtualCanBus Bus { get; } = new();
+    public Recorder Recorder { get; }
+    public ScenarioDefinition Scenario { get; private set; } = ScenarioLibrary.Default;
+    /// <summary>Environment truth: is the radar sensor healthy (online control / scenario faults come on top).</summary>
+    public bool RadarSensorOk { get; set; } = true;
+    /// <summary>True when the lead speed is set online instead of by the scenario maneuver.</summary>
+    public bool ManualLeadControl { get; set; }
+    public bool SensorValid { get; private set; } = true;
+    public string ApplicationName { get; set; } = "ACC_VirtualBench";
+    public event Action? Stepped;
+
+    public Bench()
+    {
+        Variables = BuildVariables();
+        Recorder = new Recorder(Variables, () => Model.Current.Time);
+        Reset();
+    }
+
+    public double Time => Model.Current.Time;
+
+    /// <summary>Downloads a scenario (ModelDesk "download"): validates it, applies initial conditions and traffic.</summary>
+    public void LoadScenario(ScenarioDefinition scenario)
+    {
+        ArgumentNullException.ThrowIfNull(scenario);
+        scenario.Validate();
+        Scenario = scenario.Clone();
+        ManualLeadControl = false;
+        Reset();
+    }
+
+    /// <summary>Restores the scenario's initial state. Calibrated parameters (working page) are kept.</summary>
+    public void Reset()
+    {
+        var calibration = Model.Parameters;
+        Model.Reset(Scenario.Initial);
+        Model.Parameters = calibration;
+        Model.Traffic.Clear();
+        Model.Traffic.AddRange(Scenario.Traffic);
+        RadarSensorOk = Scenario.Initial.RadarValid;
+        SensorValid = RadarSensorOk;
+        Bus.Reset();
+        Recorder.Discard();
+    }
+
+    public Sample Step()
+    {
+        double t = Model.Current.Time;
+        if (!ManualLeadControl && Scenario.ActiveSegment(t) is { } segment)
+        {
+            double target = segment.TargetKph / 3.6;
+            double delta = target - Model.LeadSpeed;
+            double maxDelta = segment.Accel <= 0 ? double.PositiveInfinity : segment.Accel * Simulation.StepSeconds;
+            Model.LeadSpeed = Math.Max(0, Model.LeadSpeed + Math.Clamp(delta, -maxDelta, maxDelta));
+        }
+        SensorValid = RadarSensorOk && !Scenario.FaultActive(ScenarioDefinition.RadarInvalid, t);
+        bool radarViaBus = Bus.Enabled && Bus.Mappings.Any(m => m.Direction == MappingDirection.BusToModel &&
+            string.Equals(m.Variable, "ACC/RadarValidIn", StringComparison.OrdinalIgnoreCase));
+        if (Bus.Enabled)
+        {
+            HashSet<string>? suppressed = Scenario.FaultActive(ScenarioDefinition.RadarMessageLoss, t) ? new() { "RDR_Object" } : null;
+            Bus.Process(t, Variables, suppressed);
+        }
+        if (!radarViaBus) Model.RadarValid = SensorValid;
+        var sample = Model.Step();
+        Recorder.Capture();
+        Stepped?.Invoke();
+        return sample;
+    }
+
+    /// <summary>Runs the platform for the given virtual duration (offline, as fast as possible).</summary>
+    public void Run(double seconds)
+    {
+        long steps = (long)Math.Round(seconds / Simulation.StepSeconds);
+        for (long i = 0; i < steps; i++) Step();
+    }
+
+    double TimeToCollision()
+    {
+        var s = Model.Current;
+        double closing = s.EgoSpeed - s.TargetSpeed;
+        return closing > 1e-6 ? Math.Min(99, s.TargetDistance / closing) : 99;
+    }
+
+    VariableRegistry BuildVariables()
+    {
+        var r = new VariableRegistry();
+        void P(string name, string unit, double min, double max, string description, Func<ModelParameters, double> get, Func<ModelParameters, double, ModelParameters> set) =>
+            r.Add(new Variable("Parameters/" + name, unit, VariableKind.Parameter, min, max, description,
+                () => get(Model.Parameters), v => Model.Parameters = set(Model.Parameters, v)));
+
+        r.Add(new Variable("Simulation/Time", "s", VariableKind.Measurement, 0, 1e9, "Virtual time since reset", () => Model.Current.Time));
+        r.Add(new Variable("Simulation/Collision", "-", VariableKind.Measurement, 0, 1, "1 after contact with lead or traffic object", () => Model.Current.Collision ? 1 : 0));
+        r.Add(new Variable("Simulation/ImpactSpeed", "km/h", VariableKind.Measurement, 0, 400, "Closing speed at first contact", () => Model.ImpactSpeed * 3.6));
+        r.Add(new Variable("Plant/EgoSpeed", "km/h", VariableKind.Measurement, 0, 216, "Ego vehicle speed", () => Model.Current.EgoSpeed * 3.6));
+        r.Add(new Variable("Plant/EgoAccel", "m/s²", VariableKind.Measurement, -12, 5, "Applied ego acceleration", () => Model.Current.Accel));
+        r.Add(new Variable("Plant/EgoTravel", "m", VariableKind.Measurement, 0, 1e9, "Distance travelled since reset", () => Model.EgoTravel));
+        r.Add(new Variable("Environment/LeadSpeed", "km/h", VariableKind.Input, 0, 216, "Lead vehicle speed (writing switches to manual lead control)",
+            () => Model.LeadSpeed * 3.6, v => { ManualLeadControl = true; Model.LeadSpeed = v / 3.6; }));
+        r.Add(new Variable("Environment/Gap", "m", VariableKind.Measurement, 0, 10000, "Bumper-to-bumper distance to the lead vehicle", () => Model.Current.Gap));
+        r.Add(new Variable("Environment/RadarSensorOk", "-", VariableKind.Input, 0, 1, "Radar sensor health (0 = failed)",
+            () => RadarSensorOk ? 1 : 0, v => RadarSensorOk = v >= 0.5));
+        r.Add(new Variable("Sensor/Radar/ObjDistance", "m", VariableKind.Measurement, 0, 655, "Distance to tracked object",
+            () => Math.Min(655, Model.Current.TargetDistance)));
+        r.Add(new Variable("Sensor/Radar/ObjRelSpeed", "m/s", VariableKind.Measurement, -327, 327, "Closing speed to tracked object (positive = approaching)",
+            () => Model.Current.EgoSpeed - Model.Current.TargetSpeed));
+        r.Add(new Variable("Sensor/Radar/ObjValid", "-", VariableKind.Measurement, 0, 1, "Radar reports valid data", () => SensorValid ? 1 : 0));
+        r.Add(new Variable("Sensor/Radar/TTC", "s", VariableKind.Measurement, 0, 99, "Time to collision with tracked object (99 = not closing)", TimeToCollision));
+        r.Add(new Variable("ACC/RadarValidIn", "-", VariableKind.Input, 0, 1, "Radar validity received by the ACC (from CAN RDR_ObjValid)",
+            () => Model.RadarValid ? 1 : 0, v => Model.RadarValid = v >= 0.5));
+        r.Add(new Variable("ACC/SetSpeed", "km/h", VariableKind.Input, 0, 216, "Driver set speed", () => Model.SetSpeed * 3.6, v => Model.SetSpeed = v / 3.6));
+        r.Add(new Variable("ACC/Mode", "-", VariableKind.Measurement, 0, 4, "0 Ready, 1 ACC, 2 AEB, 3 Radar unavailable, 4 Collision",
+            () => VariableRegistry.ModeCode(Model.Current.Mode)));
+        r.Add(new Variable("ACC/AccelRequest", "m/s²", VariableKind.Measurement, -12, 5, "Controller acceleration request", () => Model.Current.Accel));
+        r.Add(new Variable("ACC/AebActive", "-", VariableKind.Measurement, 0, 1, "AEB braking active", () => Model.Current.Mode == Simulation.ModeAeb ? 1 : 0));
+        P("TimeGap", "s", 0.5, 5, "ACC desired time gap", p => p.TimeGap, (p, v) => p with { TimeGap = v });
+        P("StandstillGap", "m", 0.5, 20, "ACC gap at standstill", p => p.StandstillGap, (p, v) => p with { StandstillGap = v });
+        P("KpSpeed", "1/s", 0, 5, "Speed control gain", p => p.KpSpeed, (p, v) => p with { KpSpeed = v });
+        P("KpGap", "1/s²", 0, 5, "Gap control gain", p => p.KpGap, (p, v) => p with { KpGap = v });
+        P("KdRelative", "1/s", 0, 5, "Relative speed damping", p => p.KdRelative, (p, v) => p with { KdRelative = v });
+        P("AccelMax", "m/s²", 0, 5, "ACC acceleration limit", p => p.AccelMax, (p, v) => p with { AccelMax = v });
+        P("DecelMax", "m/s²", -10, 0, "ACC deceleration limit", p => p.DecelMax, (p, v) => p with { DecelMax = v });
+        P("AebTtc", "s", 0, 5, "AEB TTC trigger threshold", p => p.AebTtc, (p, v) => p with { AebTtc = v });
+        P("AebDecel", "m/s²", -12, 0, "AEB deceleration command", p => p.AebDecel, (p, v) => p with { AebDecel = v });
+        P("SensorRange", "m", 10, 1000, "Radar detection range", p => p.SensorRange, (p, v) => p with { SensorRange = v });
+        return r;
+    }
+}

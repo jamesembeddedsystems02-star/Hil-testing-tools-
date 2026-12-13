@@ -2,15 +2,15 @@
 
 Independent educational virtual bench, not an official dSPACE tool.
 
-One window hosts six tools that share one virtual platform. Each tool has the same frame as the dSPACE tools it imitates: a ribbon (blue File tab, Home tab, tool tabs), a navigator pane on the left, the working area in the centre, a properties pane on the right and the Message Viewer at the bottom. The quick access toolbar (top left) and the status bar are global.
+One window hosts six tools that share one virtual platform; any tool can also be opened in its own window (quick access ⧉ or right-click its tab) and docks back when that window closes. Each tool has the same frame as the dSPACE tools it imitates: a ribbon (blue File tab, Home tab, tool tabs), a navigator pane on the left, the working area in the centre, a properties pane on the right and the Message Viewer at the bottom. The quick access toolbar (top left) and the status bar are global.
 
 | Workspace | Panes | Ribbon tabs |
 |---|---|---|
 | Configuration | Project Manager · Signal chain + function block table · Properties Browser · Conflicts Viewer / Build Log | Home (check, build) · Signal Chain (function blocks, model ports) |
-| Measurement | Project Manager + Variable Browser · Layout canvas · Instrument Selector + Properties · Calibration / Measurement Data Pool | Home (platform, recorder, export) · Layouting · Calibration |
+| Measurement | Project Manager + Variable Browser · Layout tabs · Instrument Selector + Properties · Calibration / Measurement configuration / Measurement Data Pool | Home (platform, recorder, data) · Layouting (instruments, layouts) · Calibration |
 | Automation | Project Manager + Library Browser · Sequence Builder · Properties · Result Browser | Home (execute, report) · Project · Sequence |
 | Scenario | Project Navigator · Scenario Editor (parameter set, maneuver, traffic, faults) · Scenario Preview | Home (download, online control) · Scenario |
-| Motion | Scene Explorer · 3D view · Properties | Home (animation, observers, scenarios) · Scene |
+| Motion | Scene Explorer · 3D view · Properties | Home (animation, observers, scenarios) · Playback (record, play, timeline) · Scene |
 | Bus Manager | Buses Browser · Bus monitor / signal mapping / manipulation · Properties | Home (restbus, monitor) · Communication Matrix · Mapping |
 
-Verification: see TEST_CATALOG.md (automated) and USER_GUIDE.md section 7 (manual). Desktop timing is not hard real time. Physical I/O, floating/dockable panes, multiple layouts, graphical sequence control flow and sensor rendering remain unimplemented; see DSPACE_GAP_REVIEW.md.
+Verification: see TEST_CATALOG.md (automated) and USER_GUIDE.md section 7 (manual). Desktop timing is not hard real time. Physical I/O, floating/dockable panes inside a tool, parallel sequence branches and sensor rendering remain unimplemented; see DSPACE_GAP_REVIEW.md.

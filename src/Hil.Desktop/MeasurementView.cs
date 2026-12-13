@@ -572,6 +572,7 @@ public sealed class MeasurementView : UserControl, ISelfCheck
         ResetToReference();
         layoutTabs.SelectedIndex = 0;
         bottom.SelectedIndex = 2;
+        vm.RefreshAll();
         RefreshAll();
     }
 

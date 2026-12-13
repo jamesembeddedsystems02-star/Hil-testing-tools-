@@ -428,7 +428,9 @@ public sealed class AutomationView : UserControl, ISelfCheck
         string file = Ui.TempFile("selfcheck-report.html");
         WriteReport(file);
         yield return $"report {new FileInfo(file).Length} bytes";
-        var keep = vm.Project.Sequences.FirstOrDefault();
+        // Leave the control-flow example open so its nesting is visible.
+        var keep = vm.Project.Sequences.FirstOrDefault(s => s.Name == "TC_ACC_LeadSpeedSweep") ?? vm.Project.Sequences.FirstOrDefault();
         if (keep != null) { FillProject(keep); Open(keep); }
+        vm.RefreshAll();
     }
 }

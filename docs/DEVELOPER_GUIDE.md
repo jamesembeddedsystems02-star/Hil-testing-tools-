@@ -25,7 +25,7 @@ flowchart TD
   end
   AV --> AUTO
   CV --> CHAIN
-  CLI[Hil.SmokeTests] --> SUITE[VirtualTestSuite: 45 tests]
+  CLI[Hil.SmokeTests] --> SUITE[VirtualTestSuite: 48 tests]
   UI[Hil.UiSmoke] --> MW
 ```
 
@@ -88,7 +88,7 @@ These are educational constants, not production calibrations.
 | src/Hil.Desktop/App.xaml | Shared styles (ribbon tabs, File tab, tool tabs) |
 | src/Hil.Desktop/Ui.cs | Ribbon, pane, table and layout helpers; icon glyphs |
 | src/Hil.Desktop/WorkbenchViewModel.cs | Platform timer, commands, project load/save, messages |
-| src/Hil.Desktop/*View.cs, Instruments.cs | One view per workspace; ControlDesk-style instruments |
+| src/Hil.Desktop/*View.cs, Instruments.cs, RecordingWindow.cs | One view per workspace; ControlDesk-style instruments; recording viewer |
 | tests/Hil.SmokeTests | Console regression runner |
 | tests/Hil.UiSmoke | Windows GUI smoke test; each view implements `ISelfCheck` |
 

@@ -12,6 +12,7 @@ public static partial class VirtualTestSuite
 
     static void AddToolchainTests(Action<string, string, Func<(bool, string)>> Test)
     {
+        AddBusIssueTests(Test);
         Test("INT-002", "Successful calibration write is journaled; rejected writes are not", () =>
         {
             var b = new Bench();
@@ -271,6 +272,7 @@ public static partial class VirtualTestSuite
                 var bad = r.Blocks.FirstOrDefault(x => x.Verdict is Verdict.Failed or Verdict.Error);
                 return (r.Verdict == Verdict.Passed, bad is null ? $"{r.Blocks.Count} blocks; {F(r.VirtualDuration)} s virtual" : $"{bad.Block}: {bad.Evidence}");
             });
+        AddAutomationReviewTests(Test);
         Test("AUT-002", "Failed checks and errors are reported, not hidden", () =>
         {
             var fail = SequenceRunner.Run(new TestSequence { Name = "f", Blocks = { new() { Kind = BlockKind.Check, Variable = "Plant/EgoSpeed", Operator = ">", Value = 500 } } });

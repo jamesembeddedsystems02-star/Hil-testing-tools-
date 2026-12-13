@@ -56,22 +56,56 @@ public static class CanCodec
     {
         ulong raw = ExtractRaw(data, s);
         double value;
-        if (s.Signed && s.Length < 64 && (raw & (1UL << (s.Length - 1))) != 0)
+        if (s.ValueType == DbcValueType.Float32)
+            value = BitConverter.Int32BitsToSingle(unchecked((int)raw));
+        else if (s.ValueType == DbcValueType.Float64)
+            value = BitConverter.Int64BitsToDouble(unchecked((long)raw));
+        else if (s.Signed && s.Length < 64 && (raw & (1UL << (s.Length - 1))) != 0)
             value = unchecked((long)(raw | (~0UL << s.Length)));       // sign-extend two's complement
         else value = s.Signed ? unchecked((double)(long)raw) : (double)raw;
         return value * s.Factor + s.Offset;
     }
 
-    /// <summary>Encodes a physical value. Values are rounded to the nearest raw step and saturated to the raw range.</summary>
+    /// <summary>Encodes a physical value after clamping it to the declared range when bounds are supplied.
+    /// Integer signals quantize to raw steps; IEEE signals preserve the declared floating-point format.</summary>
     public static void Encode(Span<byte> data, DbcSignal s, double physical)
     {
         if (!double.IsFinite(physical)) physical = 0;
-        double rawValue = Math.Round((physical - s.Offset) / s.Factor, MidpointRounding.AwayFromZero);
-        double min = s.Signed ? -Math.Pow(2, s.Length - 1) : 0;
-        double max = s.Signed ? Math.Pow(2, s.Length - 1) - 1 : Math.Pow(2, s.Length) - 1;
-        rawValue = Math.Clamp(rawValue, min, max);
-        ulong raw = s.Signed ? unchecked((ulong)(long)rawValue) : (ulong)rawValue;
-        if (s.Length < 64) raw &= (1UL << s.Length) - 1;
+        // CANdb++ exports often use [0|0] when no physical limits are specified.
+        bool hasBounds = s.Min != 0 || s.Max != 0;
+        if (hasBounds) physical = Math.Clamp(physical, s.Min, s.Max);
+        double scaled = (physical - s.Offset) / s.Factor;
+        if (s.ValueType == DbcValueType.Float32)
+        {
+            var rawFloat = (float)Math.Clamp(scaled, -float.MaxValue, float.MaxValue);
+            InsertRaw(data, s, unchecked((uint)BitConverter.SingleToInt32Bits(rawFloat)));
+            return;
+        }
+        if (s.ValueType == DbcValueType.Float64)
+        {
+            var rawDouble = Math.Clamp(scaled, -double.MaxValue, double.MaxValue);
+            InsertRaw(data, s, unchecked((ulong)BitConverter.DoubleToInt64Bits(rawDouble)));
+            return;
+        }
+        double rawValue = Math.Round(scaled, MidpointRounding.AwayFromZero);
+        if (hasBounds)
+        {
+            double a = (s.Min - s.Offset) / s.Factor;
+            double b = (s.Max - s.Offset) / s.Factor;
+            // If the declared interval contains raw steps, do not round beyond it.
+            // One ULP allows for binary rounding of exact decimal DBC scaling.
+            var lower = Math.Ceiling(Math.BitDecrement(Math.Min(a, b)));
+            var upper = Math.Floor(Math.BitIncrement(Math.Max(a, b)));
+            if (lower <= upper) rawValue = Math.Clamp(rawValue, lower, upper);
+        }
+        int magnitudeBits = s.Signed ? s.Length - 1 : s.Length;
+        double exclusiveUpper = Math.ScaleB(1.0, magnitudeBits);
+        ulong mask = s.Length == 64 ? ulong.MaxValue : (1UL << s.Length) - 1;
+        // Compare to the exclusive power-of-two boundary before narrowing, since
+        // 2^63 - 1 and 2^64 - 1 cannot be represented exactly as doubles.
+        ulong raw = rawValue >= exclusiveUpper ? (s.Signed ? mask >> 1 : mask)
+            : s.Signed ? unchecked((ulong)(long)Math.Max(rawValue, -exclusiveUpper)) & mask
+            : (ulong)Math.Max(rawValue, 0) & mask;
         InsertRaw(data, s, raw);
     }
 }

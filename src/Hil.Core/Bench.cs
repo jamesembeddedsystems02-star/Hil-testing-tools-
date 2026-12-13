@@ -10,6 +10,7 @@ namespace Hil.Core;
 /// </summary>
 public sealed class Bench
 {
+    public const string RadarValidityInput = "ACC/RadarValidIn";
     public Simulation Model { get; } = new();
     public VariableRegistry Variables { get; }
     public VirtualCanBus Bus { get; } = new();
@@ -36,6 +37,12 @@ public sealed class Bench
     }
 
     public double Time => Model.Current.Time;
+
+    public IReadOnlyList<string> RadarReceiveMessages => Bus.Mappings
+        .Where(m => m.Direction == MappingDirection.BusToModel &&
+            string.Equals(m.Variable, RadarValidityInput, StringComparison.OrdinalIgnoreCase))
+        .Select(m => Bus.ResolveSignal(m.Signal)?.Message)
+        .OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
 
     /// <summary>Downloads a scenario (ModelDesk "download"): validates it, applies initial conditions and traffic.</summary>
     public void LoadScenario(ScenarioDefinition scenario)
@@ -73,14 +80,14 @@ public sealed class Bench
             Model.LeadSpeed = Math.Max(0, Model.LeadSpeed + Math.Clamp(delta, -maxDelta, maxDelta));
         }
         SensorValid = RadarSensorOk && !Scenario.FaultActive(ScenarioDefinition.RadarInvalid, t);
-        bool radarViaBus = Bus.Enabled && Bus.Mappings.Any(m => m.Direction == MappingDirection.BusToModel &&
-            string.Equals(m.Variable, "ACC/RadarValidIn", StringComparison.OrdinalIgnoreCase));
+        var radarMessages = Bus.Enabled ? RadarReceiveMessages : Array.Empty<string>();
         if (Bus.Enabled)
         {
-            HashSet<string>? suppressed = Scenario.FaultActive(ScenarioDefinition.RadarMessageLoss, t) ? new() { "RDR_Object" } : null;
-            Bus.Process(t, Variables, suppressed);
+            HashSet<string>? suppressed = Scenario.FaultActive(ScenarioDefinition.RadarMessageLoss, t)
+                ? new HashSet<string>(radarMessages, StringComparer.Ordinal) : null;
+            Bus.Process(t, Variables, suppressed, Simulation.StepSeconds);
         }
-        if (!radarViaBus) Model.RadarValid = SensorValid;
+        if (radarMessages.Count == 0) Model.RadarValid = SensorValid;
         var sample = Model.Step();
         Events.Append((long)Math.Round(Model.Current.Time / Simulation.StepSeconds), Model.Current.Time,
             "Platform", "ModelStep", "Simulation/Time", Model.Current.Time);
@@ -92,8 +99,19 @@ public sealed class Bench
     /// <summary>Runs the platform for the given virtual duration (offline, as fast as possible).</summary>
     public void Run(double seconds)
     {
-        long steps = (long)Math.Round(seconds / Simulation.StepSeconds);
+        long steps = DurationSteps(seconds);
         for (long i = 0; i < steps; i++) Step();
+    }
+
+    // The fixed-step model cannot represent fractions of a raster. Reject them instead
+    // of silently rounding, including waits that would otherwise perform no simulation.
+    internal static long DurationSteps(double seconds)
+    {
+        double steps = seconds / Simulation.StepSeconds;
+        double rounded = Math.Round(steps);
+        if (!double.IsFinite(steps) || seconds < 0 || rounded >= long.MaxValue || Math.Abs(steps - rounded) > 1e-8)
+            throw new ArgumentOutOfRangeException(nameof(seconds), "Duration must be a nonnegative multiple of the 20 ms simulation step.");
+        return (long)rounded;
     }
 
     double TimeToCollision()
@@ -127,7 +145,7 @@ public sealed class Bench
             () => Model.Current.EgoSpeed - Model.Current.TargetSpeed));
         r.Add(new Variable("Sensor/Radar/ObjValid", "-", VariableKind.Measurement, 0, 1, "Radar reports valid data", () => SensorValid ? 1 : 0));
         r.Add(new Variable("Sensor/Radar/TTC", "s", VariableKind.Measurement, 0, 99, "Time to collision with tracked object (99 = not closing)", TimeToCollision));
-        r.Add(new Variable("ACC/RadarValidIn", "-", VariableKind.Input, 0, 1, "Radar validity received by the ACC (from CAN RDR_ObjValid)",
+        r.Add(new Variable(RadarValidityInput, "-", VariableKind.Input, 0, 1, "Radar validity received through the mapped CAN signal",
             () => Model.RadarValid ? 1 : 0, v => Model.RadarValid = v >= 0.5));
         r.Add(new Variable("ACC/SetSpeed", "km/h", VariableKind.Input, 0, 216, "Driver set speed", () => Model.SetSpeed * 3.6, v => Model.SetSpeed = v / 3.6));
         r.Add(new Variable("ACC/Mode", "-", VariableKind.Measurement, 0, 4, "0 Ready, 1 ACC, 2 AEB, 3 Radar unavailable, 4 Collision",

@@ -44,7 +44,7 @@ Save everything with *File ▸ Save project* (`.gshil`).
 **Calibration:** in Measurement set `Parameters/TimeGap` to 2.5 on the working page and run *Manual follow*: the following distance grows. `TC_CAL_TimeGap` automates this.
 
 ## 6. Automated verification
-- Model and toolchain tests: `dotnet run --project tests/Hil.SmokeTests/Hil.SmokeTests.csproj -c Release -- results.csv` (exit code 0 = all 48 passed), or *Automation ▸ Home ▸ Regression suite*.
+- Model and toolchain tests: `dotnet run --project tests/Hil.SmokeTests/Hil.SmokeTests.csproj -c Release -- results.csv` (exit code 0 = all checks passed), or *Automation ▸ Home ▸ Regression suite*.
 - GUI smoke test (Windows): `dotnet run --project tests/Hil.UiSmoke/Hil.UiSmoke.csproj -c Release -- screenshots`.
 See TEST_CATALOG.md.
 
@@ -72,3 +72,7 @@ See TEST_CATALOG.md.
 
 ## 9. Safety and limitations
 Do not connect ECU pins, power supplies, actuators or fault-injection relays. There are no physical I/O drivers, no hard real-time guarantee and no electrical protection. Educational models only — see HARDWARE_ROADMAP.md before any hardware work.
+
+### Packaging a Windows release
+
+Pull requests and pushes to main still run the repository CI workflow. Publishing a new Windows ZIP requires an explicit, unused `build-*` tag on the verified commit. A manual Windows package workflow run on a branch produces an Actions artifact only.

@@ -75,6 +75,38 @@ internal static class Program
                 }
                 Save(window, Path.Combine(outDir, $"{i:00}-{Sanitize(header)}.png"), print);
             }
+            // Common View tab: learners can hide and reopen a tool pane without losing its state.
+            tabs.SelectedIndex = 2;
+            Pump(250);
+            var measurementRibbon = FindVisual<TabControl>((MeasurementView)((TabItem)tabs.Items[2]).Content,
+                t => t.Items.OfType<TabItem>().Any(i => Equals(i.Header, "View")));
+            if (measurementRibbon == null) failures.Add("Measurement is missing the View ribbon tab.");
+            else
+            {
+                var viewTab = measurementRibbon.Items.OfType<TabItem>()
+                    .First(i => Equals(i.Header, "View"));
+                measurementRibbon.SelectedItem = viewTab;
+                Pump(200);
+                var measurementRoot = (MeasurementView)((TabItem)tabs.Items[2]).Content;
+                var managedPane = FindVisual<Border>(measurementRoot,
+                    b => b.Tag is string tag && tag.StartsWith("ToolPane:", StringComparison.Ordinal));
+                var hidePane = FindVisual<Button>(measurementRoot, b => b.Name == "PaneHideButton");
+                var restorePanes = FindVisual<Button>(measurementRoot, b => b.Name == "PaneShowAllButton");
+                if (managedPane == null || hidePane == null || restorePanes == null)
+                    failures.Add("View ribbon lacks functional tool pane controls.");
+                else
+                {
+                    hidePane.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, hidePane));
+                    Pump(150);
+                    if (managedPane.Visibility != Visibility.Collapsed)
+                        failures.Add("Hide pane command did not collapse the targeted panel.");
+                    restorePanes.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, restorePanes));
+                    Pump(150);
+                    if (managedPane.Visibility != Visibility.Visible)
+                        failures.Add("Show all panes did not restore the panel.");
+                    else Console.WriteLine("[View] Hide and restore tool pane passed.");
+                }
+            }
             // Real tool-pane docking: float a Measurement pane without recreating the control,
             // close its owned window, and verify the same pane returns to the layout.
             tabs.SelectedIndex = 2;

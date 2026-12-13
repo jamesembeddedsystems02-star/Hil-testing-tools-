@@ -12,6 +12,7 @@ public static partial class VirtualTestSuite
             try { var (pass,evidence)=run(); results.Add(new(id,name,pass,evidence)); }
             catch(Exception e) { results.Add(new(id,name,false,e.Message)); }
         }
+        AddVirtualRackTests(Test);
         Test("SIM-001","Fixed virtual time",()=>{
             var s=new Simulation(); for(int i=0;i<500;i++)s.Step();
             return (Math.Abs(s.Current.Time-10)<1e-8,$"time={s.Current.Time:F6} s"); });
@@ -58,7 +59,6 @@ public static partial class VirtualTestSuite
             try { SceneMotion.Position(0,0,0,0,1,0,-1,0,0); return (false,"Negative duration accepted"); }
             catch(ArgumentOutOfRangeException){return (reset==(0d,-20d),"Reset pose restored; invalid duration rejected");} });
         AddToolchainTests(Test);
-        AddVirtualRackTests(Test);
         return results;
     }
     public static string ToCsv(IEnumerable<TestResult> results)

@@ -58,14 +58,15 @@ internal static class ToolPaneLayoutStore
 
     public static void SetFloatingBounds(string key, double width, double height, double left, double top)
     {
-        if (!double.IsFinite(width) || !double.IsFinite(height) || width < 380 || height < 250 ||
-            !double.IsFinite(left) || !double.IsFinite(top)) return;
+        // A startup-centred WPF window can report an undefined Left/Top in some
+        // environments; preserve size even when only coordinates are unavailable.
+        if (!double.IsFinite(width) || !double.IsFinite(height) || width < 380 || height < 250) return;
         Update(key, current => current with
         {
             FloatWidth = Math.Clamp(width, 380, 4000),
             FloatHeight = Math.Clamp(height, 250, 3000),
-            FloatLeft = left,
-            FloatTop = top
+            FloatLeft = double.IsFinite(left) ? left : current.FloatLeft,
+            FloatTop = double.IsFinite(top) ? top : current.FloatTop
         });
     }
 

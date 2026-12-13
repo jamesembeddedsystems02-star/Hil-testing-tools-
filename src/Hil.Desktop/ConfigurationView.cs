@@ -50,6 +50,26 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
                     Ui.Command("Add model port", Glyph.Add, AddPort)),
                 Ui.Group("Application",
                     Ui.Command("Default application", Glyph.Reset, () => { vm!.Project.Configuration = SignalChainProject.Default(); Rebuild(); }))
+            }),
+            // The five official ConfigurationDesk Getting Started chapters, mapped to
+            // actionable controls on our independently developed virtual platform.
+            ("Getting Started", new[]
+            {
+                Ui.Group("1 · Project",
+                    Ui.Command("Project & app", Glyph.New, () => GuideSection(0),
+                        "Step 1: manage the project and application")),
+                Ui.Group("2 · Topology",
+                    Ui.Command("Hardware topology", Glyph.Network, () => GuideSection(2),
+                        "Step 2: inspect the virtual hardware topology")),
+                Ui.Group("3 · I/O",
+                    Ui.Command("I/O functions", Glyph.Settings, () => GuideSection(3),
+                        "Step 3: implement and inspect I/O function blocks")),
+                Ui.Group("4 · Model",
+                    Ui.Command("Model interfaces", Glyph.Chart, () => GuideSection(4),
+                        "Step 4: inspect model interface ports and mappings")),
+                Ui.Group("5 · Deploy",
+                    Ui.Command("Build & load", Glyph.Build, Build,
+                        "Step 5: validate, build and load the virtual application"))
             }));
 
         functions.Columns.Add(Ui.TextColumn("Function block", nameof(FunctionBlock.Name), 1.2, readOnly: false));
@@ -79,6 +99,46 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         functions.SelectionChanged += (_, _) => ShowProperties();
         Content = Ui.Workspace(ribbon, Ui.Rows(Ui.Columns(Ui.Pane("Project Manager", tree), centre, Ui.Pane("Properties Browser", new ScrollViewer { Content = propertyPanel }), 250, 270), Ui.Pane("Conflicts Viewer / Build Log", bottom), 170));
         Loaded += (_, _) => Attach();
+    }
+
+    /// <summary>Navigate to a real editor or topology node used in each guided lesson.</summary>
+    void GuideSection(int step)
+    {
+        if (vm is null) return;
+        if (step == 3)
+        {
+            functions.Focus();
+            if (functions.Items.Count > 0)
+            {
+                functions.SelectedIndex = 0;
+                functions.ScrollIntoView(functions.SelectedItem);
+            }
+            vm.Log("Getting Started 3/5: edit the I/O function type, direction, resource and device pin; check conflicts.");
+            return;
+        }
+        if (tree.Items.Count == 0) Rebuild();
+        if (tree.Items.Count == 0 || tree.Items[0] is not TreeViewItem application) return;
+        application.IsExpanded = true;
+        TreeViewItem? node = step switch
+        {
+            0 => application,
+            2 => application.Items.Count > 1 ? application.Items[1] as TreeViewItem : null,
+            4 => application.Items.Count > 2 ? application.Items[2] as TreeViewItem : null,
+            _ => null
+        };
+        if (node == null) return;
+        node.IsExpanded = true;
+        node.IsSelected = true;
+        node.BringIntoView();
+        tree.Focus();
+        string instruction = step switch
+        {
+            0 => "Getting Started 1/5: create/open a project, inspect the application and save the .gshil file.",
+            2 => "Getting Started 2/5: inspect the virtual hardware topology and I/O resource assignments.",
+            4 => "Getting Started 4/5: inspect model interface ports and connect them to function blocks.",
+            _ => "Getting Started"
+        };
+        vm.Log(instruction);
     }
 
     void Attach()

@@ -29,7 +29,7 @@ public sealed record RecordingData(IReadOnlyList<(string Path, string Unit)> Cha
 public sealed record RecorderTrigger(string Variable, string Operator, double Value);
 
 /// <summary>
-/// ControlDesk-style recorder (optional start trigger with pre-trigger time and automatic stop): captures selected variables every Downsample model steps
+/// ControlDesk-style recorder (optional start/stop triggers with pre-trigger time and automatic stop): captures selected variables every Downsample model steps
 /// (raster = Downsample × 20 ms) until stopped, then exports CSV or ASAM MDF 4.10 (.mf4).
 /// </summary>
 public sealed class Recorder
@@ -60,6 +60,10 @@ public sealed class Recorder
     public bool Truncated { get; private set; }
     /// <summary>Optional start trigger. While armed, only the last PreTrigger seconds are kept.</summary>
     public RecorderTrigger? Trigger { get; set; }
+    /// <summary>Optional condition that completes a recording after the start trigger has fired.</summary>
+    public RecorderTrigger? StopTrigger { get; set; }
+    /// <summary>Virtual time when the configured stop condition fired; null for manual/time-based stops.</summary>
+    public double? StopTriggerTime { get; private set; }
     /// <summary>Seconds of data kept from before the trigger (0..60).</summary>
     public double PreTrigger { get; set; }
     /// <summary>Stop automatically this many seconds after the trigger (or start); 0 = stop manually.</summary>
@@ -68,6 +72,7 @@ public sealed class Recorder
     public bool IsArmed { get; private set; }
     public double? TriggerTime { get; private set; }
     Variable? triggerVariable;
+    Variable? stopTriggerVariable;
 
     public void Start()
     {
@@ -76,10 +81,18 @@ public sealed class Recorder
         if (!double.IsFinite(PreTrigger) || PreTrigger < 0 || PreTrigger > 60) throw new ArgumentOutOfRangeException(nameof(PreTrigger), "Pre-trigger must be 0..60 s.");
         if (!double.IsFinite(StopAfter) || StopAfter < 0 || StopAfter > 3600) throw new ArgumentOutOfRangeException(nameof(StopAfter), "Duration must be 0..3600 s.");
         triggerVariable = null;
+        stopTriggerVariable = null;
         if (Trigger != null)
         {
             triggerVariable = variables[Trigger.Variable];
             if (!SequenceRunner.Operators.Contains(Trigger.Operator)) throw new ArgumentException($"Unknown trigger operator '{Trigger.Operator}'.");
+            if (!double.IsFinite(Trigger.Value)) throw new ArgumentOutOfRangeException(nameof(Trigger), "Trigger threshold must be finite.");
+        }
+        if (StopTrigger != null)
+        {
+            stopTriggerVariable = variables[StopTrigger.Variable];
+            if (!SequenceRunner.Operators.Contains(StopTrigger.Operator)) throw new ArgumentException($"Unknown stop trigger operator '{StopTrigger.Operator}'.");
+            if (!double.IsFinite(StopTrigger.Value)) throw new ArgumentOutOfRangeException(nameof(StopTrigger), "Stop trigger threshold must be finite.");
         }
         active = Channels.Distinct(StringComparer.OrdinalIgnoreCase).Select(p => variables[p]).ToArray();
         columns = active.Select(_ => new List<double>()).ToArray();
@@ -88,6 +101,7 @@ public sealed class Recorder
         IsRecording = true;
         IsArmed = Trigger != null;
         TriggerTime = IsArmed ? null : clock();
+        StopTriggerTime = null;
         Capture(force: true);
     }
 
@@ -120,6 +134,13 @@ public sealed class Recorder
                 while (drop < time.Count && time[drop] < t - PreTrigger - 1e-9) drop++;
                 if (drop > 0) { time.RemoveRange(0, drop); foreach (var c in columns) c.RemoveRange(0, drop); }
             }
+        }
+        if (!IsArmed && StopTrigger is not null && stopTriggerVariable is not null &&
+            SequenceRunner.Compare(stopTriggerVariable.Read(), StopTrigger.Operator, StopTrigger.Value))
+        {
+            StopTriggerTime = t;
+            Stop();
+            return;
         }
         if (!IsArmed && StopAfter > 0 && TriggerTime is { } t0 && t - t0 >= StopAfter - 1e-9) Stop();
     }

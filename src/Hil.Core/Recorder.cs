@@ -25,8 +25,14 @@ public sealed record RecordingData(IReadOnlyList<(string Path, string Unit)> Cha
     public byte[] ToMf4() => Mdf4Writer.Write(this);
 }
 
-/// <summary>Start trigger: recording begins when Variable Operator Value holds.</summary>
-public sealed record RecorderTrigger(string Variable, string Operator, double Value);
+/// <summary>Applies to the result of Variable Operator Value, not the raw signal direction.</summary>
+public enum RecorderTriggerMode { Rising, Falling, Level }
+
+/// <summary>A recorder start or stop condition. New triggers default to a false-to-true edge.</summary>
+public sealed record RecorderTrigger(string Variable, string Operator, double Value)
+{
+    public RecorderTriggerMode Mode { get; init; } = RecorderTriggerMode.Rising;
+}
 
 /// <summary>
 /// ControlDesk-style recorder (optional start/stop triggers with pre-trigger time and automatic stop): captures selected variables every Downsample model steps
@@ -71,8 +77,39 @@ public sealed class Recorder
     /// <summary>Waiting for the trigger condition.</summary>
     public bool IsArmed { get; private set; }
     public double? TriggerTime { get; private set; }
-    Variable? triggerVariable;
-    Variable? stopTriggerVariable;
+    TriggerObserver? startObserver;
+    TriggerObserver? stopObserver;
+
+    sealed class TriggerObserver(RecorderTrigger condition, Variable variable)
+    {
+        bool? previous;
+        public bool Sample()
+        {
+            var current = SequenceRunner.Compare(variable.Read(), condition.Operator, condition.Value);
+            bool fired = condition.Mode switch
+            {
+                RecorderTriggerMode.Rising => previous == false && current,
+                RecorderTriggerMode.Falling => previous == true && !current,
+                RecorderTriggerMode.Level => current,
+                _ => throw new InvalidOperationException("Unknown recorder trigger mode.")
+            };
+            previous = current;
+            return fired;
+        }
+    }
+
+    TriggerObserver? CreateObserver(RecorderTrigger? condition, string argument)
+    {
+        if (condition is null) return null;
+        var variable = variables[condition.Variable];
+        if (!SequenceRunner.Operators.Contains(condition.Operator))
+            throw new ArgumentException($"Unknown trigger operator '{condition.Operator}'.", argument);
+        if (!double.IsFinite(condition.Value))
+            throw new ArgumentOutOfRangeException(argument, "Trigger threshold must be finite.");
+        if (!Enum.IsDefined(condition.Mode))
+            throw new ArgumentOutOfRangeException(argument, "Unknown recorder trigger mode.");
+        return new TriggerObserver(condition, variable);
+    }
 
     public void Start()
     {
@@ -80,26 +117,17 @@ public sealed class Recorder
         if (Channels.Count == 0) throw new InvalidOperationException("Select at least one variable to record.");
         if (!double.IsFinite(PreTrigger) || PreTrigger < 0 || PreTrigger > 60) throw new ArgumentOutOfRangeException(nameof(PreTrigger), "Pre-trigger must be 0..60 s.");
         if (!double.IsFinite(StopAfter) || StopAfter < 0 || StopAfter > 3600) throw new ArgumentOutOfRangeException(nameof(StopAfter), "Duration must be 0..3600 s.");
-        triggerVariable = null;
-        stopTriggerVariable = null;
-        if (Trigger != null)
-        {
-            triggerVariable = variables[Trigger.Variable];
-            if (!SequenceRunner.Operators.Contains(Trigger.Operator)) throw new ArgumentException($"Unknown trigger operator '{Trigger.Operator}'.");
-            if (!double.IsFinite(Trigger.Value)) throw new ArgumentOutOfRangeException(nameof(Trigger), "Trigger threshold must be finite.");
-        }
-        if (StopTrigger != null)
-        {
-            stopTriggerVariable = variables[StopTrigger.Variable];
-            if (!SequenceRunner.Operators.Contains(StopTrigger.Operator)) throw new ArgumentException($"Unknown stop trigger operator '{StopTrigger.Operator}'.");
-            if (!double.IsFinite(StopTrigger.Value)) throw new ArgumentOutOfRangeException(nameof(StopTrigger), "Stop trigger threshold must be finite.");
-        }
+        if (IsRecording) throw new InvalidOperationException("Recorder is already running.");
+        var pendingStart = CreateObserver(Trigger, nameof(Trigger));
+        var pendingStop = CreateObserver(StopTrigger, nameof(StopTrigger));
         active = Channels.Distinct(StringComparer.OrdinalIgnoreCase).Select(p => variables[p]).ToArray();
+        startObserver = pendingStart;
+        stopObserver = pendingStop;
         columns = active.Select(_ => new List<double>()).ToArray();
         time.Clear(); counter = 0; Truncated = false;
         startUtc = DateTime.UtcNow;
         IsRecording = true;
-        IsArmed = Trigger != null;
+        IsArmed = startObserver is not null;
         TriggerTime = IsArmed ? null : clock();
         StopTriggerTime = null;
         Capture(force: true);
@@ -125,6 +153,9 @@ public sealed class Recorder
         double t = clock();
         time.Add(t);
         for (int i = 0; i < active.Length; i++) columns[i].Add(active[i].Read());
+        // Continue observing the stop condition while armed so an earlier edge
+        // is not mistaken for a new transition when the recording starts.
+        bool stopFired = stopObserver?.Sample() == true;
         if (IsArmed)
         {
             // Trim on the trigger sample too, otherwise the pretrigger window
@@ -132,14 +163,13 @@ public sealed class Recorder
             int drop = 0;
             while (drop < time.Count && time[drop] < t - PreTrigger - 1e-9) drop++;
             if (drop > 0) { time.RemoveRange(0, drop); foreach (var c in columns) c.RemoveRange(0, drop); }
-            if (SequenceRunner.Compare(triggerVariable!.Read(), Trigger!.Operator, Trigger.Value))
+            if (startObserver!.Sample())
             {
                 IsArmed = false;
                 TriggerTime = t;
             }
         }
-        if (!IsArmed && StopTrigger is not null && stopTriggerVariable is not null &&
-            SequenceRunner.Compare(stopTriggerVariable.Read(), StopTrigger.Operator, StopTrigger.Value))
+        if (!IsArmed && stopFired)
         {
             StopTriggerTime = t;
             Stop();

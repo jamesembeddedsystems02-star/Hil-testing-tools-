@@ -7,6 +7,91 @@ public static partial class VirtualTestSuite
 {
     static void AddAutomationReviewTests(Action<string, string, Func<(bool, string)>> Test)
     {
+        Test("AUT-010", "Each scenario phase preserves separately timed evidence", () =>
+        {
+            var scenarios = new List<ScenarioDefinition>
+            {
+                new() { Name = "A <first>", Initial = new VirtualBenchConfig(Gap: 18) },
+                new() { Name = "B", Initial = new VirtualBenchConfig(Gap: 42) },
+            };
+            var sequence = new TestSequence { Name = "Reset across phases", Blocks =
+            {
+                new() { Kind = BlockKind.Wait, Time = 0.2 },
+                new() { Kind = BlockKind.LoadScenario, Text = "B" },
+                new() { Kind = BlockKind.Check, Variable = "Environment/Gap", Value = 42 },
+                new() { Kind = BlockKind.Wait, Time = 0.3 },
+            } };
+            var r = SequenceRunner.Run(sequence, scenarios, initialScenario: scenarios[0]);
+            var html = SequenceRunner.HtmlReport(new[] { r });
+            bool ok = r.Verdict == Verdict.Passed && r.Phases.Count == 2 &&
+                r.Phases[0].Capture.SampleCount == 3 && r.Phases[1].Capture.SampleCount == 4 &&
+                Math.Abs(r.Phases[1].StartInRun - 0.2) < 1e-9 && Math.Abs(r.VirtualDuration - 0.5) < 1e-9 &&
+                r.Blocks.Select(b => b.Phase).SequenceEqual(new[] { 1, 2, 2, 2 }) &&
+                html.Contains("Phase 1: A &lt;first&gt;") && html.Contains("Phase 2: B") &&
+                r.Evidence is { } evidence && html.Contains(evidence.RunId.ToString());
+            return (ok, $"phase count={r.Phases.Count}; total={F(r.VirtualDuration)}; verdict={r.Verdict}");
+        });
+        Test("AUT-011", "Run provenance detects applied edits, bus changes and scenario edits but ignores live time", () =>
+        {
+            var bench = new Bench();
+            var scenarios = ScenarioLibrary.BuiltIn().ToList();
+            var sequence = new TestSequence { Blocks = { new() { Kind = BlockKind.Check, Variable = "Simulation/Time" } } };
+            var r = SequenceRunner.Run(sequence, scenarios, bench.Model.Parameters, bench.Bus, bench.Scenario);
+            var evidence = r.Evidence!;
+            string Setup() => AutomationRunEvidence.SetupFingerprint(scenarios, bench.Model.Parameters, bench.Bus, bench.Scenario);
+            bool before = evidence.Matches(sequence, Setup());
+            bench.Step();
+            bool timeOnly = evidence.Matches(sequence, Setup());
+            sequence.Blocks[0].Value = 2;
+            bool recipe = !evidence.Matches(sequence, Setup());
+            sequence.Blocks[0].Value = 0;
+            bench.Bus.Overrides["RDR_ObjValid"] = 0;
+            bool bus = !evidence.Matches(sequence, Setup());
+            bench.Bus.Overrides.Clear();
+            scenarios[0].Description += " changed";
+            bool scenario = !evidence.Matches(sequence, Setup());
+            return (before && timeOnly && recipe && bus && scenario,
+                $"initial={before}; live step={timeOnly}; recipe drift={recipe}; bus drift={bus}; scenario drift={scenario}");
+        });
+        Test("AUT-012", "Invalid loop values and comparison tolerances fail preflight and import", () =>
+        {
+            bool Invalid(TestSequence sequence)
+            {
+                var r = SequenceRunner.Run(sequence);
+                if (r.Verdict != Verdict.Error || r.VirtualDuration != 0 || r.Blocks.Count != 1) return false;
+                try { SequenceRunner.FromJson(SequenceRunner.ToJson(new[] { sequence })); }
+                catch (InvalidDataException) { return true; }
+                return false;
+            }
+            bool fractional = Invalid(new TestSequence { Blocks = {
+                new() { Kind = BlockKind.Wait, Time = 1 }, new() { Kind = BlockKind.Loop, Value = 2.5 }, new() { Kind = BlockKind.EndLoop },
+            } });
+            bool negative = Invalid(new TestSequence { Blocks = {
+                new() { Kind = BlockKind.Check, Variable = "Simulation/Time", Tolerance = -0.01 },
+            } });
+            return (fractional && negative, $"fractional loop rejected={fractional}; negative tolerance rejected={negative}");
+        });
+        Test("AUT-013", "Scenario reloads cannot bypass the total virtual time or phase limits", () =>
+        {
+            var s = new TestSequence { Blocks =
+            {
+                new() { Kind = BlockKind.Wait, Time = 0.02 },
+                new() { Kind = BlockKind.LoadScenario, Text = "Manual follow (default)" },
+                new() { Kind = BlockKind.Wait, Time = SequenceRunner.MaxVirtualSeconds },
+            } };
+            var run = SequenceRunner.Run(s);
+            var loop = new TestSequence { Blocks =
+            {
+                new() { Kind = BlockKind.Loop, Value = SequenceRunner.MaxPhases },
+                new() { Kind = BlockKind.LoadScenario, Text = "Manual follow (default)" },
+                new() { Kind = BlockKind.EndLoop },
+            } };
+            var repeated = SequenceRunner.Run(loop);
+            return (run.Verdict == Verdict.Error && run.VirtualDuration == 0.02 && run.Blocks[^1].Evidence.Contains("cumulative") &&
+                repeated.Verdict == Verdict.Error && repeated.Phases.Count == SequenceRunner.MaxPhases &&
+                repeated.Blocks[^1].Evidence.Contains("phase limit"),
+                $"virtual bound={run.Blocks[^1].Evidence}; phase bound={repeated.Phases.Count}");
+        });
         Test("AUT-005", "Offline automation uses active bus configuration without mutating it", () =>
         {
             var live = new Bench();

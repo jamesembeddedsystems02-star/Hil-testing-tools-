@@ -76,11 +76,14 @@ public sealed record BlockResult(int Index, string Block, Verdict Verdict, doubl
 {
     /// <summary>1-based block number as shown in the sequence builder.</summary>
     public int Number => Index + 1;
+    public int Phase { get; init; }
 }
 
 public sealed record SequenceResult(string Name, Verdict Verdict, IReadOnlyList<BlockResult> Blocks, double VirtualDuration,
     TimeSpan WallTime, RecordingData Capture)
 {
+    public AutomationRunEvidence? Evidence { get; init; }
+    public IReadOnlyList<AutomationPhase> Phases { get; init; } = Array.Empty<AutomationPhase>();
     public string Summary => $"{Name}: {Verdict} ({Blocks.Count(b => b.Verdict == Verdict.Passed)} passed, " +
         $"{Blocks.Count(b => b.Verdict == Verdict.Failed)} failed, {Blocks.Count(b => b.Verdict == Verdict.Error)} errors)";
 }
@@ -92,7 +95,7 @@ public sealed record SequenceResult(string Name, Verdict Verdict, IReadOnlyList<
 public static class SequenceRunner
 {
     public const double MaxVirtualSeconds = 3600;
-    public const int MaxLoopCount = 1000, MaxExecutedBlocks = 100_000;
+    public const int MaxLoopCount = 1000, MaxExecutedBlocks = 100_000, MaxPhases = 256;
     public static readonly string[] Operators = { "==", "!=", "<", "<=", ">", ">=" };
     public static readonly string[] CaptureChannels = { "Plant/EgoSpeed", "Environment/LeadSpeed", "Environment/Gap", "ACC/AccelRequest", "ACC/Mode" };
 
@@ -121,10 +124,21 @@ public static class SequenceRunner
             foreach (var (signal, value) in projectBus.Overrides) bench.Bus.Overrides[signal] = value;
             bench.Bus.DisabledMessages.UnionWith(projectBus.DisabledMessages);
         }
+        var evidence = new AutomationRunEvidence(Guid.NewGuid(), DateTime.UtcNow, AutomationRunEvidence.SequenceFingerprint(sequence),
+            AutomationRunEvidence.SetupFingerprint(library, bench.Model.Parameters, bench.Bus, initialScenario ?? bench.Scenario),
+            (initialScenario ?? bench.Scenario).Name);
         var results = new List<BlockResult>();
+        var phases = new List<AutomationPhase>();
+        double phaseStart = 0;
+        void FinishPhase()
+        {
+            phases.Add(new(phases.Count + 1, bench.Scenario.Name, phaseStart, bench.Time, bench.Recorder.Stop()));
+            phaseStart += bench.Time;
+        }
         var watch = System.Diagnostics.Stopwatch.StartNew();
         try
         {
+            calibration?.Validate();
             if (initialScenario is not null) bench.LoadScenario(initialScenario);
             var mappingProblems = bench.Bus.ValidateMappings(bench.Variables).ToArray();
             if (mappingProblems.Length > 0)
@@ -134,7 +148,7 @@ public static class SequenceRunner
         {
             results.Add(new(-1, "Platform setup", Verdict.Error, bench.Time, ex.Message));
             return new(sequence.Name, Verdict.Error, results, bench.Time, watch.Elapsed,
-                new RecordingData(Array.Empty<(string, string)>(), Array.Empty<double>(), Array.Empty<double[]>(), DateTime.UtcNow));
+                new RecordingData(Array.Empty<(string, string)>(), Array.Empty<double>(), Array.Empty<double[]>(), DateTime.UtcNow)) { Evidence = evidence };
         }
 
         // Detect the first failed integration step, even within a multi-step Wait or Ramp.
@@ -147,23 +161,34 @@ public static class SequenceRunner
         bench.Recorder.Downsample = 5;
         bench.Recorder.Start();
         var (match, structureError) = Structure(sequence.Blocks);
-        if (structureError != null) results.Add(new(structureError.Value.Index, sequence.Blocks[structureError.Value.Index].Describe(), Verdict.Error, 0, structureError.Value.Message));
+        if (structureError is null)
+        {
+            for (int i = 0; i < sequence.Blocks.Count; i++)
+            {
+                if (ValidateBlock(sequence.Blocks[i], bench.Variables, library) is not { } problem) continue;
+                structureError = (i, problem);
+                break;
+            }
+        }
+        if (structureError != null) results.Add(new(structureError.Value.Index, sequence.Blocks[structureError.Value.Index]?.Describe() ?? "Invalid block", Verdict.Error, 0, structureError.Value.Message) { Phase = 1 });
         var loops = new Stack<(int Start, int Remaining, int Iteration)>();
         int pc = 0, executed = 0;
         while (structureError is null && pc < sequence.Blocks.Count)
         {
             var block = sequence.Blocks[pc];
-            if (++executed > MaxExecutedBlocks) { results.Add(new(pc, block.Describe(), Verdict.Error, bench.Time, "Too many executed blocks (endless loop?).")); break; }
+            if (++executed > MaxExecutedBlocks) { results.Add(new(pc, block.Describe(), Verdict.Error, bench.Time, "Too many executed blocks (endless loop?).") { Phase = phases.Count + 1 }); break; }
             string iteration = loops.Count > 0 ? $" [iteration {loops.Peek().Iteration}]" : "";
             try
             {
+                if (UsesTime(block.Kind) && phaseStart + bench.Time + block.Time > MaxVirtualSeconds + 1e-8)
+                    throw new InvalidOperationException("Sequence exceeds the 3600 s cumulative virtual time limit.");
                 switch (block.Kind)
                 {
                     case BlockKind.If:
                     {
                         double actual = bench.Variables.Read(block.Variable);
                         bool condition = Compare(actual, block.Operator, block.Value, block.Tolerance);
-                        results.Add(new(pc, block.Describe(), Verdict.Info, bench.Time, $"{block.Variable} = {Num(actual)} → {(condition ? "then" : "else")}{iteration}"));
+                        results.Add(new(pc, block.Describe(), Verdict.Info, bench.Time, $"{block.Variable} = {Num(actual)} → {(condition ? "then" : "else")}{iteration}") { Phase = phases.Count + 1 });
                         pc = condition ? pc + 1 : match[pc] + 1;   // match[If] = Else or EndIf
                         continue;
                     }
@@ -175,9 +200,8 @@ public static class SequenceRunner
                         continue;
                     case BlockKind.Loop:
                     {
-                        int count = (int)Math.Round(block.Value);
-                        if (count < 0 || count > MaxLoopCount) throw new ArgumentOutOfRangeException(nameof(block.Value), $"Loop count must be 0..{MaxLoopCount}.");
-                        results.Add(new(pc, block.Describe(), Verdict.Info, bench.Time, count == 0 ? "skipped" : $"{count} iteration(s)"));
+                        int count = (int)block.Value;
+                        results.Add(new(pc, block.Describe(), Verdict.Info, bench.Time, count == 0 ? "skipped" : $"{count} iteration(s)") { Phase = phases.Count + 1 });
                         if (count == 0) { pc = match[pc] + 1; continue; }
                         loops.Push((pc, count, 1));
                         pc++;
@@ -191,23 +215,79 @@ public static class SequenceRunner
                         continue;
                     }
                 }
-                var r = Execute(bench, block, pc, library);
-                results.Add(iteration.Length > 0 ? r with { Evidence = r.Evidence + iteration } : r);
-                if (r.Verdict == Verdict.Error) break;
+                if (block.Kind == BlockKind.LoadScenario)
+                {
+                    if (phases.Count + 1 >= MaxPhases)
+                        throw new InvalidOperationException($"Sequence exceeds the {MaxPhases} phase limit.");
+                    var next = library.First(s => string.Equals(s.Name, block.Text, StringComparison.OrdinalIgnoreCase));
+                    next.Validate();
+                    FinishPhase();
+                    bench.LoadScenario(next);
+                    bench.Recorder.Start();
+                    results.Add(new(pc, block.Describe(), Verdict.Info, bench.Time, next.Description + iteration) { Phase = phases.Count + 1 });
+                }
+                else
+                {
+                    var r = Execute(bench, block, pc);
+                    results.Add(r with { Evidence = r.Evidence + iteration, Phase = phases.Count + 1 });
+                    if (r.Verdict == Verdict.Error) break;
+                }
             }
             catch (Exception ex)
             {
-                results.Add(new(pc, block.Describe(), Verdict.Error, bench.Time, ex.Message));
+                results.Add(new(pc, block.Describe(), Verdict.Error, bench.Time, ex.Message) { Phase = phases.Count + 1 });
                 break;
             }
             pc++;
         }
-        var capture = bench.Recorder.IsRecording ? bench.Recorder.Stop() : bench.Recorder.Last
-            ?? new RecordingData(Array.Empty<(string, string)>(), Array.Empty<double>(), Array.Empty<double[]>(), DateTime.UtcNow);
+        if (bench.Recorder.IsRecording) FinishPhase();
+        var capture = phases[^1].Capture;
         var verdict = results.Any(r => r.Verdict == Verdict.Error) ? Verdict.Error
             : results.Any(r => r.Verdict == Verdict.Failed) ? Verdict.Failed
             : results.Any(r => r.Verdict == Verdict.Passed) ? Verdict.Passed : Verdict.Info;
-        return new(sequence.Name, verdict, results, bench.Time, watch.Elapsed, capture);
+        return new(sequence.Name, verdict, results.AsReadOnly(), phaseStart, watch.Elapsed, capture)
+        { Evidence = evidence, Phases = phases.AsReadOnly() };
+    }
+
+    static bool UsesTime(BlockKind kind) => kind is BlockKind.Wait or BlockKind.WaitUntil or BlockKind.CheckWhile or BlockKind.Ramp;
+
+    /// <summary>Shared, non-executing validation for imported and manually authored blocks.</summary>
+    public static string? ValidateBlock(TestBlock block, VariableRegistry? registry = null, IReadOnlyList<ScenarioDefinition>? library = null)
+    {
+        if (!Enum.IsDefined(block.Kind)) return $"Unknown block kind '{block.Kind}'.";
+        if (block.Kind == BlockKind.Loop && (!double.IsFinite(block.Value) || block.Value < 0 ||
+                block.Value > MaxLoopCount || block.Value != Math.Truncate(block.Value)))
+            return $"Loop count must be a whole number 0..{MaxLoopCount}.";
+        if (UsesTime(block.Kind))
+        {
+            if (!double.IsFinite(block.Time) || block.Time < 0 || block.Time > MaxVirtualSeconds)
+                return $"Time must be within 0..{MaxVirtualSeconds} s.";
+            try { _ = Bench.DurationSteps(block.Time); }
+            catch (ArgumentOutOfRangeException e) { return e.Message; }
+        }
+        if (block.Kind is BlockKind.Check or BlockKind.WaitUntil or BlockKind.CheckWhile or BlockKind.If)
+        {
+            if (!Operators.Contains(block.Operator)) return $"Unknown operator '{block.Operator}'.";
+            if (!double.IsFinite(block.Value) || !double.IsFinite(block.Tolerance) || block.Tolerance < 0)
+                return "Comparison needs a finite target and a finite, nonnegative tolerance.";
+        }
+        if (block.Kind == BlockKind.LoadScenario && (string.IsNullOrWhiteSpace(block.Text) ||
+              (library != null && !library.Any(s => string.Equals(s.Name, block.Text, StringComparison.OrdinalIgnoreCase)))))
+            return $"Unknown scenario '{block.Text}'.";
+        if (block.Kind is BlockKind.Write or BlockKind.Ramp or BlockKind.Check or BlockKind.WaitUntil or BlockKind.CheckWhile or BlockKind.If or BlockKind.Log)
+        {
+            if (string.IsNullOrWhiteSpace(block.Variable)) return "Select a variable.";
+            Variable? variable = null;
+            if (registry != null && !registry.TryGet(block.Variable, out variable!)) return $"Unknown variable '{block.Variable}'.";
+            if (block.Kind is BlockKind.Write or BlockKind.Ramp)
+            {
+                if (variable is { Writable: false }) return $"'{block.Variable}' is read-only.";
+                if (!double.IsFinite(block.Value)) return "Stimulus must be finite.";
+                if (variable != null && (block.Value < variable.Min || block.Value > variable.Max))
+                    return $"'{block.Variable}' accepts {Num(variable.Min)}..{Num(variable.Max)} {variable.Unit}.";
+            }
+        }
+        return null;
     }
 
     static string Num(double x) => x.ToString("G6", CultureInfo.InvariantCulture);
@@ -221,6 +301,7 @@ public static class SequenceRunner
         var open = new Stack<(int Index, BlockKind Kind, bool HasElse)>();
         for (int i = 0; i < blocks.Count; i++)
         {
+            if (blocks[i] == null) return (match, (i, "Missing block."));
             switch (blocks[i].Kind)
             {
                 case BlockKind.If:
@@ -262,7 +343,7 @@ public static class SequenceRunner
         return depth;
     }
 
-    static BlockResult Execute(Bench bench, TestBlock b, int index, List<ScenarioDefinition> library)
+    static BlockResult Execute(Bench bench, TestBlock b, int index)
     {
         string d = b.Describe();
         string Value(double x) => x.ToString("G6", CultureInfo.InvariantCulture);
@@ -270,16 +351,6 @@ public static class SequenceRunner
         {
             case BlockKind.Comment:
                 return new(index, d, Verdict.Info, bench.Time, "");
-            case BlockKind.LoadScenario:
-            {
-                var s = library.FirstOrDefault(x => string.Equals(x.Name, b.Text, StringComparison.OrdinalIgnoreCase))
-                        ?? throw new KeyNotFoundException($"Scenario '{b.Text}' not found.");
-                var channels = bench.Recorder.Channels.ToList();
-                bench.LoadScenario(s);   // resets the platform (and the capture)
-                bench.Recorder.Channels.Clear(); bench.Recorder.Channels.AddRange(channels);
-                bench.Recorder.Start();
-                return new(index, d, Verdict.Info, bench.Time, s.Description);
-            }
             case BlockKind.Write:
                 bench.Variables.Write(b.Variable, b.Value);
                 return new(index, d, Verdict.Info, bench.Time, $"{b.Variable} = {Value(bench.Variables.Read(b.Variable))}");
@@ -434,10 +505,13 @@ public static class SequenceRunner
         var list = JsonSerializer.Deserialize<List<TestSequence>>(json, Json) ?? throw new InvalidDataException("Empty sequence file.");
         foreach (var s in list)
         {
-            if (string.IsNullOrWhiteSpace(s.Name)) throw new InvalidDataException("Sequence without name.");
-            foreach (var b in s.Blocks)
-                if (b.Kind is BlockKind.WaitUntil or BlockKind.Check or BlockKind.CheckWhile or BlockKind.If && !Operators.Contains(b.Operator))
-                    throw new InvalidDataException($"Unknown operator '{b.Operator}' in {s.Name}.");
+            if (s == null || string.IsNullOrWhiteSpace(s.Name)) throw new InvalidDataException("Sequence without name.");
+            if (s.Blocks == null) throw new InvalidDataException($"{s.Name}: missing block list.");
+            for (int i = 0; i < s.Blocks.Count; i++)
+            {
+                var problem = s.Blocks[i] is { } block ? ValidateBlock(block) : "Missing block.";
+                if (problem != null) throw new InvalidDataException($"{s.Name}, block {i + 1}: {problem}");
+            }
             if (Structure(s.Blocks).Error is { } e) throw new InvalidDataException($"{s.Name}, block {e.Index + 1}: {e.Message}");
         }
         return list;
@@ -466,13 +540,25 @@ public static class SequenceRunner
         foreach (var r in list)
         {
             b.Append("<h2>").Append(E(r.Name)).Append(" — <span class=v style=\"background:").Append(Color(r.Verdict)).Append("\">").Append(r.Verdict).Append("</span></h2>");
-            b.Append("<table><tr><th>#</th><th>Block</th><th>Verdict</th><th>t [s]</th><th>Evidence</th></tr>");
+            if (r.Evidence is { } e)
+                b.Append("<p>Run ID: ").Append(e.RunId).Append(" · UTC start: ").Append(e.StartedUtc.ToString("O", CultureInfo.InvariantCulture))
+                 .Append(" · Initial scenario: ").Append(E(e.InitialScenario)).Append("<br>Sequence SHA-256: <code>").Append(e.SequenceSha256)
+                 .Append("</code><br>Setup SHA-256: <code>").Append(e.SetupSha256).Append("</code></p>");
+            b.Append("<table><tr><th>#</th><th>Phase</th><th>Block</th><th>Verdict</th><th>Phase t [s]</th><th>Evidence</th></tr>");
             foreach (var x in r.Blocks)
-                b.Append("<tr><td>").Append(x.Index + 1).Append("</td><td>").Append(E(x.Block)).Append("</td><td style=\"color:").Append(Color(x.Verdict))
+                b.Append("<tr><td>").Append(x.Index + 1).Append("</td><td>").Append(x.Phase == 0 ? "–" : x.Phase.ToString(CultureInfo.InvariantCulture)).Append("</td><td>").Append(E(x.Block)).Append("</td><td style=\"color:").Append(Color(x.Verdict))
                  .Append(";font-weight:600\">").Append(x.Verdict).Append("</td><td>").Append(x.Time.ToString("F2", CultureInfo.InvariantCulture))
                  .Append("</td><td>").Append(E(x.Evidence)).Append("</td></tr>");
             b.Append("</table>");
-            b.Append(Plot(r.Capture));
+            if (r.Phases.Count == 0) b.Append(Plot(r.Capture));
+            foreach (var phase in r.Phases)
+            {
+                b.Append("<h3>Phase ").Append(phase.Number).Append(": ").Append(E(phase.Scenario)).Append("</h3><p>Run offset ")
+                 .Append(phase.StartInRun.ToString("F2", CultureInfo.InvariantCulture)).Append(" s · Duration ")
+                 .Append(phase.Duration.ToString("F2", CultureInfo.InvariantCulture)).Append(" s · ")
+                 .Append(phase.Capture.SampleCount).Append(" samples; plotted against phase-local time.</p>");
+                b.Append(Plot(phase.Capture));
+            }
         }
         b.Append("</body></html>");
         return b.ToString();

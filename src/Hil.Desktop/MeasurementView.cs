@@ -143,9 +143,7 @@ public sealed class MeasurementView : UserControl, ISelfCheck
         measurementData.Columns.Add(Ui.TextColumn("Project at capture", nameof(RecordingRow.Project), 1.5));
         measurementData.Name = "MeasurementRecordingPool";
         measurementData.IsSynchronizedWithCurrentItem = false;
-        measurementData.ItemsSource = recordings;
-        CollectionViewSource.GetDefaultView(recordings).Filter =
-            item => item is RecordingRow r && (r.ProjectSession == projectSession || showPreviousRecordings.IsChecked == true);
+        RefreshRecordingArchiveFilter();
         showPreviousRecordings.Checked += (_, _) => RefreshRecordingArchiveFilter();
         showPreviousRecordings.Unchecked += (_, _) => RefreshRecordingArchiveFilter();
         measurementData.MouseDoubleClick += (_, _) => Ui.Safe(ShowRecording);
@@ -197,7 +195,7 @@ public sealed class MeasurementView : UserControl, ISelfCheck
             lastSeen = vm.Bench.Recorder.Last;
             showPreviousRecordings.IsChecked = false;
             measurementData.SelectedItem = null;
-            measurementData.Items.Refresh();
+            RefreshRecordingArchiveFilter();
             LoadLayout(vm.Project.Layout);
             BuildParameters();
         };
@@ -259,7 +257,7 @@ public sealed class MeasurementView : UserControl, ISelfCheck
         {
             lastSeen = rec.Last;
             recordings.Insert(0, new RecordingRow($"Recording_{++recordingNumber:000}", rec.Last, vm.Bench.Scenario.Name, vm.ProjectTitle, projectSession));
-            measurementData.Items.Refresh();
+            RefreshRecordingArchiveFilter();
             measurementData.SelectedIndex = 0;
             if (!rec.IsRecording) vm.Log($"Recording finished: {rec.Last.SampleCount} samples ({(rec.TriggerTime is { } tt ? $"trigger at {tt:F2} s" : "manual")}).");
             BuildTree();
@@ -511,7 +509,7 @@ public sealed class MeasurementView : UserControl, ISelfCheck
 
     void RefreshRecordingArchiveFilter()
     {
-        measurementData.Items.Refresh();
+        measurementData.ItemsSource = (showPreviousRecordings.IsChecked == true ? recordings.AsEnumerable() : CurrentRecordings).ToArray();
         measurementData.SelectedItem = null;
     }
 
@@ -643,8 +641,10 @@ public sealed class MeasurementView : UserControl, ISelfCheck
         try
         {
             showPreviousRecordings.IsChecked = true;
-            if (!measurementData.Items.Contains(captured) || captured.Project != sourceProject)
-                throw new InvalidOperationException("An archived recording was absent or lost its source project.");
+            if (!measurementData.Items.Contains(captured))
+                throw new InvalidOperationException($"Archive did not include {captured.Name}; visible={measurementData.Items.Count}, all={recordings.Count}.");
+            if (captured.Project != sourceProject)
+                throw new InvalidOperationException($"Archive project label {captured.Project} did not match {sourceProject}.");
             if (SelectedRow is not null)
                 throw new InvalidOperationException("An archived recording was selected implicitly for export.");
         }

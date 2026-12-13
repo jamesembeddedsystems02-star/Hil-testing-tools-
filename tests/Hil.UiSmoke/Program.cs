@@ -23,6 +23,10 @@ internal static class Program
     {
         string outDir = args.Length > 0 ? args[0] : "screenshots";
         Directory.CreateDirectory(outDir);
+        // Isolate layout preferences from the runner account and exercise persistence.
+        string preferencesPath = Path.GetFullPath(Path.Combine(outDir, "tool-panes-test-layout.json"));
+        if (File.Exists(preferencesPath)) File.Delete(preferencesPath);
+        Environment.SetEnvironmentVariable("GLOBALSCALAR_UI_LAYOUT_PATH", preferencesPath);
         bool print = string.Equals(Environment.GetEnvironmentVariable("HIL_PRINT_SCREENSHOTS"), "true", StringComparison.OrdinalIgnoreCase);
 
         PresentationTraceSources.Refresh();
@@ -169,6 +173,9 @@ internal static class Program
                 {
                     if (!Equals(floatPane.Content, "Show")) failures.Add("Floating pane did not update its state.");
                     Save(paneWindow, Path.Combine(outDir, "floating-Measurement-pane.png"), print);
+                    paneWindow.Width = 860;
+                    paneWindow.Height = 620;
+                    Pump(200);
                     paneWindow.Close();
                     Pump(350);
                     if (!Equals(floatPane.Content, "Float") || paneWindow.IsVisible)
@@ -185,7 +192,79 @@ internal static class Program
             Pump(400);
             if (((TabItem)tabs.Items[2]).Content is not MeasurementView) failures.Add("Measurement did not dock back after closing its window.");
             else Console.WriteLine("[Window] Measurement undocked into its own window and docked back.");
+
+            // Persist a hidden pane, close the entire workbench and reopen it as a fresh
+            // MainWindow instance. This detects layout preferences that exist only in memory.
+            var rememberedPane = FindVisual<Border>(measurement,
+                b => b.Tag is string tag && tag.StartsWith("ToolPane:", StringComparison.Ordinal));
+            var rememberedHide = FindVisual<Button>(measurement, b => b.Name == "PaneHideButton");
+            if (rememberedPane == null || rememberedHide == null)
+                failures.Add("Pane visibility persistence setup is missing the pane controls.");
+            else
+            {
+                rememberedHide.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, rememberedHide));
+                Pump(120);
+                if (rememberedPane.Visibility != Visibility.Collapsed || !File.Exists(preferencesPath))
+                    failures.Add("Pane did not save hidden state to user preferences.");
+            }
             window.Close();
+
+            var reopenedWindow = new MainWindow
+            {
+                Width = 1600, Height = 1000, Left = 0, Top = 0,
+                WindowStartupLocation = WindowStartupLocation.Manual, ShowActivated = false
+            };
+            reopenedWindow.Show();
+            Pump(300);
+            var reopenedTabs = (TabControl)reopenedWindow.FindName("Workspaces");
+            reopenedTabs.SelectedIndex = 2;
+            Pump(300);
+            var reopenedMeasurement = (MeasurementView)((TabItem)reopenedTabs.Items[2]).Content;
+            var hiddenAfterRestart = FindVisual<Border>(reopenedMeasurement,
+                b => b.Tag is string tag && tag.StartsWith("ToolPane:", StringComparison.Ordinal));
+            if (hiddenAfterRestart?.Visibility != Visibility.Collapsed)
+                failures.Add("Hidden pane state was not restored in a new workbench.");
+
+            var reopenedRibbon = FindVisual<TabControl>(reopenedMeasurement,
+                t => t.Items.OfType<TabItem>().Any(i => Equals(i.Header, "View")));
+            if (reopenedRibbon != null)
+            {
+                reopenedRibbon.SelectedItem = reopenedRibbon.Items.OfType<TabItem>()
+                    .First(i => Equals(i.Header, "View"));
+                Pump(140);
+            }
+            var showAfterRestart = FindVisual<Button>(reopenedMeasurement,
+                b => b.Name == "PaneShowAllButton");
+            if (showAfterRestart == null) failures.Add("Cannot restore panes after reopening the workbench.");
+            else
+            {
+                showAfterRestart.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, showAfterRestart));
+                Pump(160);
+                if (hiddenAfterRestart?.Visibility != Visibility.Visible)
+                    failures.Add("Show all panes failed after reopening the workbench.");
+            }
+            var floatAfterRestart = FindVisual<Button>(reopenedMeasurement,
+                b => b.Name == "PaneFloatButton");
+            if (floatAfterRestart == null) failures.Add("Floating pane control missing after restart.");
+            else
+            {
+                floatAfterRestart.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, floatAfterRestart));
+                Pump(350);
+                var rememberedFloating = Application.Current.Windows.OfType<Window>()
+                    .FirstOrDefault(w => Equals(w.Tag, "GlobalScalarFloatingPane"));
+                if (rememberedFloating == null)
+                    failures.Add("Floating pane failed to reopen after restarting the workbench.");
+                else
+                {
+                    if (Math.Abs(rememberedFloating.Width - 860) > 3 ||
+                        Math.Abs(rememberedFloating.Height - 620) > 3)
+                        failures.Add("Floating pane bounds did not persist between workbench instances.");
+                    rememberedFloating.Close();
+                    Pump(100);
+                }
+            }
+            reopenedWindow.Close();
+            Console.WriteLine("[Layout] Pane visibility and floating dimensions tested across a fresh workbench.");
         }
         catch (Exception ex) { failures.Add("Smoke test crashed: " + ex); }
         finally { app.Shutdown(); }

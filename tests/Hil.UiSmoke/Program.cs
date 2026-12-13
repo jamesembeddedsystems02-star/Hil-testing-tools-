@@ -25,7 +25,9 @@ internal static class Program
         Directory.CreateDirectory(outDir);
         // Isolate layout preferences from the runner account and exercise persistence.
         string preferencesPath = Path.GetFullPath(Path.Combine(outDir, "tool-panes-test-layout.json"));
-        if (File.Exists(preferencesPath)) File.Delete(preferencesPath);
+        File.WriteAllText(preferencesPath, """
+            {"MeasurementView/Project Manager": null, "MeasurementView/Instrument Selector": {"FloatWidth": -1, "FloatHeight": 99999}}
+            """);
         Environment.SetEnvironmentVariable("GLOBALSCALAR_UI_LAYOUT_PATH", preferencesPath);
         bool print = string.Equals(Environment.GetEnvironmentVariable("HIL_PRINT_SCREENSHOTS"), "true", StringComparison.OrdinalIgnoreCase);
 
@@ -68,6 +70,20 @@ internal static class Program
             // Visit every workspace once so lazily created content is loaded before the run.
             for (int i = 0; i < tabs.Items.Count; i++) { tabs.SelectedIndex = i; Pump(150); }
             tabs.SelectedIndex = 0; Pump(150);
+
+            // A bad view update during the DispatcherTimer callback must stop the
+            // platform, finish recording, and leave WPF available for subsequent work.
+            void ThrowFromTick() => throw new NotSupportedException("UI smoke timer boundary probe");
+            vm.Ticked += ThrowFromTick;
+            vm.StartRecording.Execute(null);
+            vm.Start.Execute(null);
+            Pump(350);
+            vm.Ticked -= ThrowFromTick;
+            if (vm.IsRunning || vm.Bench.Recorder.IsRecording || vm.Bench.Recorder.Last is null ||
+                !vm.Messages.Any(m => m.Contains("UI smoke timer boundary probe", StringComparison.Ordinal)))
+                failures.Add("Live view exception was not handled at the virtual clock boundary.");
+            else Console.WriteLine("[Platform] View callback error stopped platform and finalized recording.");
+            vm.Reset.Execute(null);
 
             // Follow an official ConfigurationDesk Getting Started chapter through the
             // actual ribbon, select the hardware topology, and verify the action executed.

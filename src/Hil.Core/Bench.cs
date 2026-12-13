@@ -32,6 +32,8 @@ public sealed class Bench
             (long)Math.Round(Model.Current.Time / Simulation.StepSeconds), Model.Current.Time,
             "VariableRegistry", variable.Kind == VariableKind.Parameter ? "CalibrationWrite" : "InputWrite",
             variable.Path, value);
+        Bus.InputApplied += (kind, path, value) => Events.Append(
+            (long)Math.Round(Model.Current.Time / Simulation.StepSeconds), Model.Current.Time, "VirtualCanBus", kind, path, value);
         Recorder = new Recorder(Variables, () => Model.Current.Time);
         Reset();
     }

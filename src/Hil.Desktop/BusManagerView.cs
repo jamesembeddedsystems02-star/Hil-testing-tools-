@@ -337,7 +337,7 @@ public sealed class BusManagerView : UserControl, ISelfCheck
     {
         public string Time { get; } = Ui.Num(f.Time, "0.000");
         public CanFrame Frame { get; } = f;
-        public string Id { get; } = "0x" + f.DisplayId;
+        public string Id { get; } = f.DisplayId;
         public string Name { get; } = f.Name;
         public string Dir { get; } = f.Direction;
         public string Data { get; } = string.Join(" ", f.Data.Select(b => b.ToString("X2")));

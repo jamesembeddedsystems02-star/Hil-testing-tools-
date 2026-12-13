@@ -33,9 +33,17 @@ internal static class ToolPaneLayoutStore
         try
         {
             if (!File.Exists(path) || new FileInfo(path).Length > 1024 * 1024) return;
-            var parsed = JsonSerializer.Deserialize<Dictionary<string, ToolPaneLayout>>(File.ReadAllText(path));
-            if (parsed != null)
-                states = new Dictionary<string, ToolPaneLayout>(parsed, StringComparer.Ordinal);
+            var parsed = JsonSerializer.Deserialize<Dictionary<string, ToolPaneLayout?>>(File.ReadAllText(path));
+            if (parsed == null) return;
+            foreach (var (key, layout) in parsed)
+                if (layout != null && key.Length > 0)
+                    states[key] = layout with
+                    {
+                        FloatWidth = Math.Clamp(layout.FloatWidth, 380, 4000),
+                        FloatHeight = Math.Clamp(layout.FloatHeight, 250, 3000),
+                        FloatLeft = layout.FloatLeft is { } left && double.IsFinite(left) ? left : null,
+                        FloatTop = layout.FloatTop is { } top && double.IsFinite(top) ? top : null
+                    };
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {

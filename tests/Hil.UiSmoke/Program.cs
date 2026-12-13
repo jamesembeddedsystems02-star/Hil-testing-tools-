@@ -75,6 +75,31 @@ internal static class Program
                 }
                 Save(window, Path.Combine(outDir, $"{i:00}-{Sanitize(header)}.png"), print);
             }
+            // Real tool-pane docking: float a Measurement pane without recreating the control,
+            // close its owned window, and verify the same pane returns to the layout.
+            tabs.SelectedIndex = 2;
+            Pump(300);
+            var measurement = (MeasurementView)((TabItem)tabs.Items[2]).Content;
+            var floatPane = FindVisual<Button>(measurement, b => b.Name == "PaneFloatButton");
+            if (floatPane == null) failures.Add("Measurement has no floatable tool pane.");
+            else
+            {
+                floatPane.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, floatPane));
+                Pump(350);
+                var paneWindow = Application.Current.Windows.OfType<Window>()
+                    .FirstOrDefault(w => Equals(w.Tag, "GlobalScalarFloatingPane"));
+                if (paneWindow == null) failures.Add("Floating pane window was not opened.");
+                else
+                {
+                    if (!Equals(floatPane.Content, "Show")) failures.Add("Floating pane did not update its state.");
+                    Save(paneWindow, Path.Combine(outDir, "floating-Measurement-pane.png"), print);
+                    paneWindow.Close();
+                    Pump(350);
+                    if (!Equals(floatPane.Content, "Float") || paneWindow.IsVisible)
+                        failures.Add("Floating pane failed to dock after window close.");
+                    else Console.WriteLine("[Pane] Measurement floated and docked back.");
+                }
+            }
             // Separate tool window: undock Measurement, screenshot it, close it and confirm it docks back.
             var tool = window.Undock(2) ?? throw new InvalidOperationException("Undock returned no window.");
             tool.Width = 1500; tool.Height = 940;
@@ -133,6 +158,17 @@ internal static class Program
         int count = (data.Length + chunk - 1) / chunk;
         for (int i = 0; i < count; i++)
             Console.WriteLine($"@@SHOT {name} {i + 1}/{count} {data.Substring(i * chunk, Math.Min(chunk, data.Length - i * chunk))}");
+    }
+
+    static T? FindVisual<T>(DependencyObject root, Func<T, bool> predicate) where T : DependencyObject
+    {
+        if (root is T item && predicate(item)) return item;
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var found = FindVisual(VisualTreeHelper.GetChild(root, i), predicate);
+            if (found != null) return found;
+        }
+        return null;
     }
 
     static string Sanitize(string text) => new(text.Select(c => char.IsLetterOrDigit(c) ? c : '-').ToArray());

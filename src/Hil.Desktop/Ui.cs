@@ -114,17 +114,91 @@ internal static class Ui
         return tc;
     }
 
-    /// <summary>Docked pane with a header bar, like a tool window.</summary>
+    /// <summary>
+    /// A docked tool pane that can float into an owned window and return without rebuilding
+    /// its controls or disconnecting the shared platform. Closing the floating window docks
+    /// the same live content back in the original position.
+    /// </summary>
     public static Border Pane(string title, UIElement content, UIElement? headerExtra = null)
     {
         var header = new DockPanel { Background = PaneHeader };
-        if (headerExtra != null) { DockPanel.SetDock(headerExtra, Dock.Right); header.Children.Add(headerExtra); }
-        header.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, Margin = new Thickness(8, 4, 8, 4) });
+        var floatButton = new Button
+        {
+            Name = "PaneFloatButton", Content = "Float", FontSize = 11,
+            ToolTip = "Open this pane in a floating window; close that window to dock it back",
+            Margin = new Thickness(2), Padding = new Thickness(6, 1, 6, 1),
+            MinWidth = 45
+        };
+        DockPanel.SetDock(floatButton, Dock.Right);
+        header.Children.Add(floatButton);
+        if (headerExtra != null)
+        {
+            DockPanel.SetDock(headerExtra, Dock.Right);
+            header.Children.Add(headerExtra);
+        }
+        header.Children.Add(new TextBlock
+        {
+            Text = title, FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(8, 4, 8, 4)
+        });
+
         var dock = new DockPanel();
         DockPanel.SetDock(header, Dock.Top);
         dock.Children.Add(header);
         dock.Children.Add(content);
-        return new Border { Child = dock, BorderBrush = Line, BorderThickness = new Thickness(1), Background = Brushes.White, Margin = new Thickness(2) };
+        var pane = new Border
+        {
+            Child = dock, BorderBrush = Line, BorderThickness = new Thickness(1),
+            Background = Brushes.White, Margin = new Thickness(2)
+        };
+
+        Window? floating = null;
+        Button? dockButton = null;
+
+        void Restore()
+        {
+            if (floating == null) return;
+            // WPF controls can have only one visual parent at a time.
+            floating.Content = null;
+            if (dockButton != null) dock.Children.Remove(dockButton);
+            dock.Children.Add(content);
+            dockButton = null;
+            floating = null;
+            floatButton.Content = "Float";
+        }
+
+        floatButton.Click += (_, _) => Safe(() =>
+        {
+            if (floating != null) { floating.Activate(); return; }
+            dock.Children.Remove(content);
+            dockButton = new Button
+            {
+                Content = "Pane is floating — click to dock it here",
+                Margin = new Thickness(12), Padding = new Thickness(10, 6, 10, 6),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Top
+            };
+            dock.Children.Add(dockButton);
+
+            var owner = Window.GetWindow(pane);
+            var window = new Window
+            {
+                Title = title + " — Global Scalar HIL Testing Setup",
+                Tag = "GlobalScalarFloatingPane",
+                Width = 780, Height = 530, MinWidth = 380, MinHeight = 250,
+                Background = Brushes.White, DataContext = pane.DataContext,
+                WindowStartupLocation = owner == null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner,
+                Content = content
+            };
+            if (owner != null) window.Owner = owner;
+            floating = window;
+            floatButton.Content = "Show";
+            dockButton.Click += (_, _) => window.Close();
+            window.Closed += (_, _) => Restore();
+            try { window.Show(); }
+            catch { Restore(); throw; }
+        });
+        return pane;
     }
 
     public static TextBlock Label(string text, double size = 12, bool bold = false, Brush? color = null) => new()

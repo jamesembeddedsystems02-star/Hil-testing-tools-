@@ -47,6 +47,20 @@ internal static class Program
             var tabs = (TabControl)window.FindName("Workspaces");
             var vm = (WorkbenchViewModel)window.DataContext;
 
+            // Message Viewer has a real filter and clear action, not a decorative textbox.
+            var searchMessages = (TextBox)window.FindName("MessageSearch");
+            var messageList = (ListBox)window.FindName("MessageList");
+            vm.Log("FilterProbe_Nominal_321");
+            vm.Log("SeparateProbe_654");
+            searchMessages.Text = "FilterProbe_Nominal_321";
+            Pump(160);
+            if (messageList.Items.Count != 1 || messageList.Items[0]?.ToString()?.Contains("FilterProbe_Nominal_321") != true)
+                failures.Add("Message Viewer search did not filter to the expected message.");
+            searchMessages.Clear();
+            Pump(160);
+            if (messageList.Items.Count < 2)
+                failures.Add("Message Viewer did not restore all messages after clearing the filter.");
+
             // Visit every workspace once so lazily created content is loaded before the run.
             for (int i = 0; i < tabs.Items.Count; i++) { tabs.SelectedIndex = i; Pump(150); }
             tabs.SelectedIndex = 0; Pump(150);

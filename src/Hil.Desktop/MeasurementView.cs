@@ -36,6 +36,20 @@ public sealed class MeasurementView : UserControl, ISelfCheck
     readonly CheckBox triggerOn = new() { Content = "Start on trigger condition", VerticalAlignment = VerticalAlignment.Center };
     readonly ComboBox triggerVariable = new() { IsEditable = true };
     readonly ComboBox triggerOperator = new() { ItemsSource = SequenceRunner.Operators, SelectedItem = "<" };
+    sealed record TriggerModeOption(RecorderTriggerMode Mode, string Label);
+    static ComboBox TriggerModeSelector() => new()
+    {
+        ItemsSource = new[]
+        {
+            new TriggerModeOption(RecorderTriggerMode.Rising, "Becomes true"),
+            new TriggerModeOption(RecorderTriggerMode.Falling, "Becomes false"),
+            new TriggerModeOption(RecorderTriggerMode.Level, "Is true (legacy)")
+        },
+        DisplayMemberPath = nameof(TriggerModeOption.Label),
+        SelectedIndex = 0,
+        ToolTip = "Edges compare the condition result on successive recorder samples. The first sample sets the initial state."
+    };
+    readonly ComboBox triggerMode = TriggerModeSelector(), stopTriggerMode = TriggerModeSelector();
     readonly TextBox triggerValue = Ui.Field("30"), preTrigger = Ui.Field("1"), stopAfter = Ui.Field("0");
     readonly CheckBox stopTriggerOn = new() { Content = "Stop on signal condition", VerticalAlignment = VerticalAlignment.Center };
     readonly ComboBox stopTriggerVariable = new() { IsEditable = true };
@@ -129,9 +143,9 @@ public sealed class MeasurementView : UserControl, ISelfCheck
         // Measurement configuration
         var config = new StackPanel { Orientation = Orientation.Vertical };
         config.Children.Add(Ui.Form(("Raster", raster), ("Stop after [s] (0 = manual)", stopAfter)));
-        config.Children.Add(Ui.Form(("", triggerOn), ("Trigger variable", triggerVariable), ("Condition", triggerOperator), ("Value", triggerValue), ("Pre-trigger [s]", preTrigger)));
+        config.Children.Add(Ui.Form(("", triggerOn), ("Trigger variable", triggerVariable), ("Condition", triggerOperator), ("Value", triggerValue), ("Start when condition", triggerMode), ("Pre-trigger [s]", preTrigger)));
         triggerVariable.Width = 220;
-        config.Children.Add(Ui.Form(("", stopTriggerOn), ("Stop variable", stopTriggerVariable), ("Stop condition", stopTriggerOperator), ("Stop threshold", stopTriggerValue)));
+        config.Children.Add(Ui.Form(("", stopTriggerOn), ("Stop variable", stopTriggerVariable), ("Stop condition", stopTriggerOperator), ("Stop threshold", stopTriggerValue), ("Stop when condition", stopTriggerMode)));
         stopTriggerVariable.Width = 220;
 
         // Measurement Data Pool
@@ -269,7 +283,7 @@ public sealed class MeasurementView : UserControl, ISelfCheck
         foreach (var i in instruments) i.Refresh();
         foreach (var p in parameters) p.Update();
         recorderStatus.Text = rec.IsArmed
-            ? $"◌ Armed — waiting for {rec.Trigger!.Variable} {rec.Trigger.Operator} {Ui.Num(rec.Trigger.Value)} (pre-trigger {Ui.Num(rec.PreTrigger)} s)"
+            ? $"◌ Armed — {DescribeTrigger(rec.Trigger!)} (pre-trigger {Ui.Num(rec.PreTrigger)} s)"
             : rec.IsRecording
                 ? $"● Recording {rec.Channels.Count} variables · {rec.SampleCount} samples · {rec.Duration:F1} s · raster {rec.Downsample * 20} ms{(rec.StopAfter > 0 ? $" · stops after {Ui.Num(rec.StopAfter)} s" : "")}"
                 : $"Recorder idle · {CurrentRecordings.Count()} current project recording(s) — double-click one to display it";
@@ -478,6 +492,15 @@ public sealed class MeasurementView : UserControl, ISelfCheck
     void StoreLayout() { if (vm != null) vm.Project.Layout = instruments.Select(i => i.Spec).ToList(); }
 
     // ---------- Recorder ----------
+    static string DescribeTrigger(RecorderTrigger trigger) =>
+        $"'{trigger.Variable} {trigger.Operator} {Ui.Num(trigger.Value)}' " +
+        (trigger.Mode switch
+        {
+            RecorderTriggerMode.Rising => "becomes true",
+            RecorderTriggerMode.Falling => "becomes false",
+            _ => "is true (legacy level)"
+        });
+
     void StartRecording()
     {
         if (vm is null) return;
@@ -486,12 +509,16 @@ public sealed class MeasurementView : UserControl, ISelfCheck
         rec.Downsample = raster.SelectedIndex switch { 1 => 5, 2 => 25, _ => 1 };
         rec.StopAfter = Read(stopAfter, "Stop after");
         rec.PreTrigger = triggerOn.IsChecked == true ? Read(preTrigger, "Pre-trigger") : 0;
+        static RecorderTriggerMode SelectedMode(ComboBox box) =>
+            (box.SelectedItem as TriggerModeOption)?.Mode ?? RecorderTriggerMode.Rising;
         rec.Trigger = triggerOn.IsChecked == true
             ? new RecorderTrigger(triggerVariable.Text.Trim(), triggerOperator.SelectedItem as string ?? "<", Read(triggerValue, "Trigger value"))
+                { Mode = SelectedMode(triggerMode) }
             : null;
         if (rec.Trigger != null && !vm.Bench.Variables.Contains(rec.Trigger.Variable)) throw new ArgumentException($"Unknown trigger variable '{rec.Trigger.Variable}'.");
         rec.StopTrigger = stopTriggerOn.IsChecked == true
             ? new RecorderTrigger(stopTriggerVariable.Text.Trim(), stopTriggerOperator.SelectedItem as string ?? ">=", Read(stopTriggerValue, "Stop threshold"))
+                { Mode = SelectedMode(stopTriggerMode) }
             : null;
         if (rec.StopTrigger != null && !vm.Bench.Variables.Contains(rec.StopTrigger.Variable))
             throw new ArgumentException($"Unknown stop trigger variable '{rec.StopTrigger.Variable}'.");
@@ -499,8 +526,8 @@ public sealed class MeasurementView : UserControl, ISelfCheck
         rec.Channels.Clear();
         rec.Channels.AddRange(channels.Count > 0 ? channels : Recorder.DefaultChannels);
         vm.StartRecording.Execute(null);
-        if (rec.Trigger != null) vm.Log($"Recorder armed: trigger {rec.Trigger.Variable} {rec.Trigger.Operator} {Ui.Num(rec.Trigger.Value)}, pre-trigger {Ui.Num(rec.PreTrigger)} s.");
-        if (rec.StopTrigger != null) vm.Log($"Recorder stop trigger: {rec.StopTrigger.Variable} {rec.StopTrigger.Operator} {Ui.Num(rec.StopTrigger.Value)}.");
+        if (rec.Trigger != null) vm.Log($"Recorder start trigger: {DescribeTrigger(rec.Trigger)}, pre-trigger {Ui.Num(rec.PreTrigger)} s.");
+        if (rec.StopTrigger != null) vm.Log($"Recorder stop trigger: {DescribeTrigger(rec.StopTrigger)}.");
         if (!vm.IsRunning) vm.Log("Start the platform to capture data.");
         RefreshAll();
     }
@@ -590,16 +617,22 @@ public sealed class MeasurementView : UserControl, ISelfCheck
         // Calibration
         parameters.First(p => p.Path.EndsWith("TimeGap", StringComparison.Ordinal)).Working = 1.8;
         yield return $"calibrated TimeGap → platform value {vm.Bench.Model.Parameters.TimeGap}";
-        // Triggered recording: gap < 30 m, 1 s pre-trigger, stop 2 s after trigger.
+        // Triggered recording: gap enters < 30 m; stop when Simulation/Time < 4 s becomes false.
         vm.Reset.Execute(null);
         triggerOn.IsChecked = true; triggerVariable.Text = "Environment/Gap"; triggerOperator.SelectedItem = "<"; triggerValue.Text = "30";
-        preTrigger.Text = "1"; stopAfter.Text = "2"; raster.SelectedIndex = 0;
+        triggerMode.SelectedIndex = 0;
+        preTrigger.Text = "1"; stopAfter.Text = "0"; raster.SelectedIndex = 0;
+        stopTriggerOn.IsChecked = true; stopTriggerVariable.Text = "Simulation/Time";
+        stopTriggerOperator.SelectedItem = "<"; stopTriggerValue.Text = "4"; stopTriggerMode.SelectedIndex = 1;
         StartRecording();
         bool armed = vm.Bench.Recorder.IsArmed;
         vm.Bench.Run(6);
         RefreshAll();
         var row = recordings.FirstOrDefault();
-        if (!armed || row is null || vm.Bench.Recorder.IsRecording) throw new InvalidOperationException("Triggered recording did not complete.");
+        if (!armed || row is null || vm.Bench.Recorder.IsRecording ||
+            vm.Bench.Recorder.StopTrigger is not { Mode: RecorderTriggerMode.Falling } ||
+            vm.Bench.Recorder.StopTriggerTime is not double stoppedAt || Math.Abs(stoppedAt - 4) > 1e-8)
+            throw new InvalidOperationException("Edge-triggered recording did not stop at the configured falling edge.");
         yield return $"triggered recording: armed={armed}, {row.Samples} samples, {row.Range} s";
         string file = Ui.TempFile("selfcheck.mf4");
         Export(file, "mf4", row.Data);
@@ -609,6 +642,8 @@ public sealed class MeasurementView : UserControl, ISelfCheck
         yield return "viewer cursor: " + lastViewer.CursorText[..Math.Min(90, lastViewer.CursorText.Length)];
         lastViewer.Close();
         triggerOn.IsChecked = false; stopAfter.Text = "0";
+        stopTriggerOn.IsChecked = false; stopTriggerMode.SelectedIndex = 0;
+        stopTriggerOperator.SelectedItem = ">="; stopTriggerValue.Text = "0.4";
         ResetToReference();
         layoutTabs.SelectedIndex = 0;
         bottom.SelectedIndex = 2;

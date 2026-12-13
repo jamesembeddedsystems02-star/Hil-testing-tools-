@@ -65,6 +65,36 @@ internal static class Program
             for (int i = 0; i < tabs.Items.Count; i++) { tabs.SelectedIndex = i; Pump(150); }
             tabs.SelectedIndex = 0; Pump(150);
 
+            // Follow an official ConfigurationDesk Getting Started chapter through the
+            // actual ribbon, select the hardware topology, and verify the action executed.
+            tabs.SelectedIndex = 1;
+            Pump(200);
+            var configuration = (ConfigurationView)((TabItem)tabs.Items[1]).Content;
+            var configurationRibbon = FindVisual<TabControl>(configuration,
+                t => t.Items.OfType<TabItem>().Any(i => Equals(i.Header, "Getting Started")));
+            if (configurationRibbon == null)
+                failures.Add("Configuration workspace lacks its five-step Getting Started ribbon.");
+            else
+            {
+                configurationRibbon.SelectedItem = configurationRibbon.Items.OfType<TabItem>()
+                    .First(i => Equals(i.Header, "Getting Started"));
+                Pump(150);
+                var topologyButton = FindVisual<Button>(configuration,
+                    b => Equals(b.ToolTip, "Step 2: inspect the virtual hardware topology"));
+                if (topologyButton == null)
+                    failures.Add("Getting Started has no hardware topology navigation.");
+                else
+                {
+                    topologyButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, topologyButton));
+                    Pump(120);
+                    if (!vm.Messages.Any(m => m.Contains("Getting Started 2/5", StringComparison.Ordinal)))
+                        failures.Add("Getting Started hardware topology action was not executed.");
+                    else Console.WriteLine("[Guided training] Hardware topology navigation passed.");
+                }
+            }
+            tabs.SelectedIndex = 0;
+            Pump(150);
+
             vm.Start.Execute(null);
             Pump(4000);
             vm.Stop.Execute(null);

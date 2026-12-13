@@ -39,7 +39,7 @@ public sealed class Bench
     public double Time => Model.Current.Time;
 
     public IReadOnlyList<string> RadarReceiveMessages => Bus.Mappings
-        .Where(m => m.Direction == MappingDirection.BusToModel &&
+        .Where(m => m is not null && m.Direction == MappingDirection.BusToModel &&
             string.Equals(m.Variable, RadarValidityInput, StringComparison.OrdinalIgnoreCase))
         .Select(m => Bus.ResolveSignal(m.Signal)?.Message)
         .OfType<string>().Distinct(StringComparer.Ordinal).ToArray();

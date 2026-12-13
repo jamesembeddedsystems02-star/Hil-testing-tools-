@@ -6,6 +6,56 @@ public static partial class VirtualTestSuite
 {
     static void AddBusIssueTests(Action<string, string, Func<(bool, string)>> Test)
     {
+
+        Test("MAP-001", "Mapping preflight rejects duplicate transmit and receive destinations", () =>
+        {
+            var bus = new VirtualCanBus();
+            var bench = new Bench();
+            // Legacy and qualified keys name the same radar signal; one direction of each is valid.
+            var defaultValid = !bus.ValidateMappings(bench.Variables).Any();
+            bus.Mappings.Add(new("RDR_Object/RDR_ObjValid", "Sensor/Radar/ObjValid", MappingDirection.ModelToBus));
+            bus.Mappings.Add(new("ACC_Status/ACC_AebActive", "acc/radarvalidin", MappingDirection.BusToModel));
+            var messages = bus.ValidateMappings(bench.Variables).ToArray();
+            var both = messages.Length == 2
+                && messages.Any(x => x.Contains("both supply CAN signal 'RDR_Object/RDR_ObjValid'", StringComparison.Ordinal))
+                && messages.Any(x => x.Contains("both write variable 'ACC/RadarValidIn'", StringComparison.Ordinal));
+            bus.Process(0, bench.Variables, windowSeconds: Simulation.StepSeconds);
+            var blocked = bus.MappingFault is not null && bus.FrameCount == 0;
+
+            var project = new HilProject { BusMappings = bus.Mappings.ToList(), RestbusEnabled = false };
+            var rejected = Throws<InvalidDataException>(() => project.ApplyTo(bench));
+            var unchanged = bench.Bus.Enabled && bench.Bus.Mappings.SequenceEqual(VirtualCanBus.DefaultMappings());
+            return (defaultValid && both && blocked && rejected && unchanged,
+                $"Legacy valid={defaultValid}; both conflicts={both}; bus blocked={blocked}; project rejected unchanged={rejected && unchanged}");
+        });
+
+        Test("MAP-002", "Invalid rows fail before execution; shared sources and explicit qualified inputs still work", () =>
+        {
+            var bench = new Bench();
+            var bus = bench.Bus;
+            bus.Mappings.Add(null!);
+            bus.Mappings.Add(new(null!, "Plant/EgoSpeed", MappingDirection.ModelToBus));
+            bus.Mappings.Add(new("RDR_ObjValid", " ", MappingDirection.ModelToBus));
+            bus.Mappings.Add(new("RDR_ObjValid", "Plant/EgoSpeed", (MappingDirection)99));
+            var problems = bus.ValidateMappings(bench.Variables).ToArray();
+            var rowValidation = problems.Length == 4
+                && problems.Any(x => x.Contains("is empty", StringComparison.Ordinal))
+                && problems.Any(x => x.Contains("no signal", StringComparison.Ordinal))
+                && problems.Any(x => x.Contains("no variable", StringComparison.Ordinal))
+                && problems.Any(x => x.Contains("unknown direction", StringComparison.Ordinal));
+            bench.Step();
+            var blocked = bus.MappingFault is not null && bus.FrameCount == 0;
+            bus.Mappings.Clear();
+            bus.Mappings.Add(new("RDR_ObjValid", "Sensor/Radar/ObjValid", MappingDirection.ModelToBus));
+            bus.Mappings.Add(new("ACC_Status/ACC_AebActive", "Sensor/Radar/ObjValid", MappingDirection.ModelToBus));
+            bus.Mappings.Add(new("RDR_Object/RDR_ObjValid", "ACC/RadarValidIn", MappingDirection.BusToModel));
+            var recovered = !bus.ValidateMappings(bench.Variables).Any();
+            bench.Step();
+            recovered &= bus.MappingFault is null && bus.FrameCount > 0;
+            return (rowValidation && blocked && recovered,
+                $"Malformed rows rejected={rowValidation}; runtime blocked={blocked}; valid fan-out/recovery={recovered}");
+        });
+
         Test("FIX-005", "Invalid CAN timeout substitutes are rejected before changing the active bench", () =>
         {
             var b = new Bench();

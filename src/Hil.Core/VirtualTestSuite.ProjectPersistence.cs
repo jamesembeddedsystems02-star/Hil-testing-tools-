@@ -4,6 +4,81 @@ public static partial class VirtualTestSuite
 {
     static void AddProjectPersistenceTests(Action<string, string, Func<(bool, string)>> test)
     {
+        test("DBC-FLOW-001", "Replace DBC only carries unchanged mappings", () =>
+        {
+            const string dbc = """
+                BO_ 42 Example: 2 Node
+                 SG_ Speed : 0|8@1+ (1,0) [0|100] "km/h" ECU
+                BA_ "GenMsgCycleTime" BO_ 42 20;
+                """;
+            var orig = Bus.DbcDatabase.Parse(dbc);
+            var signal = orig.FindSignal("Example/Speed")!;
+            bool Check(string text) => Bus.DbcCompatibility.CanCarryMapping(orig, signal, Bus.DbcDatabase.Parse(text));
+            bool same = Check(dbc);
+            bool changedScaling = !Check(dbc.Replace("(1,0)", "(0.5,0)", StringComparison.Ordinal));
+            bool changedUnit = !Check(dbc.Replace("km/h", "m/s", StringComparison.Ordinal));
+            bool changedId = !Check(dbc.Replace(" 42 ", " 43 ", StringComparison.Ordinal));
+            return (same && changedScaling && changedUnit && changedId, $"same={same}; scaling={changedScaling}; unit={changedUnit}; ID={changedId}");
+        });
+        test("FLOW-001", "Saved native project drives DBC, scenario, recording and automation evidence", () =>
+        {
+            const string dbc = """
+                VERSION ""
+                BU_: Radar ACC
+                BO_ 123 FrontObject: 1 Radar
+                 SG_ Status : 0|1@1+ (1,0) [0|1] "" ACC
+                BA_ "GenMsgCycleTime" BO_ 123 20;
+                """;
+            var scenario = new ScenarioDefinition
+            {
+                Name = "Custom bus workflow",
+                Initial = new(Gap: 63),
+                Faults = { new(ScenarioDefinition.RadarMessageLoss, 0.20, 0.50) }
+            };
+            var sequence = new TestSequence
+            {
+                Name = "Custom database verdict",
+                Blocks =
+                {
+                    new() { Kind = BlockKind.Check, Variable = "Environment/Gap", Operator = "==", Value = 63 },
+                    new() { Kind = BlockKind.Wait, Time = 0.40 },
+                    new() { Kind = BlockKind.Check, Variable = Bench.RadarValidityInput, Operator = "==", Value = 0 },
+                    new() { Kind = BlockKind.Wait, Time = 0.24 },
+                    new() { Kind = BlockKind.Check, Variable = Bench.RadarValidityInput, Operator = "==", Value = 1 }
+                }
+            };
+            var project = new HilProject
+            {
+                DbcText = dbc, ActiveScenario = scenario.Name, Scenarios = new() { scenario }, Sequences = new() { sequence },
+                BusMappings = new()
+                {
+                    new("FrontObject/Status", "Sensor/Radar/ObjValid", Bus.MappingDirection.ModelToBus),
+                    new("FrontObject/Status", Bench.RadarValidityInput, Bus.MappingDirection.BusToModel)
+                }
+            };
+            var directory = Path.Combine(Path.GetTempPath(), $"gshil-flow-{Guid.NewGuid():N}");
+            try
+            {
+                string path = Path.Combine(directory, "workflow.gshil");
+                project.SaveAtomic(path);
+                var reopened = HilProject.FromJson(File.ReadAllText(path));
+                var bench = new Bench();
+                reopened.ApplyTo(bench);
+                bool built = reopened.Configuration.Build(bench.Variables).Success;
+                var result = SequenceRunner.Run(reopened.Sequences.Single(), reopened.Scenarios,
+                    bench.Model.Parameters, bench.Bus, initialScenario: bench.Scenario);
+                bool report = SequenceRunner.HtmlReport(new[] { result }).Contains(sequence.Name, StringComparison.Ordinal);
+                bool recording = result.Capture.SampleCount > 1
+                    && result.Capture.ToMf4().AsSpan(0, 3).SequenceEqual("MDF"u8)
+                    && result.Capture.ToCsv().StartsWith("time[s]", StringComparison.Ordinal);
+                bool isolated = bench.Time == 0 && bench.Bus.FrameCount == 0;
+                bench.Run(0.64);
+                bool trace = bench.Bus.ExportAsc(DateTime.UnixEpoch).Contains("7B", StringComparison.Ordinal);
+                return (built && result.Verdict == Verdict.Passed && report && recording && isolated && trace,
+                    $"configuration={built}; sequence={result.Verdict}; recording={recording}; report={report}; bus trace={trace}; live state preserved={isolated}");
+            }
+            finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+        });
         test("PRJ-005", "Only native project JSON opens as a HIL project", () =>
         {
             const string scenarioJson = """{"Name":"Scenario only","LeadProfile":[]}""";

@@ -149,7 +149,7 @@ public sealed class SignalChainProject
             log.Add($"Build failed: {errors} error(s). Resolve the conflicts and build again.");
             return new(false, "", log);
         }
-        log.Add($"Generated I/O code for {Functions.Count} function block(s) and {Ports.Count} model port(s).");
+        log.Add($"Validated the virtual bindings for {Functions.Count} function block(s) and {Ports.Count} model port(s); no hardware I/O code generated.");
         log.Add("Task configuration: periodic task 20 ms (model step, bus cycle, recorder).");
         log.Add($"Build finished: {ApplicationName}.rta (virtual) — {conflicts.Count(x => x.Severity == "Warning")} warning(s).");
         return new(true, ApplicationName + ".rta", log);

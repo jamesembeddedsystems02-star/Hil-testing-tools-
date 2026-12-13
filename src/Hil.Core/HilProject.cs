@@ -138,6 +138,7 @@ public sealed class HilProject
     public void ApplyTo(Bench bench)
     {
         var database = DbcDatabase.Parse(DbcText);
+        if (BusMappings is null) throw new InvalidDataException("Project is missing its bus mapping list.");
         var candidateBus = new VirtualCanBus(database, BusMappings);
         var problems = candidateBus.ValidateMappings(bench.Variables).ToArray();
         if (problems.Length > 0) throw new InvalidDataException(string.Join(" ", problems));

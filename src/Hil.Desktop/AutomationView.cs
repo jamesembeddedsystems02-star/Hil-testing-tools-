@@ -352,7 +352,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
 
     SequenceResult Execute(TestSequence s)
     {
-        var r = SequenceRunner.Run(s, vm!.Project.Scenarios, vm.Bench.Model.Parameters, vm.Bench.Bus);
+        var r = SequenceRunner.Run(s, vm!.Project.Scenarios, vm.Bench.Model.Parameters, vm.Bench.Bus, vm.Bench.Scenario);
         results[s.Name] = r;
         vm.Log($"{r.Summary} — {r.VirtualDuration:F1} s virtual in {r.WallTime.TotalMilliseconds:F0} ms.");
         return r;

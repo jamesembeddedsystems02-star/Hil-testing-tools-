@@ -248,9 +248,11 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         {
             if (bus.ResolveSignal(mapping.Signal) is not { } signal) continue;
             string key = VirtualCanBus.SignalKey(signal);
-            if (db.FindSignal(key) != null) keep.Add(mapping with { Signal = key });
+            if (DbcCompatibility.CanCarryMapping(bus.Database, signal, db)) keep.Add(mapping with { Signal = key });
         }
+        int dropped = bus.Mappings.Count - keep.Count;
         Load(db, keep);
+        if (dropped > 0) vm.Log($"DBC changed or removed {dropped} mapped signal(s). Review and reapply those mappings before testing.");
         vm.Project.DbcText = db.SourceText;
         vm.Log($"DBC imported: {d.FileName} ({keep.Count} existing mappings kept).");
     }

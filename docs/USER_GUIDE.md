@@ -76,3 +76,5 @@ Do not connect ECU pins, power supplies, actuators or fault-injection relays. Th
 ### Packaging a Windows release
 
 Pull requests and pushes to main still run the repository CI workflow. Publishing a new Windows ZIP requires an explicit, unused `build-*` tag on the verified commit. A manual Windows package workflow run on a branch produces an Actions artifact only.
+
+- [dSPACE workflow and file-format parity audit](DSPACE_WORKFLOW_FILE_FORMAT_AUDIT.md)

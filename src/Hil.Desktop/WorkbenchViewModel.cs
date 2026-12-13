@@ -78,7 +78,23 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         Ui.ErrorSink = Log;
         Project.ApplyTo(Bench);
         savedProjectState = Project.CaptureLiveState(Bench).ToJson();
-        Start = new ActionCommand(() => { if (!timer.IsEnabled) { stepsSinceStart = 0; runClock.Restart(); timer.Start(); Log($"Platform running: {Bench.ApplicationName}, scenario '{Bench.Scenario.Name}'."); } RefreshAll(); });
+        Start = new ActionCommand(() =>
+        {
+            if (!timer.IsEnabled)
+            {
+                if (Bench.Bus.Enabled)
+                {
+                    var mappingProblems = Bench.Bus.ValidateMappings(Bench.Variables).ToArray();
+                    if (mappingProblems.Length > 0)
+                        throw new InvalidOperationException("Cannot start: " + string.Join(" ", mappingProblems));
+                }
+                stepsSinceStart = 0;
+                runClock.Restart();
+                timer.Start();
+                Log($"Platform running: {Bench.ApplicationName}, scenario '{Bench.Scenario.Name}'.");
+            }
+            RefreshAll();
+        });
         Stop = new ActionCommand(() => { if (timer.IsEnabled) { timer.Stop(); Log($"Platform stopped at t = {VirtualTime:F2} s."); } RefreshAll(); });
         Reset = new ActionCommand(ResetPlatform);
         Test = new ActionCommand(RunRegression);
@@ -211,11 +227,11 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         return true;
     }
 
-    bool ConfirmProjectChange()
+    internal bool ConfirmProjectChange(bool closing = false)
     {
         if (!HasUnsavedProjectChanges) return true;
         var choice = MessageBox.Show(
-            $"Save changes to '{Project.Name}' before switching projects?\n\nYes: Save. No: Discard changes. Cancel: Keep this project.",
+            $"Save changes to '{Project.Name}' before {(closing ? "closing the workbench" : "switching projects")}?\n\nYes: Save. No: Discard changes. Cancel: Keep this project.",
             "Unsaved project changes", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
         if (choice == MessageBoxResult.No) return true;
         if (choice != MessageBoxResult.Yes) return false;

@@ -27,6 +27,10 @@ public sealed class Bench
     public Bench()
     {
         Variables = BuildVariables();
+        Variables.Written += (variable, value) => Events.Append(
+            (long)Math.Round(Model.Current.Time / Simulation.StepSeconds), Model.Current.Time,
+            "VariableRegistry", variable.Kind == VariableKind.Parameter ? "CalibrationWrite" : "InputWrite",
+            variable.Path, value);
         Recorder = new Recorder(Variables, () => Model.Current.Time);
         Reset();
     }

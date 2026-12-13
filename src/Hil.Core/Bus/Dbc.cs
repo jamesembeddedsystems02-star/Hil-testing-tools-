@@ -17,15 +17,23 @@ public sealed record DbcSignal(string Name, int StartBit, int Length, ByteOrder 
 
 public sealed record DbcMessage(uint Id, string Name, int Dlc, string Sender, IReadOnlyList<DbcSignal> Signals)
 {
-    /// <summary>Cycle time from the GenMsgCycleTime attribute (ms); 0 = not cyclic.</summary>
+    /// <summary>Effective GenMsgCycleTime (ms): explicit value, attribute default, or zero.</summary>
     public int CycleTimeMs { get; init; }
+    /// <summary>Delay before the first virtual transmission (ms).</summary>
+    public int StartDelayMs { get; init; }
+    /// <summary>Declared DBC send type; null preserves legacy cycle-only scheduling.</summary>
+    public string? SendType { get; init; }
+    public bool HasCyclicSchedule => CycleTimeMs > 0 && (SendType is null || IsCyclicSendType(SendType));
+    internal static bool IsCyclicSendType(string type) =>
+        type.Equals("cyclic", StringComparison.OrdinalIgnoreCase) ||
+        type.Equals("periodic", StringComparison.OrdinalIgnoreCase);
     public bool Extended => (Id & 0x80000000u) != 0;
     public uint CanId => Id & 0x1FFFFFFFu;
 }
 
 /// <summary>
 /// Parsed DBC file. Supports the subset needed for restbus simulation: BU_, BO_, SG_ (Intel/Motorola,
-/// signed/unsigned, factor/offset, range, unit, receivers) and the GenMsgCycleTime attribute.
+/// signed/unsigned, factor/offset, range, unit, receivers), cyclic timing, and start delay.
 /// SIG_VALTYPE_ supports IEEE single and double precision. Multiplexed signals are skipped with a warning;
 /// value tables are not interpreted.
 /// </summary>
@@ -68,7 +76,14 @@ public sealed class DbcDatabase
     static readonly Regex SignalLine = new(
         @"^SG_\s+(\w+)\s*(\w*)\s*:\s*(\d+)\|(\d+)@([01])([+-])\s*\(\s*([^,\s]+)\s*,\s*([^)\s]+)\s*\)\s*\[\s*([^|\s]+)\s*\|\s*([^\]\s]+)\s*\]\s*""([^""]*)""\s*(.*)$",
         RegexOptions.Compiled);
-    static readonly Regex CycleLine = new(@"^BA_\s+""GenMsgCycleTime""\s+BO_\s+(\d+)\s+(\d+)\s*;", RegexOptions.Compiled);
+    static readonly Regex MessageTimingLine = new(
+        """^BA_\s+"(GenMsgCycleTime|GenMsgStartDelayTime|GenMsgSendType)"\s+BO_\s+(\d+)\s+("[^"]*"|[^\s;]+)\s*;\s*$""",
+        RegexOptions.Compiled);
+    static readonly Regex DefaultTimingLine = new(
+        """^BA_DEF_DEF_\s+"(GenMsgCycleTime|GenMsgStartDelayTime|GenMsgSendType)"\s+("[^"]*"|[^\s;]+)\s*;\s*$""",
+        RegexOptions.Compiled);
+    static readonly Regex SendTypeEnumLine = new(
+        """^BA_DEF_\s+BO_\s+"GenMsgSendType"\s+ENUM\s+(.+);\s*$""", RegexOptions.Compiled);
 
     static readonly Regex ValueTypeLine = new(@"^SIG_VALTYPE_\s+(\d+)\s+(\w+)\s*:\s*(\d+)\s*;\s*$", RegexOptions.Compiled);
     public static DbcDatabase Parse(string text)
@@ -80,7 +95,9 @@ public sealed class DbcDatabase
         var messages = new List<(uint Id, string Name, int Dlc, string Sender, List<DbcSignal> Signals)>();
         var messageIds = new HashSet<uint>();
         var messageNames = new HashSet<string>(StringComparer.Ordinal);
-        var cycles = new Dictionary<uint, int>();
+        var timing = new Dictionary<(uint Id, string Key), (string Value, int Line)>();
+        var defaults = new Dictionary<string, (string Value, int Line)>(StringComparer.Ordinal);
+        string[] sendTypeEnum = Array.Empty<string>();
         var valueTypes = new Dictionary<(uint Id, string Signal), (DbcValueType Type, int Line)>();
         bool skipIndependentSignals = false;
         int lineNo = 0;
@@ -161,8 +178,24 @@ public sealed class DbcDatabase
                     throw new InvalidDataException($"Line {lineNo}: duplicate SIG_VALTYPE_ for message {id}, signal {signal}.");
                 continue;
             }
-            var c = CycleLine.Match(line);
-            if (c.Success) cycles[uint.Parse(c.Groups[1].Value, CultureInfo.InvariantCulture)] = int.Parse(c.Groups[2].Value, CultureInfo.InvariantCulture);
+            var attribute = MessageTimingLine.Match(line);
+            if (attribute.Success)
+            {
+                if (!uint.TryParse(attribute.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var id))
+                    throw new InvalidDataException($"Line {lineNo}: invalid timing attribute message ID.");
+                timing[(id, attribute.Groups[1].Value)] = (attribute.Groups[3].Value, lineNo);
+                continue;
+            }
+            var attributeDefault = DefaultTimingLine.Match(line);
+            if (attributeDefault.Success)
+            {
+                defaults[attributeDefault.Groups[1].Value] = (attributeDefault.Groups[2].Value, lineNo);
+                continue;
+            }
+            var sendTypeDeclaration = SendTypeEnumLine.Match(line);
+            if (sendTypeDeclaration.Success)
+                sendTypeEnum = Regex.Matches(sendTypeDeclaration.Groups[1].Value, "\"([^\"]*)\"")
+                    .Select(x => x.Groups[1].Value).ToArray();
         }
         if (messages.Count == 0) throw new InvalidDataException("No BO_ message definitions found.");
         foreach (var message in messages)
@@ -179,8 +212,35 @@ public sealed class DbcDatabase
         }
         foreach (var (key, type) in valueTypes)
             warnings.Add($"Line {type.Line}: SIG_VALTYPE_ for absent or skipped signal {key.Id}.{key.Signal} ignored.");
-        var result = messages.Select(x => new DbcMessage(x.Id, x.Name, x.Dlc, x.Sender, x.Signals)
-            { CycleTimeMs = cycles.TryGetValue(x.Id, out var ms) ? ms : 0 }).ToList();
+        (string Value, int Line)? Attribute(uint id, string key) =>
+            timing.TryGetValue((id, key), out var value) ? value :
+            defaults.TryGetValue(key, out value) ? value : null;
+        int TimeMs(uint id, string key)
+        {
+            if (Attribute(id, key) is not { } a) return 0;
+            if (int.TryParse(a.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ms) && ms >= 0)
+                return ms;
+            throw new InvalidDataException($"Line {a.Line}: {key} must be a nonnegative integer in milliseconds.");
+        }
+        var result = messages.Select(x =>
+        {
+            string? sendType = null;
+            if (Attribute(x.Id, "GenMsgSendType") is { } a)
+            {
+                sendType = a.Value.Trim('"');
+                if (int.TryParse(sendType, NumberStyles.None, CultureInfo.InvariantCulture, out int index) &&
+                    index >= 0 && index < sendTypeEnum.Length)
+                    sendType = sendTypeEnum[index];
+                if (!DbcMessage.IsCyclicSendType(sendType))
+                    warnings.Add($"Line {a.Line}: '{x.Name}' uses GenMsgSendType '{sendType}'; only cyclic send types are simulated. No cyclic frames will be generated for this message.");
+            }
+            return new DbcMessage(x.Id, x.Name, x.Dlc, x.Sender, x.Signals)
+            {
+                CycleTimeMs = TimeMs(x.Id, "GenMsgCycleTime"),
+                StartDelayMs = TimeMs(x.Id, "GenMsgStartDelayTime"),
+                SendType = sendType,
+            };
+        }).ToList();
         return new DbcDatabase(nodes, result, warnings, text);
     }
 

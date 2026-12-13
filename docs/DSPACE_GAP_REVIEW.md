@@ -3,6 +3,8 @@
 Independent learning project. dSPACE product names are used only to describe the workflow each workspace imitates; no dSPACE code, assets, file formats or affiliation.
 Reference: dSPACE product pages for ControlDesk, ConfigurationDesk/Bus Manager, AutomationDesk and ModelDesk (dspace.com), plus general knowledge of the tools.
 
+Evidence for recorder triggers, playback, and virtual CAN FD is maintained in the [implementation evidence table](SOFTWARE_PARITY_ACCEPTANCE.md#implementation-evidence).
+
 Status legend: **Done** = implemented and covered by automated tests or the Windows UI smoke test · **Partial** · **Gap** = not implemented.
 
 ## 1. Toolchain flow
@@ -36,12 +38,12 @@ Status legend: **Done** = implemented and covered by automated tests or the Wind
 
 | Area | Gap |
 |---|---|
-| ControlDesk | Stop triggers and trigger chains, XY/index plotters, multiple rasters per platform, ECU calibration via XCP/A2L, Python interpreter (start trigger, pre-trigger, auto-stop and a recording viewer with cursor are done) |
+| ControlDesk | Multi-stage trigger chains, XY/index plotters, multiple rasters per platform, ECU calibration via XCP/A2L, embedded Python interpreter |
 | ConfigurationDesk | Simulink/FMU model analysis, multi-core/task configuration, real code generation (the build produces a description only) |
-| Bus Manager | ARXML/LDF/FIBEX, CAN FD, multiplexed signals, E2E/checksum and counter configuration, replay |
+| Bus Manager | ARXML/LDF/FIBEX, multiplexed signals, E2E/checksum and counter configuration, bus-trace replay |
 | AutomationDesk | Parallel block, data objects, STZ signal descriptions, PDF reports, test management integration (If/Else, Loop and Ramp stimulus are done) |
 | ModelDesk | Road generator (curves, lanes), conditions/triggers between maneuver steps, parameter variation |
-| MotionDesk | Saving animations to file, multiple observers side by side, sensor visualisation beyond the illustrative radar cone (recording and offline playback are done) |
+| MotionDesk | Saving animations to file, multiple observers side by side, sensor visualisation beyond the illustrative radar cone |
 | Platform | Hard real time, physical I/O and electrical fault insertion remain out of scope (see HARDWARE_ROADMAP.md) |
 
 ## 4. Model limitations made visible
@@ -52,6 +54,6 @@ Status legend: **Done** = implemented and covered by automated tests or the Wind
 
 ## 5. Validation
 
-- 48 automated model/toolchain tests (`dotnet run --project tests/Hil.SmokeTests`), including all built-in automation sequences.
+- The [regression test catalog](TEST_CATALOG.md#model-and-toolchain-tests) explains how to run the model/toolchain suite. For the exact test list and outcomes on a commit, use `results.csv` from that commit's `virtual-test-results` [CI artifact](https://github.com/jamesembeddedsystems02-star/Hil-testing-tools-/actions/workflows/ci.yml).
 - MF4 output checked with asammdf (version 4.10, units, timestamps, values match the CSV export).
 - Windows GUI smoke test (`tests/Hil.UiSmoke`) opens the real application on GitHub Actions, runs every workspace's self-check (build, calibration, recording, scenario download, sequence execution, bus manipulation and timeout) and fails on exceptions or WPF binding errors. Screenshots are uploaded as the `ui-screenshots` artifact.

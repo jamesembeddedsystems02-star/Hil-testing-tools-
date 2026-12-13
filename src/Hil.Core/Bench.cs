@@ -32,6 +32,8 @@ public sealed class Bench
             (long)Math.Round(Model.Current.Time / Simulation.StepSeconds), Model.Current.Time,
             "VariableRegistry", variable.Kind == VariableKind.Parameter ? "CalibrationWrite" : "InputWrite",
             variable.Path, value);
+        Bus.InputApplied += (kind, path, value) => Events.Append(
+            (long)Math.Round(Model.Current.Time / Simulation.StepSeconds), Model.Current.Time, "VirtualCanBus", kind, path, value);
         Recorder = new Recorder(Variables, () => Model.Current.Time);
         Reset();
     }
@@ -71,6 +73,7 @@ public sealed class Bench
 
     public Sample Step()
     {
+        if (Bus.RepairMessage is { } repair) throw new InvalidOperationException(repair);
         double t = Model.Current.Time;
         if (!ManualLeadControl && Scenario.ActiveSegment(t) is { } segment)
         {

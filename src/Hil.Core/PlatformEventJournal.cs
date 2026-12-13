@@ -13,6 +13,8 @@ public sealed class PlatformEventJournal
 {
     readonly Queue<PlatformEvent> entries = new();
     long sequence;
+    long lastStepIndex;
+    double lastTime;
     public int Capacity { get; }
     public IReadOnlyList<PlatformEvent> Entries => entries.ToArray();
 
@@ -22,7 +24,7 @@ public sealed class PlatformEventJournal
         Capacity = capacity;
     }
 
-    public void Reset() { entries.Clear(); sequence = 0; }
+    public void Reset() { entries.Clear(); sequence = 0; lastStepIndex = 0; lastTime = 0; }
 
     public PlatformEvent Append(long step, double time, string source, string kind, string path, double? value = null)
     {
@@ -31,11 +33,14 @@ public sealed class PlatformEventJournal
         ArgumentException.ThrowIfNullOrWhiteSpace(source);
         ArgumentException.ThrowIfNullOrWhiteSpace(kind);
         ArgumentNullException.ThrowIfNull(path);
-        if (entries.Count > 0 && time < entries.Last().VirtualTime)
-            throw new InvalidOperationException("Virtual event time cannot move backwards; reset the journal first.");
+        // O(1) ordering validation regardless of journal capacity or run duration.
+        if (sequence > 0 && (time < lastTime || step < lastStepIndex))
+            throw new InvalidOperationException("Virtual event time or step cannot move backwards; reset the journal first.");
         var item = new PlatformEvent(++sequence, step, time, source, kind, path, value);
         if (entries.Count == Capacity) entries.Dequeue();
         entries.Enqueue(item);
+        lastTime = time;
+        lastStepIndex = step;
         return item;
     }
 

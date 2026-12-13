@@ -142,11 +142,12 @@ public sealed class MeasurementView : UserControl, ISelfCheck
         measurementData.Columns.Add(Ui.TextColumn("Scenario", nameof(RecordingRow.Scenario), 1.2));
         measurementData.Columns.Add(Ui.TextColumn("Project at capture", nameof(RecordingRow.Project), 1.5));
         measurementData.Name = "MeasurementRecordingPool";
+        measurementData.IsSynchronizedWithCurrentItem = false;
         measurementData.ItemsSource = recordings;
         CollectionViewSource.GetDefaultView(recordings).Filter =
             item => item is RecordingRow r && (r.ProjectSession == projectSession || showPreviousRecordings.IsChecked == true);
-        showPreviousRecordings.Checked += (_, _) => measurementData.Items.Refresh();
-        showPreviousRecordings.Unchecked += (_, _) => measurementData.Items.Refresh();
+        showPreviousRecordings.Checked += (_, _) => RefreshRecordingArchiveFilter();
+        showPreviousRecordings.Unchecked += (_, _) => RefreshRecordingArchiveFilter();
         measurementData.MouseDoubleClick += (_, _) => Ui.Safe(ShowRecording);
         var dataPanel = new DockPanel();
         DockPanel.SetDock(recorderStatus, Dock.Top);
@@ -508,6 +509,12 @@ public sealed class MeasurementView : UserControl, ISelfCheck
 
     RecordingRow? SelectedRow => measurementData.SelectedItem as RecordingRow ?? CurrentRecordings.FirstOrDefault();
 
+    void RefreshRecordingArchiveFilter()
+    {
+        measurementData.Items.Refresh();
+        measurementData.SelectedItem = null;
+    }
+
     void ShowRecording()
     {
         if (SelectedRow is not { } row) { vm?.Log("No recording in the Measurement Data Pool yet."); return; }
@@ -609,6 +616,39 @@ public sealed class MeasurementView : UserControl, ISelfCheck
         bottom.SelectedIndex = 2;
         vm.RefreshAll();
         RefreshAll();
+    }
+
+    /// <summary>Exercises capture, project switching and the actual archive filter in Windows smoke tests.</summary>
+    public void VerifyRecordingProvenance()
+    {
+        if (vm is null) throw new InvalidOperationException("Measurement is not attached.");
+        var rec = vm.Bench.Recorder;
+        if (rec.IsRecording) rec.Stop();
+        rec.Trigger = null;
+        rec.StopTrigger = null;
+        rec.StopAfter = 0;
+        rec.Downsample = 1;
+        rec.Channels.Clear();
+        rec.Channels.Add("Plant/EgoSpeed");
+        rec.Start();
+        vm.Bench.Run(0.06);
+        rec.Stop();
+        RefreshAll();
+        var captured = CurrentRecordings.FirstOrDefault()
+            ?? throw new InvalidOperationException("No completed recording was captured.");
+        var sourceProject = vm.ProjectTitle;
+        vm.ApplyProject(new HilProject { Name = "Fresh experiment for provenance check" }, null);
+        if (measurementData.Items.Count != 0 || SelectedRow is not null)
+            throw new InvalidOperationException("A previous recording appeared as current data.");
+        try
+        {
+            showPreviousRecordings.IsChecked = true;
+            if (!measurementData.Items.Contains(captured) || captured.Project != sourceProject)
+                throw new InvalidOperationException("An archived recording was absent or lost its source project.");
+            if (SelectedRow is not null)
+                throw new InvalidOperationException("An archived recording was selected implicitly for export.");
+        }
+        finally { showPreviousRecordings.IsChecked = false; }
     }
 
     sealed class VariableRow(Variable v) : INotifyPropertyChanged

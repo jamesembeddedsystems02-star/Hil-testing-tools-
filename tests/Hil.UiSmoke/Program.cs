@@ -207,24 +207,12 @@ internal static class Program
             if (((TabItem)tabs.Items[2]).Content is not MeasurementView) failures.Add("Measurement did not dock back after closing its window.");
             else Console.WriteLine("[Window] Measurement undocked into its own window and docked back.");
 
-            var recordingPool = FindVisual<DataGrid>(measurement, g => g.Name == "MeasurementRecordingPool");
-            var showPrevious = FindVisual<CheckBox>(measurement, b => Equals(b.Content, "Show recordings from previous projects"));
-            if (recordingPool is null || showPrevious is null || recordingPool.Items.Count < 1)
-                failures.Add("Recording provenance check needs a completed recording in Measurement.");
-            else
+            try
             {
-                string sourceProject = vm.ProjectTitle;
-                vm.ApplyProject(new Hil.Core.HilProject { Name = "Fresh experiment for provenance check" }, null);
-                Pump(120);
-                if (recordingPool.Items.Count != 0) failures.Add("Previous-project recordings appeared as current data.");
-                showPrevious.IsChecked = true;
-                Pump(100);
-                var previousRow = recordingPool.Items.Cast<object>().FirstOrDefault();
-                if (previousRow?.GetType().GetProperty("Project")?.GetValue(previousRow) is not string label || label != sourceProject)
-                    failures.Add("Archived recording is absent or has lost its original project label.");
-                else Console.WriteLine("[Measurement] Recording provenance guard passed.");
-                showPrevious.IsChecked = false;
+                measurement.VerifyRecordingProvenance();
+                Console.WriteLine("[Measurement] Recording provenance guard passed.");
             }
+            catch (Exception ex) { failures.Add("Recording provenance: " + ex.Message); }
             vm.SaveProjectTo(Path.Combine(outDir, "ui-smoke-project.gshil"));
 
             // Persist a hidden pane, close the entire workbench and reopen it as a fresh

@@ -38,6 +38,41 @@ public static partial class VirtualTestSuite
                 off.Verdict == Verdict.Passed && unchanged,
                 $"mapped={mapped.Verdict}; suppressed={suppressed.Verdict}; offline={off.Verdict}; live unchanged={unchanged}");
         });
+        Test("AUT-008", "Without an explicit load block, offline automation starts from the active scenario", () =>
+        {
+            var live = new Bench();
+            var scenario = new ScenarioDefinition { Name = "User scenario", Initial = new VirtualBenchConfig(Gap: 17) };
+            live.LoadScenario(scenario);
+            live.Run(0.2);
+            var liveClock = live.Time;
+            var blocks = new[] { new TestBlock { Kind = BlockKind.Check, Variable = "Environment/Gap", Value = 17 } };
+            var sequence = new TestSequence { Name = "Current scenario", Blocks = blocks.ToList() };
+            var active = SequenceRunner.Run(sequence, initialScenario: live.Scenario);
+            var defaultRun = SequenceRunner.Run(sequence);
+            var loadOverride = SequenceRunner.Run(new TestSequence { Blocks =
+            {
+                new() { Kind = BlockKind.LoadScenario, Text = "Manual follow (default)" },
+                new() { Kind = BlockKind.Check, Variable = "Environment/Gap", Value = 40 },
+            } }, initialScenario: live.Scenario);
+            return (active.Verdict == Verdict.Passed && defaultRun.Verdict == Verdict.Failed &&
+                loadOverride.Verdict == Verdict.Passed && active.VirtualDuration == 0 && live.Time == liveClock,
+                $"active={active.Verdict}; default={defaultRun.Verdict}; override={loadOverride.Verdict}; live time={F(live.Time)}");
+        });
+        Test("AUT-009", "Invalid project bus mapping reports a setup error before any checks run", () =>
+        {
+            var live = new Bench();
+            live.Bus.Mappings.Add(new SignalMapping("RDR_ObjValid", "ACC/RadarValidIn", MappingDirection.BusToModel, 5));
+            var run = SequenceRunner.Run(new TestSequence { Name = "Invalid mapping", Blocks =
+            {
+                new() { Kind = BlockKind.Check, Variable = "Simulation/Collision", Value = 0 },
+                new() { Kind = BlockKind.Wait, Time = 0.1 },
+            } }, projectBus: live.Bus);
+            var report = SequenceRunner.HtmlReport(new[] { run });
+            return (run.Verdict == Verdict.Error && run.Blocks.Count == 1 &&
+                run.Blocks[0].Block == "Platform setup" && run.Blocks[0].Evidence.Contains("ACC/RadarValidIn", StringComparison.Ordinal)
+                && run.VirtualDuration == 0 && run.Capture.SampleCount == 0 && report.Contains("Bus mapping:", StringComparison.Ordinal),
+                $"verdict={run.Verdict}; evidence={run.Blocks[0].Evidence}");
+        });
         Test("SIM-REVIEW-012", "Zero initial lead gap is already contact, including without closing speed", () =>
         {
             var model = new Simulation();

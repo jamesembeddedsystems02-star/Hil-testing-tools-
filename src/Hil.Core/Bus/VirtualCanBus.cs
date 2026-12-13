@@ -84,7 +84,7 @@ public sealed class VirtualCanBus
     public void ClearTrace() { trace.Clear(); latest.Clear(); TraceVersion++; }
 
     public static string SignalKey(DbcSignal signal) => $"{signal.Message}/{signal.Name}";
-    public DbcSignal? ResolveSignal(string key) => Database.FindSignal(key);
+    public DbcSignal? ResolveSignal(string? key) => string.IsNullOrWhiteSpace(key) ? null : Database.FindSignal(key);
 
     public bool TryGetOverride(DbcSignal signal, out double value) =>
         Overrides.TryGetValue(SignalKey(signal), out value) ||
@@ -102,19 +102,54 @@ public sealed class VirtualCanBus
     static bool CanWrite(Variable target, double value) =>
         target.Writable && double.IsFinite(value) && value >= target.Min && value <= target.Max;
 
-    /// <summary>Mapping problems: unknown signals or variables, or writes to read-only variables.</summary>
+    /// <summary>Checks completeness, unique destinations and writable receive targets.</summary>
     public IEnumerable<string> ValidateMappings(VariableRegistry variables)
     {
-        foreach (var m in Mappings)
+        ArgumentNullException.ThrowIfNull(variables);
+        var transmitRows = new Dictionary<string, int>(StringComparer.Ordinal);
+        var receiveRows = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        int row = 0;
+        foreach (var mapping in Mappings)
         {
-            if (ResolveSignal(m.Signal) is null)
-                yield return $"Signal '{m.Signal}' is missing or ambiguous; use Message/Signal.";
-            if (!variables.TryGet(m.Variable, out var v))
-                yield return $"Variable '{m.Variable}' does not exist.";
-            else if (m.Direction == MappingDirection.BusToModel && !v.Writable)
-                yield return $"Variable '{m.Variable}' is read-only and cannot receive bus data.";
-            else if (m.Direction == MappingDirection.BusToModel && !CanWrite(v, m.TimeoutSubstitute))
-                yield return $"Timeout substitute for '{m.Variable}' must be finite and in [{v.Min.ToString(CultureInfo.InvariantCulture)}, {v.Max.ToString(CultureInfo.InvariantCulture)}].";
+            row++;
+            if (mapping is null)
+            {
+                yield return $"Mapping #{row} is empty.";
+                continue;
+            }
+            if (!Enum.IsDefined(mapping.Direction))
+            {
+                yield return $"Mapping #{row} has unknown direction {(int)mapping.Direction}.";
+                continue;
+            }
+            if (ResolveSignal(mapping.Signal) is not { } signal)
+            {
+                yield return string.IsNullOrWhiteSpace(mapping.Signal)
+                    ? $"Mapping #{row} has no signal."
+                    : $"Mapping #{row}: signal '{mapping.Signal}' is missing or ambiguous; use Message/Signal.";
+                continue;
+            }
+            if (string.IsNullOrWhiteSpace(mapping.Variable) || !variables.TryGet(mapping.Variable, out var variable))
+            {
+                yield return string.IsNullOrWhiteSpace(mapping.Variable)
+                    ? $"Mapping #{row} has no variable."
+                    : $"Mapping #{row}: variable '{mapping.Variable}' does not exist.";
+                continue;
+            }
+            if (mapping.Direction == MappingDirection.ModelToBus)
+            {
+                // Normalize a unique legacy name to its canonical message/signal key.
+                var key = SignalKey(signal);
+                if (!transmitRows.TryAdd(key, row))
+                    yield return $"Mappings #{transmitRows[key]} and #{row} both supply CAN signal '{key}'. Keep one ModelToBus source.";
+                continue;
+            }
+            if (!receiveRows.TryAdd(variable.Path, row))
+                yield return $"Mappings #{receiveRows[variable.Path]} and #{row} both write variable '{variable.Path}'. Keep one BusToModel source.";
+            if (!variable.Writable)
+                yield return $"Mapping #{row}: variable '{variable.Path}' is read-only and cannot receive bus data.";
+            else if (!CanWrite(variable, mapping.TimeoutSubstitute))
+                yield return $"Mapping #{row}: timeout substitute for '{variable.Path}' must be finite and in [{variable.Min.ToString(CultureInfo.InvariantCulture)}, {variable.Max.ToString(CultureInfo.InvariantCulture)}].";
         }
     }
 
@@ -125,7 +160,12 @@ public sealed class VirtualCanBus
     /// </summary>
     public void Process(double t, VariableRegistry variables, ISet<string>? suppressed = null, double windowSeconds = 0)
     {
+        MappingFault = null;
         if (!Enabled) return;
+        // The mapping list is editable by API clients: fail before changing trace, schedule,
+        // or model inputs even if the caller bypassed the project or desktop preflight.
+        MappingFault = ValidateMappings(variables).FirstOrDefault();
+        if (MappingFault is not null) return;
         const double epsilonMs = 1e-6;
         double startMs = t * 1000.0;
         double endMs = (t + windowSeconds) * 1000.0;
@@ -184,7 +224,6 @@ public sealed class VirtualCanBus
                     }
         }
 
-        MappingFault = null;
         // Supervise receiving at the integration boundary (exclusive of the next frame).
         double observed = windowSeconds > 0 ? t + windowSeconds - 1e-9 : t;
         foreach (var entry in resolved.SelectMany(g => g).Where(x => x.Map.Direction == MappingDirection.BusToModel))

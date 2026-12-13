@@ -207,6 +207,14 @@ internal static class Program
             if (((TabItem)tabs.Items[2]).Content is not MeasurementView) failures.Add("Measurement did not dock back after closing its window.");
             else Console.WriteLine("[Window] Measurement undocked into its own window and docked back.");
 
+            try
+            {
+                measurement.VerifyRecordingProvenance();
+                Console.WriteLine("[Measurement] Recording provenance guard passed.");
+            }
+            catch (Exception ex) { failures.Add("Recording provenance: " + ex.Message); }
+            vm.SaveProjectTo(Path.Combine(outDir, "ui-smoke-project.gshil"));
+
             // Persist a hidden pane, close the entire workbench and reopen it as a fresh
             // MainWindow instance. This detects layout preferences that exist only in memory.
             var rememberedPane = FindVisual<Border>(measurement,

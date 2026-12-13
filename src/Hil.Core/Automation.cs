@@ -107,7 +107,8 @@ public static class SequenceRunner
         _ => throw new ArgumentException($"Unknown operator '{op}'.")
     };
 
-    public static SequenceResult Run(TestSequence sequence, IEnumerable<ScenarioDefinition>? scenarios = null, ModelParameters? calibration = null, Bus.VirtualCanBus? projectBus = null)
+    public static SequenceResult Run(TestSequence sequence, IEnumerable<ScenarioDefinition>? scenarios = null, ModelParameters? calibration = null, Bus.VirtualCanBus? projectBus = null,
+        ScenarioDefinition? initialScenario = null)
     {
         var library = (scenarios ?? ScenarioLibrary.BuiltIn()).ToList();
         var bench = new Bench();
@@ -122,6 +123,25 @@ public static class SequenceRunner
         }
         var results = new List<BlockResult>();
         var watch = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            if (initialScenario is not null) bench.LoadScenario(initialScenario);
+            var mappingProblems = bench.Bus.ValidateMappings(bench.Variables).ToArray();
+            if (mappingProblems.Length > 0)
+                throw new InvalidOperationException("Bus mapping: " + string.Join(" ", mappingProblems));
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            results.Add(new(-1, "Platform setup", Verdict.Error, bench.Time, ex.Message));
+            return new(sequence.Name, Verdict.Error, results, bench.Time, watch.Elapsed,
+                new RecordingData(Array.Empty<(string, string)>(), Array.Empty<double>(), Array.Empty<double[]>(), DateTime.UtcNow));
+        }
+
+        // Detect the first failed integration step, even within a multi-step Wait or Ramp.
+        bench.Stepped += () =>
+        {
+            if (bench.Bus.MappingFault is { } fault) throw new InvalidOperationException("Bus mapping: " + fault);
+        };
         bench.Recorder.Channels.Clear();
         bench.Recorder.Channels.AddRange(CaptureChannels);
         bench.Recorder.Downsample = 5;

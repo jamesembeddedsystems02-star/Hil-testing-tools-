@@ -64,7 +64,7 @@ public sealed class DbcDatabase
     public DbcSignal? FindSignal(string name) => name.Contains('/')
         ? signalsByKey.GetValueOrDefault(name) : signalsByBareName.GetValueOrDefault(name);
 
-    static readonly Regex MessageLine = new(@"^BO_\s+(\d+)\s+(\w+)\s*:\s*(\d+)\s+(\w+)", RegexOptions.Compiled);
+    static readonly Regex MessageLine = new(@"^BO_\s+(\d+)\s+(\w+)\s*:\s*(\d+)\s+(\w+)$", RegexOptions.Compiled);
     static readonly Regex SignalLine = new(
         @"^SG_\s+(\w+)\s*(\w*)\s*:\s*(\d+)\|(\d+)@([01])([+-])\s*\(\s*([^,\s]+)\s*,\s*([^)\s]+)\s*\)\s*\[\s*([^|\s]+)\s*\|\s*([^\]\s]+)\s*\]\s*""([^""]*)""\s*(.*)$",
         RegexOptions.Compiled);
@@ -93,17 +93,26 @@ public sealed class DbcDatabase
                 nodes.AddRange(line[(line.IndexOf(':') + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries));
                 continue;
             }
-            var m = MessageLine.Match(line);
-            if (m.Success)
+            if (line == "BO_" || (line.Length > 3 && line.StartsWith("BO_", StringComparison.Ordinal) && char.IsWhiteSpace(line[3])))
             {
-                uint id = uint.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
-                int dlc = int.Parse(m.Groups[3].Value, CultureInfo.InvariantCulture);
+                var m = MessageLine.Match(line);
+                if (!m.Success)
+                    throw new InvalidDataException($"Line {lineNo}: invalid BO_ message definition.");
+                if (!uint.TryParse(m.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out uint id))
+                    throw new InvalidDataException($"Line {lineNo}: BO_ message ID is not an unsigned 32-bit integer.");
+                if (!int.TryParse(m.Groups[3].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int dlc))
+                    throw new InvalidDataException($"Line {lineNo}: BO_ payload length is not a supported integer.");
                 skipIndependentSignals = id == 0xC0000000u || m.Groups[2].Value == "VECTOR__INDEPENDENT_SIG_MSG";
                 if (skipIndependentSignals)
                 {
                     warnings.Add($"Line {lineNo}: skipped CANdb++ independent-signal placeholder (not a bus message).");
                     continue;
                 }
+                bool extended = (id & 0x80000000u) != 0;
+                if (extended && (id & 0x60000000u) != 0)
+                    throw new InvalidDataException($"Line {lineNo}: extended BO_ message ID 0x{id:X8} sets reserved bits 29 or 30.");
+                if (!extended && id > 0x7FFu)
+                    throw new InvalidDataException($"Line {lineNo}: standard BO_ message ID 0x{id:X} exceeds 11 bits.");
                 if (dlc is < 0 or (> 8 and not (12 or 16 or 20 or 24 or 32 or 48 or 64)))
                     throw new InvalidDataException($"Line {lineNo}: {dlc} bytes is not a valid CAN/CAN FD payload length.");
                 if (!messageIds.Add(id)) throw new InvalidDataException($"Line {lineNo}: duplicate message id {id}.");

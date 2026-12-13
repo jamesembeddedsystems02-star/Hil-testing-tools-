@@ -106,5 +106,32 @@ public static partial class VirtualTestSuite
             bool lower = CanCodec.ExtractRaw(data, signed) == 0x8000000000000000UL;
             return (u && s && lower, "Exact UInt64 max and Int64 min/max bit patterns after saturation.");
         });
+
+        Test("DBC-107", "Malformed BO_ declarations reject the import instead of reusing the preceding frame", () =>
+        {
+            const string prefix = "BO_ 100 First: 8 A\n SG_ Existing : 0|8@1+ (1,0) [0|255] \"\" A\n";
+            const string suffix = "\n SG_ Misplaced : 8|8@1+ (1,0) [0|255] \"\" A";
+            bool rejected = new[] { "BO_", "BO_\t101 Broken 8 A", "BO_ 101 Broken: 8 A unexpected",
+                "BO_ 4294967296 TooLarge: 8 A", "BO_ 101 TooLong: 2147483648 A" }
+                .All(line => Throws<InvalidDataException>(() => DbcDatabase.Parse(prefix + line + suffix)));
+            bool relatedSyntax = DbcDatabase.Parse(prefix + "BO_TX_BU_ 100 : A;").Messages.Count == 1;
+            return (rejected && relatedSyntax, "Missing fields, malformed syntax, trailing tokens, and overflow rejected; BO_TX_BU_ unaffected.");
+        });
+
+        Test("DBC-108", "Frame identifiers enforce classic and extended width without admitting reserved bits", () =>
+        {
+            var matrix = DbcDatabase.Parse("""
+                BO_ 2047 StandardMax: 0 A
+                BO_ 2684354559 ExtendedMax: 0 A
+                BO_ 3221225472 VECTOR__INDEPENDENT_SIG_MSG: 0 Vector__XXX
+                """);
+            var standard = matrix.FindMessage("StandardMax")!;
+            var extended = matrix.FindMessage("ExtendedMax")!;
+            bool malformed = new[] { 0x800u, 0x20000000u, 0xA0000000u, 0xC0000001u, 0xFFFFFFFFu }
+                .All(id => Throws<InvalidDataException>(() => DbcDatabase.Parse(FormattableString.Invariant($"BO_ {id} Invalid: 0 A"))));
+            return (!standard.Extended && standard.CanId == 0x7FFu && extended.Extended &&
+                extended.CanId == 0x1FFFFFFFu && matrix.Messages.Count == 2 && matrix.Warnings.Count == 1 && malformed,
+                "Accepted both legal maximum identifiers and retained the placeholder exception; rejected out-of-range and reserved encodings.");
+        });
     }
 }

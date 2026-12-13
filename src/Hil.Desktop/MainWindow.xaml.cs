@@ -25,7 +25,12 @@ public partial class MainWindow : Window
             menu.Items.Add(open);
             tab.ContextMenu = menu;
         }
-        Closing += (_, _) => { foreach (var w in undocked.Values.ToList()) w.Close(); };
+        Closing += (_, e) =>
+        {
+            e.Cancel = true; // An unsuccessful save must keep the active workbench open.
+            Ui.Safe(() => e.Cancel = !vm.ConfirmProjectChange(closing: true));
+            if (!e.Cancel) foreach (var w in undocked.Values.ToList()) w.Close();
+        };
         Closed += (_, _) => vm.Dispose();
     }
 

@@ -30,6 +30,16 @@ public sealed class MotionView : UserControl, ISelfCheck
     readonly Model3DGroup radar = new();
     readonly ModelVisual3D radarVisual = new();
     readonly TextBlock telemetry = new() { Margin=new Thickness(8), TextWrapping=TextWrapping.Wrap };
+    /// <summary>Everything the scene needs for one instant; recorded online for offline playback (MotionDesk-style).</summary>
+    public readonly record struct MotionFrame(double Time, double Travel, double Gap, double EgoKph, string Mode, bool RadarOk,
+        double TargetDistance, string Target, bool Collided, string CollisionWith, double ImpactKph);
+    readonly List<MotionFrame> frames = new();
+    List<TrafficObject> recordedTraffic = new();
+    bool recordingMotion;
+    int playbackIndex = -1;
+    readonly Slider timeline = new() { Minimum=0, Maximum=0, Width=240, Margin=new Thickness(4,16,4,0), IsEnabled=false, IsSnapToTickEnabled=true, TickFrequency=1 };
+    readonly TextBlock timelineLabel = new() { Width=150, Margin=new Thickness(4,16,4,0), Text="No animation recorded" };
+    readonly System.Windows.Threading.DispatcherTimer playTimer = new() { Interval=TimeSpan.FromMilliseconds(100) };
     WorkbenchViewModel? vm;
     int cameraMode;
     bool showRadar=true;
@@ -53,6 +63,17 @@ public sealed class MotionView : UserControl, ISelfCheck
                 Ui.Group("Scenario (model traffic)",
                     Ui.Command("Crossing scenario",Glyph.Download,()=>LoadScenario("Pedestrian crossing")),
                     Ui.Command("Cut-in scenario",Glyph.Download,()=>LoadScenario("Cut-in")))
+            }),
+            ("Playback",new[]
+            {
+                Ui.Group("Animation recording",
+                    Ui.Command("Record",Glyph.Record,StartMotionRecording,"Record the online animation for later playback"),
+                    Ui.Command("Stop recording",Glyph.Stop,StopMotionRecording)),
+                Ui.Group("Offline playback",
+                    Ui.Command("Play",Glyph.Play,()=>{ if(frames.Count==0) return; if(playbackIndex<0||playbackIndex>=frames.Count-1) ShowFrame(0); playTimer.Start(); }),
+                    Ui.Command("Pause",Glyph.Pause,()=>playTimer.Stop()),
+                    timeline,timelineLabel,
+                    Ui.Command("Back to online",Glyph.Reset,BackToLive))
             }),
             ("Scene",new[]
             {
@@ -86,6 +107,8 @@ public sealed class MotionView : UserControl, ISelfCheck
         var remove=new Button{Content="Remove object",Margin=new Thickness(3)};remove.Click+=(_,_)=>RemoveSelected();props.Children.Add(remove);
         props.Children.Add(objectStatus);DockPanel.SetDock(right,Dock.Right);root.Children.Add(right);
         explorer.SelectionChanged+=(_,_)=>ShowProperties();
+        timeline.ValueChanged+=(_,e)=>{ if(!updatingTimeline&&frames.Count>0) ShowFrame((int)e.NewValue); };
+        playTimer.Tick+=(_,_)=>{ if(playbackIndex>=frames.Count-1) playTimer.Stop(); else ShowFrame(playbackIndex+1); };
         var objectMenu=new ContextMenu();
         void ObjectItem(string label,Action action){var item=new MenuItem{Header=label};item.Click+=(_,_)=>action();objectMenu.Items.Add(item);}
         ObjectItem("Add car",()=>Insert("Car"));ObjectItem("Add pedestrian",()=>Insert("Pedestrian"));
@@ -129,8 +152,63 @@ public sealed class MotionView : UserControl, ISelfCheck
         SetCamera(0);
     }
 
-    void Attach(){Detach();vm=DataContext as WorkbenchViewModel;if(vm!=null){vm.PropertyChanged+=Changed;vm.PlatformReset+=RebuildTraffic;}RebuildTraffic();}
-    void Detach(){if(vm!=null){vm.PropertyChanged-=Changed;vm.PlatformReset-=RebuildTraffic;}vm=null;}
+    void Attach(){Detach();vm=DataContext as WorkbenchViewModel;if(vm!=null){vm.PropertyChanged+=Changed;vm.PlatformReset+=OnPlatformReset;}RebuildTraffic();}
+    void Detach(){if(vm!=null){vm.PropertyChanged-=Changed;vm.PlatformReset-=OnPlatformReset;}vm=null;playTimer.Stop();}
+    void OnPlatformReset(){ if(playbackIndex<0) RebuildTraffic(); }
+    bool updatingTimeline;
+
+    void StartMotionRecording()
+    {
+        if(vm==null) return;
+        BackToLive();
+        frames.Clear(); recordedTraffic=vm.Bench.Model.Traffic.ToList(); recordingMotion=true;
+        frames.Add(Live());
+        UpdateTimeline();
+        vm.Log("Motion: animation recording started — run the platform.");
+    }
+
+    void StopMotionRecording()
+    {
+        if(!recordingMotion) return;
+        recordingMotion=false;
+        UpdateTimeline();
+        vm?.Log($"Motion: animation recorded ({frames.Count} frames, {(frames.Count>0?frames[^1].Time-frames[0].Time:0):F1} s). Use Play or the timeline.");
+    }
+
+    void UpdateTimeline()
+    {
+        updatingTimeline=true;
+        timeline.Maximum=Math.Max(0,frames.Count-1);
+        timeline.IsEnabled=!recordingMotion&&frames.Count>1;
+        if(playbackIndex>=0) timeline.Value=playbackIndex;
+        updatingTimeline=false;
+        timelineLabel.Text=recordingMotion?$"● REC {frames.Count} frames":frames.Count==0?"No animation recorded":playbackIndex>=0?$"{frames[playbackIndex].Time:F2} s ({playbackIndex+1}/{frames.Count})":$"{frames.Count} frames recorded";
+    }
+
+    /// <summary>Shows a recorded frame (offline playback). The platform keeps its own state.</summary>
+    public void ShowFrame(int index)
+    {
+        if(frames.Count==0||recordingMotion) return;
+        if(playbackIndex<0) RebuildTraffic(recordedTraffic);
+        playbackIndex=Math.Clamp(index,0,frames.Count-1);
+        UpdateTimeline();
+        Render(frames[playbackIndex]);
+    }
+
+    void BackToLive()
+    {
+        playTimer.Stop();
+        if(playbackIndex<0) return;
+        playbackIndex=-1;
+        RebuildTraffic();
+        UpdateTimeline();
+    }
+
+    MotionFrame Live()
+    {
+        var m=vm!.Bench.Model; var c=m.Current;
+        return new(c.Time,m.EgoTravel,c.Gap,c.EgoSpeed*3.6,c.Mode,m.RadarValid,c.TargetDistance<=m.Parameters.SensorRange?c.TargetDistance:double.NaN,c.Target,m.Collided,m.CollisionWith,m.ImpactSpeed*3.6);
+    }
 
     void LoadScenario(string name)
     {
@@ -141,11 +219,12 @@ public sealed class MotionView : UserControl, ISelfCheck
     }
 
     /// <summary>Creates 3D bodies for the traffic objects of the scenario running on the platform.</summary>
-    void RebuildTraffic()
+    void RebuildTraffic()=>RebuildTraffic(vm?.Bench.Model.Traffic);
+    void RebuildTraffic(IEnumerable<TrafficObject>? source)
     {
         traffic.Children.Clear();trafficPoses.Clear();
-        if(vm!=null)
-            foreach(var obj in vm.Bench.Model.Traffic)
+        if(source!=null)
+            foreach(var obj in source)
             {
                 var model=obj.Kind=="Pedestrian"?CreateObject("Pedestrian"):Car(Colors.Goldenrod);
                 var pose=new TranslateTransform3D();model.Transform=pose;
@@ -166,21 +245,30 @@ public sealed class MotionView : UserControl, ISelfCheck
     void Refresh()
     {
         if(vm==null) return;
+        if(playbackIndex>=0&&playbackIndex<frames.Count){ Render(frames[playbackIndex]); return; }
+        var f=Live();
+        if(recordingMotion&&(frames.Count==0||f.Time>frames[^1].Time)){ frames.Add(f); if(frames.Count%10==0) UpdateTimeline(); }
+        Render(f);
+    }
+
+    void Render(MotionFrame f)
+    {
+        if(vm==null) return;
         // Gap is bumper-to-bumper in this schematic: cars are 4.4 m long.
-        foreach(var entry in entries) UpdatePose(entry);
+        foreach(var entry in entries) UpdatePose(entry,f);
         foreach(var (obj,pose) in trafficPoses)
         {
-            var (distance,lateral)=obj.StateAt(vm.VirtualTime,vm.EgoTravel);
+            var (distance,lateral)=obj.StateAt(f.Time,f.Travel);
             // Ego front bumper is at z = -2.2; bodies are modelled around their own origin.
             pose.OffsetX=lateral;pose.OffsetZ=obj.Kind=="Pedestrian"?-2.2-distance-0.16:-4.4-distance;
         }
-        roadPose.OffsetZ=vm.EgoTravel%10;
-        var model=vm.Bench.Model;
-        radarVisual.Content=showRadar&&model.RadarValid?radar:null;
-        string target=model.Current.TargetDistance<=model.Parameters.SensorRange?$"target {model.Current.Target} at {model.Current.TargetDistance:F1} m":"no target";
-        string crash=model.Collided?$" | COLLISION with {model.CollisionWith} at {model.ImpactSpeed*3.6:F1} km/h":"";
-        telemetry.Text=$"{vm.RunState} | t={vm.VirtualTime:F2} s | Ego {vm.EgoKph:F1} km/h | Gap {vm.Gap:F1} m | {vm.Mode} | {target}{crash}\nScenario: {vm.ScenarioName} ({trafficPoses.Count} traffic object(s) in the model) | Camera: {new[]{"Chase","Driver","Overhead"}[cameraMode]} | pose updates at 10 Hz; radar cone illustrative";
-        telemetry.Foreground=model.Collided?Brushes.DarkRed:Brushes.Black;
+        roadPose.OffsetZ=f.Travel%10;
+        radarVisual.Content=showRadar&&f.RadarOk?radar:null;
+        string target=double.IsNaN(f.TargetDistance)?"no target":$"target {f.Target} at {f.TargetDistance:F1} m";
+        string crash=f.Collided?$" | COLLISION with {f.CollisionWith} at {f.ImpactKph:F1} km/h":"";
+        string state=playbackIndex>=0?$"PLAYBACK {playbackIndex+1}/{frames.Count}":recordingMotion?$"{vm.RunState} · ● REC":vm.RunState;
+        telemetry.Text=$"{state} | t={f.Time:F2} s | Ego {f.EgoKph:F1} km/h | Gap {f.Gap:F1} m | {f.Mode} | {target}{crash}\nScenario: {vm.ScenarioName} ({trafficPoses.Count} traffic object(s) in the model) | Camera: {new[]{"Chase","Driver","Overhead"}[cameraMode]} | pose updates at 10 Hz; radar cone illustrative";
+        telemetry.Foreground=f.Collided?Brushes.DarkRed:playbackIndex>=0?Ui.Accent:Brushes.Black;
     }
 
     public IEnumerable<string> RunSelfCheck()
@@ -194,7 +282,18 @@ public sealed class MotionView : UserControl, ISelfCheck
         if(trafficPoses.Count!=1) throw new InvalidOperationException("Scenario traffic was not rendered.");
         SetCamera(2); Refresh();
         yield return "overhead camera";
-        SetCamera(0); Refresh();
+        SetCamera(0);
+        // Record 3 s of animation, then play back offline.
+        vm.Reset.Execute(null);
+        StartMotionRecording();
+        for(int i=0;i<30;i++){ vm.Bench.Run(0.1); vm.RefreshAll(); }
+        StopMotionRecording();
+        if(frames.Count<30) throw new InvalidOperationException($"Only {frames.Count} animation frames recorded.");
+        ShowFrame(frames.Count/2);
+        string mid=telemetry.Text.Split('\n')[0];
+        if(!mid.StartsWith("PLAYBACK",StringComparison.Ordinal)) throw new InvalidOperationException("Playback frame not shown.");
+        yield return $"recorded {frames.Count} frames; playback: {mid}";
+        ShowFrame(frames.Count-1);
     }
 
     static string Number(double value)=>value.ToString("G",CultureInfo.InvariantCulture);
@@ -223,11 +322,12 @@ public sealed class MotionView : UserControl, ISelfCheck
         var entry=new SceneEntry(spec,model,pose);entries.Add(entry);objects.Children.Add(model);explorer.Items.Add(spec.Name);
         UpdatePose(entry);explorer.SelectedIndex=entries.Count-1;
     }
-    void UpdatePose(SceneEntry entry)
+    void UpdatePose(SceneEntry entry)=>UpdatePose(entry,playbackIndex>=0&&playbackIndex<frames.Count?frames[playbackIndex]:vm!=null?Live():default);
+    void UpdatePose(SceneEntry entry,MotionFrame f)
     {
         var spec=entry.Spec;
-        double signal=spec.Binding switch {"Following gap"=>vm?.Gap??0,"Ego travel"=>vm?.EgoTravel??0,_=>0};
-        var position=SceneMotion.Position(spec.X,spec.Z,signal,spec.Gain,vm?.VirtualTime??0,spec.Start,spec.Duration,spec.Vx,spec.Vz);
+        double signal=spec.Binding switch {"Following gap"=>f.Gap,"Ego travel"=>f.Travel,_=>0};
+        var position=SceneMotion.Position(spec.X,spec.Z,signal,spec.Gain,f.Time,spec.Start,spec.Duration,spec.Vx,spec.Vz);
         entry.Pose.OffsetX=position.X;entry.Pose.OffsetZ=position.Z;
     }
     void ShowProperties()

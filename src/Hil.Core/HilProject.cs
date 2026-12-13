@@ -4,8 +4,12 @@ using Hil.Core.Bus;
 
 namespace Hil.Core;
 
-/// <summary>Instrument on a measurement layout (ControlDesk-style). X/Y = position on the layout canvas (-1 = auto).</summary>
-public sealed record InstrumentSpec(string Type, IReadOnlyList<string> Variables, string Title = "", double X = -1, double Y = -1);
+/// <summary>
+/// Instrument on a measurement layout (ControlDesk-style). X/Y = position on the layout canvas (-1 = auto);
+/// Layout = name of the layout (document tab) it belongs to; YMin/YMax = fixed plotter axis (null = automatic).
+/// </summary>
+public sealed record InstrumentSpec(string Type, IReadOnlyList<string> Variables, string Title = "", double X = -1, double Y = -1,
+    string Layout = "Layout 1", double? YMin = null, double? YMax = null);
 
 /// <summary>
 /// One project file (*.gshil) holding the whole experiment, like a dSPACE project/experiment:

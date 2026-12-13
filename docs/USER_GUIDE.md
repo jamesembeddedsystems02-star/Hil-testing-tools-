@@ -22,14 +22,15 @@ dotnet run --project src/Hil.Desktop/Hil.Desktop.csproj
 - **Panes:** navigator on the left, working area in the centre, properties on the right. Drag the splitters to resize.
 - **Message Viewer** (bottom): every command, warning and error with a time stamp.
 - **Status bar:** run state, controller mode, virtual time, lead control, recorder and bus state.
+- **Separate windows:** like the dSPACE tools, every tool can run in its own window. Click ⧉ in the quick access toolbar (or right-click the tool's tab ▸ *Open in separate window*). Closing that window docks the tool back.
 
 ## 4. Workflow (same order as a HIL bench)
 1. **Configuration** — check the signal chain, then *Home ▸ Build real-time application*. Errors in the Conflicts Viewer block the build. Click a block or table row to edit it in the Properties Browser.
 2. **Bus Manager** — inspect the communication matrix (RADAR, ESP and the ACC under test). *Communication Matrix ▸ Import DBC* loads your own file. Check the signal mapping.
 3. **Scenario** — select a scenario, adjust the parameter set, maneuver, traffic or faults, then *Home ▸ Download* or *Download & start*.
-4. **Measurement** — *Home ▸ Go online / start*. Select variables in the Variable Browser, pick an instrument in the Instrument Selector and double-click to place it. Drag instruments on the layout. Edit the *Working page* column to calibrate; *Calibration ▸ Reference page* restores defaults. Record with *Start/Stop recording*; recordings appear in the Measurement Data Pool and export to MF4 or CSV.
-5. **Motion** — watch the scenario in 3D. *Crossing scenario* and *Cut-in scenario* load model scenarios whose traffic the radar and AEB see.
-6. **Automation** — select a sequence in the Project Manager, add blocks from the Library Browser, edit them in Properties, then *Home ▸ Execute* or *Execute all*. *Generate report* writes an HTML report.
+4. **Measurement** — *Home ▸ Go online / start*. Select variables in the Variable Browser, pick an instrument in the Instrument Selector and double-click to place it. Drag instruments on the layout; *Layouting ▸ New layout* adds another layout tab. Select an instrument to edit its title or fix the plotter's Y axis in Properties. Edit the *Working page* column to calibrate; *Calibration ▸ Reference page* restores defaults. Record with *Start/Stop recording*. In *Measurement configuration* you can set the raster, a start trigger (for example `Environment/Gap < 30`), a pre-trigger time and an automatic stop. Recordings appear in the Measurement Data Pool; double-click one (or *Show recording*) to display it with a measurement cursor, or export it to MF4 or CSV.
+5. **Motion** — watch the scenario in 3D. *Crossing scenario* and *Cut-in scenario* load model scenarios whose traffic the radar and AEB see. *Playback ▸ Record* captures the animation while the platform runs; afterwards use *Play* or drag the timeline to replay it offline, then *Back to online*.
+6. **Automation** — select a sequence in the Project Manager, add blocks from the Library Browser, edit them in Properties, then *Home ▸ Execute* or *Execute all*. *If* and *Loop* are inserted together with their *End if* / *End loop*; blocks between them are indented. *Ramp* changes an input linearly over time (stimulus). *Generate report* writes an HTML report.
 
 Save everything with *File ▸ Save project* (`.gshil`).
 
@@ -43,7 +44,7 @@ Save everything with *File ▸ Save project* (`.gshil`).
 **Calibration:** in Measurement set `Parameters/TimeGap` to 2.5 on the working page and run *Manual follow*: the following distance grows. `TC_CAL_TimeGap` automates this.
 
 ## 6. Automated verification
-- Model and toolchain tests: `dotnet run --project tests/Hil.SmokeTests/Hil.SmokeTests.csproj -c Release -- results.csv` (exit code 0 = all 45 passed), or *Automation ▸ Home ▸ Regression suite*.
+- Model and toolchain tests: `dotnet run --project tests/Hil.SmokeTests/Hil.SmokeTests.csproj -c Release -- results.csv` (exit code 0 = all 48 passed), or *Automation ▸ Home ▸ Regression suite*.
 - GUI smoke test (Windows): `dotnet run --project tests/Hil.UiSmoke/Hil.UiSmoke.csproj -c Release -- screenshots`.
 See TEST_CATALOG.md.
 
@@ -52,7 +53,9 @@ See TEST_CATALOG.md.
 2. Configuration: build succeeds; set two functions to the same resource → error in the Conflicts Viewer, build blocked.
 3. Measurement: start, add a Time Plotter for two variables, drag it, record 5 s, export MF4 and open it in an MDF viewer.
 4. Scenario: download *Pedestrian crossing*, start, switch to Motion and observe AEB braking.
-5. Automation: Execute all → 9/9 passed; generate the HTML report.
+5. Automation: Execute all → 10/10 passed; open TC_ACC_LeadSpeedSweep and check the loop indentation; generate the HTML report.
+5a. Motion: Record, run 10 s, Stop recording, drag the timeline, Back to online.
+5b. Open Measurement in its own window and close it again; it docks back.
 6. Bus Manager: force `RDR_ObjValid = 0` while running → mode *Radar unavailable*; release → ACC.
 7. Save, close, reopen the project; layout, calibration and scenarios are restored.
 

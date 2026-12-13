@@ -2,7 +2,7 @@
 
 These tests validate the simplified in-process model and the toolchain layer around it. They do not establish ISO 26262 compliance, OEM requirements coverage, sensor performance or hardware readiness.
 
-## Model and toolchain tests (45)
+## Model and toolchain tests (48)
 
 Run on any OS with the .NET 10 SDK:
 
@@ -37,6 +37,7 @@ Exit code 0 means every test passed. CSV fields: id, name, result (PASS/FAIL), e
 | SCN-003 | Invalid scenario rejected | negative accel rejected |
 | VAR-001 | Variable access: calibration write, read-only and range protection | 28 variables; write=True; readOnly=True; range=True |
 | REC-001 | Recorder raster and CSV export | samples=11; channels=8 |
+| REC-002 | Recorder start trigger with pre-trigger and automatic stop | trigger at 1.74 s; recorded 0.72 … 3.74 s (152 samples) |
 | MDF-001 | MF4 export structure (ID, HD, DG/CG/CN, DT size) | 10096 bytes; DT=7296 (expected 7296) |
 | DBC-001 | Sample DBC parses messages, signals and cycle times | messages=3; signals=9; cycles=20/20/100 |
 | CAN-001 | Intel and Motorola bit layout | intel=34 12; motorola=12 34 |
@@ -53,14 +54,16 @@ Exit code 0 means every test passed. CSV fields: id, name, result (PASS/FAIL), e
 | AUT-TC_BUS_RadarTimeout | Built-in sequence: RDR_Object not sent 5–8 s: COM timeout (60 ms) substitutes invalid; recovers when frames return. | 6 blocks; 8.1 s virtual |
 | AUT-TC_AEB_Pedestrian | Built-in sequence: AEB brakes for a crossing pedestrian; no contact. | 4 blocks; 10.06 s virtual |
 | AUT-TC_ACC_CutIn | Built-in sequence: A slower car cuts in 25 m ahead; ACC/AEB adapt without contact. | 4 blocks; 20 s virtual |
+| AUT-TC_ACC_LeadSpeedSweep | Built-in sequence: Stimulus loop: the lead speed ramps 30 ↔ 70 km/h three times; ACC must never touch the lead. | 17 blocks; 72 s virtual |
 | AUT-TC_CAL_TimeGap | Built-in sequence: Calibration: a larger time gap gives a larger steady-state gap. | 5 blocks; 40 s virtual |
 | AUT-002 | Failed checks and errors are reported, not hidden | fail=Failed; error=Error after 1 block |
-| AUT-003 | Sequence JSON round trip and HTML report | 9 sequences; report 17306 chars |
+| AUT-003 | Sequence JSON round trip and HTML report | 10 sequences; report 17306 chars |
+| AUT-004 | Control flow: If/Else branches, Loop count, Ramp stimulus, structure errors | verdict=Passed; t=5 s; then-branch=True; errors: 'Else without a matching If.', 'Loop is not closed by End loop.' |
 | CFG-002 | Default signal chain has no conflicts and builds | 1 info; ACC_VirtualBench.rta |
 | CFG-003 | Conflicts block the build (resource clash, direction mismatch) | 2 errors |
-| PRJ-001 | Project file round trip and apply to platform | 22174 chars; scenario=Cut-in |
+| PRJ-001 | Project file round trip and apply to platform | 25673 chars; scenario=Cut-in |
 
-Groups: SIM/ACC/AEB/FI/CFG-001/MOT — original model tests (unchanged). PAR calibration · COL collision · TRF traffic · SCN scenarios · VAR variable access · REC/MDF recorder and MF4 · DBC/CAN/RBS/ASC bus · AUT automation sequences · CFG-002/003 signal chain · PRJ project file.
+Groups: SIM/ACC/AEB/FI/CFG-001/MOT — original model tests (unchanged). PAR calibration · COL collision · TRF traffic · SCN scenarios · VAR variable access · REC/MDF recorder, trigger and MF4 · DBC/CAN/RBS/ASC bus · AUT automation sequences and control flow · CFG-002/003 signal chain · PRJ project file.
 
 ## Windows GUI smoke test
 
@@ -73,13 +76,13 @@ Opens the real workbench window, runs the platform for 4 s, then visits every wo
 | Workspace | Self-check |
 |---|---|
 | Configuration | Build the default application; inject a resource conflict and confirm it is reported; restore |
-| Measurement | Add an instrument from the Variable Browser, calibrate TimeGap, record 2 s at 100 ms, export MF4 |
-| Automation | Execute all sequences (all must pass); build a failing sequence and confirm it fails; write the HTML report |
+| Measurement | New layout with a fixed-axis Time Plotter, calibrate TimeGap, triggered recording (gap < 30 m, 1 s pre-trigger, 2 s duration), MF4 export, recording viewer with cursor |
+| Automation | Execute all sequences (all must pass); build a failing sequence and confirm it fails; build a Loop + Ramp sequence through the UI and check its duration; write the HTML report |
 | Scenario | Download 'Pedestrian crossing' and run it; reject an invalid gap; restore the default scenario |
-| Motion | Load the crossing scenario, confirm the model object is rendered and AEB is active |
+| Motion | Load the crossing scenario, confirm the model object is rendered and AEB is active; record 3 s of animation and play a frame back |
 | Bus Manager | Force RDR_ObjValid = 0 (ACC loses radar), switch RDR_Object off (timeout detected), apply mappings, export ASC |
 
-The test fails on any exception, on a WPF data-binding error, or if the simulation does not advance. It saves one PNG per workspace (CI artifact `ui-screenshots`).
+Finally it opens Measurement in its own window, screenshots it, closes it and confirms the tool docks back. The test fails on any exception, on a WPF data-binding error, or if the simulation does not advance. It saves one PNG per workspace (CI artifact `ui-screenshots`).
 
 ## Not covered
 

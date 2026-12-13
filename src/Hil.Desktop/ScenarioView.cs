@@ -337,6 +337,7 @@ public sealed class ScenarioView : UserControl, ISelfCheck
         ShowSelected();
         list.SelectedItem = "Manual follow (default)";
         Download();
+        vm.RefreshAll();
     }
 
     sealed class SegmentRow { public double Start { get; set; } public double TargetKph { get; set; } public double Accel { get; set; } }

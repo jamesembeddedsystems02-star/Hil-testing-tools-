@@ -27,20 +27,21 @@ Status legend: **Done** = implemented and covered by automated tests or the Wind
 | Properties pane | **Done** (Configuration properties browser, instrument properties, block properties, signal properties) |
 | Message Viewer | **Done** (bottom of the window) |
 | Free placement of instruments on a layout | **Done** (drag on a 10 px grid; positions saved in the project) |
-| Separate application windows per tool | **Partial** — one integrated window with application-style tabs |
-| Floating/dockable panes, multiple layouts per experiment | **Gap** — resizable splitters only, one layout |
-| Instrument property editing (colours, axes, scaling) | **Gap** — automatic scaling only |
+| Separate application windows per tool | **Done** — every tool can be opened in its own window (quick access ⧉ or right-click its tab) and docks back when closed |
+| Multiple layouts per experiment | **Done** — layout document tabs; new/rename/delete |
+| Floating/dockable panes inside a tool | **Gap** — resizable splitters only |
+| Instrument property editing | **Partial** — title and fixed Y axis; no colours or line styles |
 
 ## 3. Remaining functional gaps (for later milestones)
 
 | Area | Gap |
 |---|---|
-| ControlDesk | Triggers and pre-trigger recording, XY/index plotters, multiple rasters per platform, ECU calibration via XCP/A2L, Python interpreter |
+| ControlDesk | Stop triggers and trigger chains, XY/index plotters, multiple rasters per platform, ECU calibration via XCP/A2L, Python interpreter (start trigger, pre-trigger, auto-stop and a recording viewer with cursor are done) |
 | ConfigurationDesk | Simulink/FMU model analysis, multi-core/task configuration, real code generation (the build produces a description only) |
 | Bus Manager | ARXML/LDF/FIBEX, CAN FD, multiplexed signals, E2E/checksum and counter configuration, replay |
-| AutomationDesk | Control-flow blocks (If/Loop/Parallel), data objects, signal-based stimulus (STZ), PDF reports, test management integration |
+| AutomationDesk | Parallel block, data objects, STZ signal descriptions, PDF reports, test management integration (If/Else, Loop and Ramp stimulus are done) |
 | ModelDesk | Road generator (curves, lanes), conditions/triggers between maneuver steps, parameter variation |
-| MotionDesk | Recording and offline playback, sensor visualisation beyond the illustrative radar cone |
+| MotionDesk | Saving animations to file, multiple observers side by side, sensor visualisation beyond the illustrative radar cone (recording and offline playback are done) |
 | Platform | Hard real time, physical I/O and electrical fault insertion remain out of scope (see HARDWARE_ROADMAP.md) |
 
 ## 4. Model limitations made visible
@@ -51,6 +52,6 @@ Status legend: **Done** = implemented and covered by automated tests or the Wind
 
 ## 5. Validation
 
-- 45 automated model/toolchain tests (`dotnet run --project tests/Hil.SmokeTests`), including all built-in automation sequences.
+- 48 automated model/toolchain tests (`dotnet run --project tests/Hil.SmokeTests`), including all built-in automation sequences.
 - MF4 output checked with asammdf (version 4.10, units, timestamps, values match the CSV export).
 - Windows GUI smoke test (`tests/Hil.UiSmoke`) opens the real application on GitHub Actions, runs every workspace's self-check (build, calibration, recording, scenario download, sequence execution, bus manipulation and timeout) and fails on exceptions or WPF binding errors. Screenshots are uploaded as the `ui-screenshots` artifact.

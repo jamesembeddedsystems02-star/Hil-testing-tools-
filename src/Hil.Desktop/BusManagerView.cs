@@ -270,6 +270,7 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         bench.Reset();
         bench.Run(1);          // leave a populated monitor on screen
         lastFrameCount = -1;
+        vm.RefreshAll();
         RefreshLive();
     }
 

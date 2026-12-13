@@ -16,7 +16,13 @@ public enum BlockKind
     WaitUntil,      // advance until Variable Operator Value holds; fails after Time seconds (timeout)
     Check,          // evaluate Variable Operator Value now
     CheckWhile,     // Variable Operator Value must hold at every step for Time seconds
-    Log             // record the current value of Variable in the result
+    Log,            // record the current value of Variable in the result
+    If,             // control flow: run the following blocks only if Variable Operator Value holds
+    Else,           // control flow: alternative branch of the preceding If
+    EndIf,          // control flow: end of an If
+    Loop,           // control flow: repeat the enclosed blocks Value times
+    EndLoop,        // control flow: end of a Loop
+    Ramp            // XIL stimulus: change Variable linearly from its current value to Value over Time seconds
 }
 
 public sealed class TestBlock
@@ -45,6 +51,12 @@ public sealed class TestBlock
             BlockKind.Check => $"Check {Variable} {Operator} {v}{tol}",
             BlockKind.CheckWhile => $"Check {Variable} {Operator} {v}{tol} for {t} s",
             BlockKind.Log => $"Log {Variable}",
+            BlockKind.If => $"If {Variable} {Operator} {v}{tol}",
+            BlockKind.Else => "Else",
+            BlockKind.EndIf => "End if",
+            BlockKind.Loop => $"Loop {Math.Max(0, (int)Math.Round(Value))} times",
+            BlockKind.EndLoop => "End loop",
+            BlockKind.Ramp => $"Ramp {Variable} → {v} over {t} s",
             _ => Kind.ToString()
         };
     }
@@ -80,6 +92,7 @@ public sealed record SequenceResult(string Name, Verdict Verdict, IReadOnlyList<
 public static class SequenceRunner
 {
     public const double MaxVirtualSeconds = 3600;
+    public const int MaxLoopCount = 1000, MaxExecutedBlocks = 100_000;
     public static readonly string[] Operators = { "==", "!=", "<", "<=", ">", ">=" };
     public static readonly string[] CaptureChannels = { "Plant/EgoSpeed", "Environment/LeadSpeed", "Environment/Gap", "ACC/AccelRequest", "ACC/Mode" };
 
@@ -105,15 +118,61 @@ public static class SequenceRunner
         bench.Recorder.Channels.AddRange(CaptureChannels);
         bench.Recorder.Downsample = 5;
         bench.Recorder.Start();
-        bool aborted = false;
-        for (int i = 0; i < sequence.Blocks.Count && !aborted; i++)
+        var (match, structureError) = Structure(sequence.Blocks);
+        if (structureError != null) results.Add(new(structureError.Value.Index, sequence.Blocks[structureError.Value.Index].Describe(), Verdict.Error, 0, structureError.Value.Message));
+        var loops = new Stack<(int Start, int Remaining, int Iteration)>();
+        int pc = 0, executed = 0;
+        while (structureError is null && pc < sequence.Blocks.Count)
         {
-            var block = sequence.Blocks[i];
-            BlockResult r;
-            try { r = Execute(bench, block, i, library); }
-            catch (Exception ex) { r = new(i, block.Describe(), Verdict.Error, bench.Time, ex.Message); }
-            results.Add(r);
-            if (r.Verdict == Verdict.Error) aborted = true;
+            var block = sequence.Blocks[pc];
+            if (++executed > MaxExecutedBlocks) { results.Add(new(pc, block.Describe(), Verdict.Error, bench.Time, "Too many executed blocks (endless loop?).")); break; }
+            string iteration = loops.Count > 0 ? $" [iteration {loops.Peek().Iteration}]" : "";
+            try
+            {
+                switch (block.Kind)
+                {
+                    case BlockKind.If:
+                    {
+                        double actual = bench.Variables.Read(block.Variable);
+                        bool condition = Compare(actual, block.Operator, block.Value, block.Tolerance);
+                        results.Add(new(pc, block.Describe(), Verdict.Info, bench.Time, $"{block.Variable} = {Num(actual)} → {(condition ? "then" : "else")}{iteration}"));
+                        pc = condition ? pc + 1 : match[pc] + 1;   // match[If] = Else or EndIf
+                        continue;
+                    }
+                    case BlockKind.Else:
+                        pc = match[pc] + 1;                        // end of the then-branch: skip to after EndIf
+                        continue;
+                    case BlockKind.EndIf:
+                        pc++;
+                        continue;
+                    case BlockKind.Loop:
+                    {
+                        int count = (int)Math.Round(block.Value);
+                        if (count < 0 || count > MaxLoopCount) throw new ArgumentOutOfRangeException(nameof(block.Value), $"Loop count must be 0..{MaxLoopCount}.");
+                        results.Add(new(pc, block.Describe(), Verdict.Info, bench.Time, count == 0 ? "skipped" : $"{count} iteration(s)"));
+                        if (count == 0) { pc = match[pc] + 1; continue; }
+                        loops.Push((pc, count, 1));
+                        pc++;
+                        continue;
+                    }
+                    case BlockKind.EndLoop:
+                    {
+                        var (start, remaining, it) = loops.Pop();
+                        if (remaining > 1) { loops.Push((start, remaining - 1, it + 1)); pc = start + 1; }
+                        else pc++;
+                        continue;
+                    }
+                }
+                var r = Execute(bench, block, pc, library);
+                results.Add(iteration.Length > 0 ? r with { Evidence = r.Evidence + iteration } : r);
+                if (r.Verdict == Verdict.Error) break;
+            }
+            catch (Exception ex)
+            {
+                results.Add(new(pc, block.Describe(), Verdict.Error, bench.Time, ex.Message));
+                break;
+            }
+            pc++;
         }
         var capture = bench.Recorder.IsRecording ? bench.Recorder.Stop() : bench.Recorder.Last
             ?? new RecordingData(Array.Empty<(string, string)>(), Array.Empty<double>(), Array.Empty<double[]>(), DateTime.UtcNow);
@@ -121,6 +180,58 @@ public static class SequenceRunner
             : results.Any(r => r.Verdict == Verdict.Failed) ? Verdict.Failed
             : results.Any(r => r.Verdict == Verdict.Passed) ? Verdict.Passed : Verdict.Info;
         return new(sequence.Name, verdict, results, bench.Time, watch.Elapsed, capture);
+    }
+
+    static string Num(double x) => x.ToString("G6", CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// Checks If/Else/EndIf and Loop/EndLoop nesting. match maps If→Else or EndIf, Else→EndIf, Loop→EndLoop.
+    /// </summary>
+    public static (Dictionary<int, int> Match, (int Index, string Message)? Error) Structure(IReadOnlyList<TestBlock> blocks)
+    {
+        var match = new Dictionary<int, int>();
+        var open = new Stack<(int Index, BlockKind Kind, bool HasElse)>();
+        for (int i = 0; i < blocks.Count; i++)
+        {
+            switch (blocks[i].Kind)
+            {
+                case BlockKind.If:
+                case BlockKind.Loop:
+                    open.Push((i, blocks[i].Kind, false));
+                    break;
+                case BlockKind.Else:
+                    if (open.Count == 0 || open.Peek().Kind != BlockKind.If || open.Peek().HasElse) return (match, (i, "Else without a matching If."));
+                    var top = open.Pop();
+                    match[top.Index] = i;
+                    open.Push((i, BlockKind.If, true));
+                    break;
+                case BlockKind.EndIf:
+                    if (open.Count == 0 || open.Peek().Kind != BlockKind.If) return (match, (i, "End if without a matching If."));
+                    match[open.Pop().Index] = i;
+                    break;
+                case BlockKind.EndLoop:
+                    if (open.Count == 0 || open.Peek().Kind != BlockKind.Loop) return (match, (i, "End loop without a matching Loop."));
+                    match[open.Pop().Index] = i;
+                    break;
+            }
+        }
+        if (open.Count > 0) return (match, (open.Peek().Index, open.Peek().Kind == BlockKind.Loop ? "Loop is not closed by End loop." : "If is not closed by End if."));
+        return (match, null);
+    }
+
+    /// <summary>Nesting depth of each block, for indentation in the sequence builder.</summary>
+    public static int[] Depths(IReadOnlyList<TestBlock> blocks)
+    {
+        var depth = new int[blocks.Count];
+        int d = 0;
+        for (int i = 0; i < blocks.Count; i++)
+        {
+            var k = blocks[i].Kind;
+            if (k is BlockKind.EndIf or BlockKind.EndLoop or BlockKind.Else) d = Math.Max(0, d - 1);
+            depth[i] = d;
+            if (k is BlockKind.If or BlockKind.Loop or BlockKind.Else) d++;
+        }
+        return depth;
     }
 
     static BlockResult Execute(Bench bench, TestBlock b, int index, List<ScenarioDefinition> library)
@@ -185,6 +296,21 @@ public static class SequenceRunner
             }
             case BlockKind.Log:
                 return new(index, d, Verdict.Info, bench.Time, $"{b.Variable} = {Value(bench.Variables.Read(b.Variable))}");
+            case BlockKind.Ramp:
+            {
+                CheckTime(bench, b.Time);
+                var v = bench.Variables[b.Variable];
+                if (!v.Writable) throw new InvalidOperationException($"{b.Variable} is read-only.");
+                if (!double.IsFinite(b.Value) || b.Value < v.Min || b.Value > v.Max) throw new ArgumentOutOfRangeException(b.Variable, $"{b.Variable} accepts {Value(v.Min)}..{Value(v.Max)} {v.Unit}.");
+                double from = v.Read();
+                long steps = Math.Max(1, (long)Math.Round(b.Time / Simulation.StepSeconds));
+                for (long i = 1; i <= steps; i++)
+                {
+                    v.Write(from + (b.Value - from) * i / steps);
+                    bench.Step();
+                }
+                return new(index, d, Verdict.Info, bench.Time, $"{b.Variable}: {Value(from)} → {Value(v.Read())} {v.Unit}");
+            }
             default:
                 throw new NotSupportedException($"Block {b.Kind} is not supported.");
         }
@@ -246,6 +372,22 @@ public static class SequenceRunner
         {
             Load("Cut-in"), While("Simulation/Collision", "==", 0, 20), Check("Plant/EgoSpeed", "<=", 81), Log("Environment/Gap")
         }},
+        new TestSequence { Name = "TC_ACC_LeadSpeedSweep", Description = "Stimulus loop: the lead speed ramps 30 ↔ 70 km/h three times; ACC must never touch the lead.", Blocks =
+        {
+            Load("Manual follow (default)"),
+            new() { Kind = BlockKind.Loop, Value = 3 },
+                new() { Kind = BlockKind.Ramp, Variable = "Environment/LeadSpeed", Value = 30, Time = 4 },
+                While("Simulation/Collision", "==", 0, 8),
+                new() { Kind = BlockKind.Ramp, Variable = "Environment/LeadSpeed", Value = 70, Time = 4 },
+                While("Simulation/Collision", "==", 0, 8),
+            new() { Kind = BlockKind.EndLoop },
+            new() { Kind = BlockKind.If, Variable = "Plant/EgoSpeed", Operator = ">", Value = 60 },
+                Check("Environment/Gap", ">=", 15),
+            new() { Kind = BlockKind.Else },
+                Log("Environment/Gap"),
+            new() { Kind = BlockKind.EndIf },
+            Check("Simulation/Collision", "==", 0)
+        }},
         new TestSequence { Name = "TC_CAL_TimeGap", Description = "Calibration: a larger time gap gives a larger steady-state gap.", Blocks =
         {
             Load("Manual follow (default)"), Write("Parameters/TimeGap", 2.5), Wait(40),
@@ -263,8 +405,9 @@ public static class SequenceRunner
         {
             if (string.IsNullOrWhiteSpace(s.Name)) throw new InvalidDataException("Sequence without name.");
             foreach (var b in s.Blocks)
-                if (b.Kind is BlockKind.WaitUntil or BlockKind.Check or BlockKind.CheckWhile && !Operators.Contains(b.Operator))
+                if (b.Kind is BlockKind.WaitUntil or BlockKind.Check or BlockKind.CheckWhile or BlockKind.If && !Operators.Contains(b.Operator))
                     throw new InvalidDataException($"Unknown operator '{b.Operator}' in {s.Name}.");
+            if (Structure(s.Blocks).Error is { } e) throw new InvalidDataException($"{s.Name}, block {e.Index + 1}: {e.Message}");
         }
         return list;
     }

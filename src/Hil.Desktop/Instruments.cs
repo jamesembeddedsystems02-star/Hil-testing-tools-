@@ -116,15 +116,19 @@ internal sealed class TimePlotter : Instrument
         if (history.Count == 0) OnStep();
         double min = double.MaxValue, max = double.MinValue;
         foreach (var h in history) foreach (var v in h.V) { min = Math.Min(min, v); max = Math.Max(max, v); }
-        if (max - min < 1e-6) { max += 1; min -= 1; }
-        double pad = (max - min) * 0.08; max += pad; min -= pad;
+        if (Spec.YMin is double lo && Spec.YMax is double hi && hi > lo) { min = lo; max = hi; }   // fixed axis from instrument properties
+        else
+        {
+            if (max - min < 1e-6) { max += 1; min -= 1; }
+            double pad = (max - min) * 0.08; max += pad; min -= pad;
+        }
         double t1 = history[^1].T, t0 = Math.Max(0, t1 - Window);
         if (t1 - t0 < Window) t1 = t0 + Window;
         for (int i = 0; i < lines.Length; i++)
         {
             var pts = new PointCollection(history.Count);
             foreach (var h in history)
-                pts.Add(new Point(Left + (W - 6 - Left) * (h.T - t0) / (t1 - t0), 6 + (H - Bottom - 6) * (1 - (h.V[i] - min) / (max - min))));
+                pts.Add(new Point(Left + (W - 6 - Left) * (h.T - t0) / (t1 - t0), 6 + (H - Bottom - 6) * (1 - Math.Clamp((h.V[i] - min) / (max - min), -0.05, 1.05))));
             lines[i].Points = pts;
             var v = Var(i);
             legend[i].Text = $"■ {Short(v.Path)} = {Format(v, history[^1].V[i])} {v.Unit}";

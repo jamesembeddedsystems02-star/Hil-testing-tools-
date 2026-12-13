@@ -41,7 +41,8 @@
           <Button ToolTip="Save project" Command="{Binding SaveProject}" Padding="5,1" Margin="0,0,8,0" Background="Transparent" BorderThickness="0"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE74E;" Foreground="#0B5CAD"/></Button>
           <Button ToolTip="Start platform" Command="{Binding Start}" Padding="5,1" Margin="0,0,2,0" Background="Transparent" BorderThickness="0"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE768;" Foreground="#1E7D32"/></Button>
           <Button ToolTip="Stop platform" Command="{Binding Stop}" Padding="5,1" Margin="0,0,2,0" Background="Transparent" BorderThickness="0"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE71A;" Foreground="#C62828"/></Button>
-          <Button ToolTip="Reset platform" Command="{Binding Reset}" Padding="5,1" Margin="0,0,12,0" Background="Transparent" BorderThickness="0"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE72C;" Foreground="#0B5CAD"/></Button>
+          <Button ToolTip="Reset platform" Command="{Binding Reset}" Padding="5,1" Margin="0,0,8,0" Background="Transparent" BorderThickness="0"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE72C;" Foreground="#0B5CAD"/></Button>
+          <Button ToolTip="Open the current tool in its own window (like a separate application)" Click="UndockClick" Padding="5,1" Margin="0,0,12,0" Background="Transparent" BorderThickness="0"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8A7;" Foreground="#0B5CAD"/></Button>
           <TextBlock FontWeight="SemiBold" Text="Global Scalar HIL Testing Setup" VerticalAlignment="Center"/>
           <TextBlock Foreground="#5B6775" Margin="10,0,0,0" VerticalAlignment="Center" Text="{Binding ProjectTitle}"/>
         </StackPanel>

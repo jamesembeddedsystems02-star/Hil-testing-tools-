@@ -30,6 +30,10 @@ public sealed class VirtualCanBus
     readonly Dictionary<uint, long> nextDueMs = new();
     readonly Dictionary<uint, double> lastReceived = new();
     readonly Dictionary<uint, int> aliveCounters = new();
+    readonly HashSet<(string Signal, string Path)> activeTimeouts = new();
+    bool useSampleAliveCounter;
+    static readonly string NormalizedSampleDbc = NormalizeLineEnds(DbcDatabase.SampleDbc);
+    static string NormalizeLineEnds(string text) => text.ReplaceLineEndings("\n").TrimEnd('\n');
 
     public DbcDatabase Database { get; private set; }
     public List<SignalMapping> Mappings { get; } = new();
@@ -43,12 +47,15 @@ public sealed class VirtualCanBus
     public string? MappingFault { get; private set; }
     public IReadOnlyCollection<CanFrame> Trace => trace;
     public event Action<CanFrame>? FrameTransmitted;
+    /// <summary>A changed decoded input, timeout entry, or resumed reception at the model update boundary.</summary>
+    public event Action<string, string, double>? InputApplied;
 
     public VirtualCanBus() : this(DbcDatabase.Parse(DbcDatabase.SampleDbc), DefaultMappings()) { }
 
     public VirtualCanBus(DbcDatabase database, IEnumerable<SignalMapping> mappings)
     {
         Database = database;
+        useSampleAliveCounter = NormalizeLineEnds(database.SourceText) == NormalizedSampleDbc;
         Mappings.AddRange(mappings);
     }
 
@@ -68,6 +75,7 @@ public sealed class VirtualCanBus
     public void Load(DbcDatabase database, IEnumerable<SignalMapping> mappings)
     {
         Database = database;
+        useSampleAliveCounter = NormalizeLineEnds(database.SourceText) == NormalizedSampleDbc;
         Mappings.Clear();
         Mappings.AddRange(mappings);
         Overrides.Clear();
@@ -78,6 +86,7 @@ public sealed class VirtualCanBus
     public void Reset()
     {
         ClearTrace(); nextDueMs.Clear(); lastReceived.Clear(); aliveCounters.Clear(); FrameCount = 0;
+        activeTimeouts.Clear();
         MappingFault = null;
     }
 
@@ -220,7 +229,13 @@ public sealed class VirtualCanBus
                     if (variables.TryGet(map.Variable, out var target) && target.Writable)
                     {
                         double physical = CanCodec.Decode(data, signal);
-                        if (double.IsFinite(physical)) target.Write(Math.Clamp(physical, target.Min, target.Max));
+                        if (!double.IsFinite(physical)) continue;
+                        double previous = target.Read();
+                        target.Write(Math.Clamp(physical, target.Min, target.Max));
+                        double applied = target.Read();
+                        bool recovered = activeTimeouts.Remove((SignalKey(signal), target.Path));
+                        if (recovered || applied != previous)
+                            InputApplied?.Invoke(recovered ? "CanRxRecovered" : "CanRxApplied", target.Path, applied);
                     }
         }
 
@@ -230,7 +245,14 @@ public sealed class VirtualCanBus
         {
             var (map, signal) = entry;
             if (!IsTimedOut(signal!.Message, observed) || !variables.TryGet(map.Variable, out var target)) continue;
-            if (CanWrite(target, map.TimeoutSubstitute)) target.Write(map.TimeoutSubstitute);
+            if (CanWrite(target, map.TimeoutSubstitute))
+            {
+                double previous = target.Read();
+                target.Write(map.TimeoutSubstitute);
+                double applied = target.Read();
+                if (activeTimeouts.Add((SignalKey(signal), target.Path)) || applied != previous)
+                    InputApplied?.Invoke("CanRxTimeout", target.Path, applied);
+            }
             else MappingFault ??= $"Invalid timeout substitute for '{map.Variable}'; no value written.";
         }
     }
@@ -238,7 +260,7 @@ public sealed class VirtualCanBus
     // The canned demonstration has a counter on one known signal only.
     // Arbitrary imported matrices do not get a counter merely because of their names.
     bool UseBuiltInAliveCounter(DbcSignal signal) =>
-        Database.SourceText == DbcDatabase.SampleDbc && SignalKey(signal) == "RDR_Object/RDR_AliveCounter";
+        useSampleAliveCounter && SignalKey(signal) == "RDR_Object/RDR_AliveCounter";
 
     public bool IsTimedOut(string messageName, double t)
     {

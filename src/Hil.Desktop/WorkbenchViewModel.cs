@@ -127,15 +127,29 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
                     if (journalWasComplete && Bench.Events.DroppedCount > 0)
                         Log("Virtual event journal reached its retention limit; older events are being dropped.");
                 }
+                RefreshAll();
+                Ticked?.Invoke();
             }
-            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            catch (Exception ex) when (ex is not (OutOfMemoryException or AccessViolationException))
             {
+                // This boundary owns the virtual clock: on a failed model or view update,
+                // stop immediately rather than keep running against a partially updated UI.
                 timer.Stop();
-                if (Bench.Recorder.IsRecording) Bench.Recorder.Stop();
-                Log($"Platform stopped at t = {VirtualTime:F2} s: {ex.Message}");
+                runClock.Stop();
+                Trace.TraceError("Virtual platform tick failed: {0}", ex);
+                try
+                {
+                    if (Bench.Recorder.IsRecording) Bench.Recorder.Stop();
+                    Log($"Platform stopped at t = {VirtualTime:F2} s: {ex.Message}");
+                    Notify(nameof(RunState));
+                    Notify(nameof(IsRunning));
+                    Notify(nameof(RecorderState));
+                }
+                catch (Exception reportingError) when (reportingError is not (OutOfMemoryException or AccessViolationException))
+                {
+                    Trace.TraceError("Virtual platform stop notification failed: {0}", reportingError);
+                }
             }
-            RefreshAll();
-            Ticked?.Invoke();
         };
         Log("Workbench started. Virtual platform only — no physical I/O.");
         Log($"Application {Bench.ApplicationName} loaded; scenario '{Bench.Scenario.Name}'.");

@@ -12,6 +12,44 @@ public static partial class VirtualTestSuite
 
     static void AddToolchainTests(Action<string, string, Func<(bool, string)>> Test)
     {
+        Test("INT-001", "Platform journal follows the virtual clock", () =>
+        {
+            var b = new Bench();
+            b.Run(1);
+            var events = b.Events.Entries;
+            bool ok = events.Count == 50 && Math.Abs(b.Time - 1) < 1e-8
+                && events.Select((e, i) => e.Sequence == i + 1 && e.StepIndex == i + 1
+                    && Math.Abs(e.VirtualTime - (i + 1) * Simulation.StepSeconds) < 1e-8).All(x => x);
+            return (ok, $"events={events.Count}; virtual time={F(b.Time)}");
+        });
+        Test("INT-005", "Reset and replay produce identical virtual event history", () =>
+        {
+            var b = new Bench(); b.Run(2);
+            string first = b.Events.ToJson();
+            b.Reset(); b.Run(2);
+            return (first == b.Events.ToJson(), $"replay event count={b.Events.Entries.Count}");
+        });
+        Test("INT-008", "Event journal CSV escaping and JSON serialization", () =>
+        {
+            var j = new PlatformEventJournal(2);
+            j.Append(1, 0.02, "Bus, Manager", "RX", "CAN/\"Radar\"", -1.25);
+            bool csv = j.ToCsv().Contains("\"Bus, Manager\"") && j.ToCsv().Contains("\"CAN/\"\"Radar\"\"\"");
+            bool json = System.Text.Json.JsonSerializer.Deserialize<PlatformEvent[]>(j.ToJson())?.Length == 1;
+            return (csv && json, $"csv={csv}; json={json}");
+        });
+        Test("INT-009", "Bounded journal evicts oldest and rejects backwards time", () =>
+        {
+            var j = new PlatformEventJournal(2);
+            j.Append(1, 0.02, "Platform", "Step", "Time");
+            j.Append(2, 0.04, "Platform", "Step", "Time");
+            j.Append(3, 0.06, "Platform", "Step", "Time");
+            bool bounded = j.Entries.Count == 2 && j.Entries[0].Sequence == 2;
+            bool backwards = Throws<InvalidOperationException>(() => j.Append(1, 0.01, "Platform", "Step", "Time"));
+            j.Reset();
+            bool reset = j.Entries.Count == 0 && j.Append(1, 0.02, "Platform", "Step", "Time").Sequence == 1;
+            return (bounded && backwards && reset, $"bounded={bounded}; backwards={backwards}; reset={reset}");
+        });
+
         Test("PAR-001", "Reference calibration equals original model; invalid parameter rejected", () =>
         {
             var s = new Simulation();

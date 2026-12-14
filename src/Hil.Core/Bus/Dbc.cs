@@ -12,6 +12,10 @@ public sealed record DbcSignal(string Name, int StartBit, int Length, ByteOrder 
 {
     public string Message { get; init; } = "";
     public DbcValueType ValueType { get; init; }
+    public bool IsMultiplexer { get; init; }
+    /// <summary>Raw selector value required by this branch; null denotes an always-active signal.</summary>
+    public ulong? MultiplexValue { get; init; }
+    public bool IsActiveFor(ulong? selectorValue) => !MultiplexValue.HasValue || MultiplexValue == selectorValue;
     public string Key => $"{Message}/{Name}";
 }
 
@@ -27,6 +31,11 @@ public sealed record DbcMessage(uint Id, string Name, int Dlc, string Sender, IR
     internal static bool IsCyclicSendType(string type) =>
         type.Equals("cyclic", StringComparison.OrdinalIgnoreCase) ||
         type.Equals("periodic", StringComparison.OrdinalIgnoreCase);
+    public DbcSignal? Multiplexer => Signals.FirstOrDefault(s => s.IsMultiplexer);
+    public ulong? ReadMultiplexValue(ReadOnlySpan<byte> payload) =>
+        Multiplexer is { } selector ? CanCodec.ExtractRaw(payload, selector) : null;
+    public IEnumerable<DbcSignal> ActiveSignals(ulong? selectorValue) =>
+        Signals.Where(s => s.IsActiveFor(selectorValue));
     public bool Extended => (Id & 0x80000000u) != 0;
     public uint CanId => Id & 0x1FFFFFFFu;
 }
@@ -34,8 +43,8 @@ public sealed record DbcMessage(uint Id, string Name, int Dlc, string Sender, IR
 /// <summary>
 /// Parsed DBC file. Supports the subset needed for restbus simulation: BU_, BO_, SG_ (Intel/Motorola,
 /// signed/unsigned, factor/offset, range, unit, receivers), cyclic timing, and start delay.
-/// SIG_VALTYPE_ supports IEEE single and double precision. Multiplexed signals are skipped with a warning;
-/// value tables are not interpreted.
+/// SIG_VALTYPE_ supports IEEE single and double precision. Simple single-selector multiplexing is supported;
+/// nested or extended multiplex definitions are rejected. Value tables are not interpreted.
 /// </summary>
 public sealed class DbcDatabase
 {
@@ -138,20 +147,30 @@ public sealed class DbcDatabase
                 messages.Add((id, name, dlc, m.Groups[4].Value, new List<DbcSignal>()));
                 continue;
             }
-            if (line.StartsWith("SG_ ", StringComparison.Ordinal))
+            if (line.Length > 11 && line.StartsWith("SG_MUL_VAL_", StringComparison.Ordinal) && char.IsWhiteSpace(line[11]))
+                throw new InvalidDataException($"Line {lineNo}: extended multiplexing (SG_MUL_VAL_) is not supported. Use one M selector and simple mN branches.");
+            if (line == "SG_" || (line.Length > 3 && line.StartsWith("SG_", StringComparison.Ordinal) && char.IsWhiteSpace(line[3])))
             {
                 if (skipIndependentSignals) continue;
                 if (messages.Count == 0) throw new InvalidDataException($"Line {lineNo}: signal before any message.");
                 var s = SignalLine.Match(line);
                 if (!s.Success) throw new InvalidDataException($"Line {lineNo}: cannot parse signal definition.");
-                if (s.Groups[2].Value.Length > 0) { warnings.Add($"Line {lineNo}: multiplexed signal {s.Groups[1].Value} skipped (not supported)."); continue; }
+                string marker = s.Groups[2].Value;
+                ulong? multiplexValue = null;
+                if (marker.Length > 0 && marker != "M")
+                {
+                    if (marker[0] != 'm' || !ulong.TryParse(marker.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out ulong value))
+                        throw new InvalidDataException($"Line {lineNo}: unsupported multiplex marker '{marker}'; expected M or mN (a nonnegative integer).");
+                    multiplexValue = value;
+                }
                 var msg = messages[^1];
                 var signal = new DbcSignal(s.Groups[1].Value,
                     int.Parse(s.Groups[3].Value, CultureInfo.InvariantCulture), int.Parse(s.Groups[4].Value, CultureInfo.InvariantCulture),
                     s.Groups[5].Value == "1" ? ByteOrder.Intel : ByteOrder.Motorola, s.Groups[6].Value == "-",
                     Num(s.Groups[7].Value, lineNo), Num(s.Groups[8].Value, lineNo), Num(s.Groups[9].Value, lineNo), Num(s.Groups[10].Value, lineNo),
                     s.Groups[11].Value,
-                    s.Groups[12].Value.Split(new[] { ',', ' ' }, StringSplitOptions.RemoveEmptyEntries)) { Message = msg.Name };
+                    s.Groups[12].Value.Split(new[] { ',', ' ' }, StringSplitOptions.RemoveEmptyEntries))
+                    { Message = msg.Name, IsMultiplexer = marker == "M", MultiplexValue = multiplexValue };
                 if (signal.Length is < 1 or > 64) throw new InvalidDataException($"Line {lineNo}: signal length {signal.Length} out of range.");
                 if (signal.Factor == 0) throw new InvalidDataException($"Line {lineNo}: factor must not be zero.");
                 if (signal.Min > signal.Max) throw new InvalidDataException($"Line {lineNo}: signal minimum exceeds maximum.");
@@ -209,6 +228,7 @@ public sealed class DbcDatabase
                     throw new InvalidDataException($"Line {type.Line}: {type.Type} does not match signal {message.Name}.{signal.Name} width {signal.Length}.");
                 message.Signals[i] = signal with { ValueType = type.Type };
             }
+            ValidateMultiplexing(message.Name, message.Signals);
         }
         foreach (var (key, type) in valueTypes)
             warnings.Add($"Line {type.Line}: SIG_VALTYPE_ for absent or skipped signal {key.Id}.{key.Signal} ignored.");
@@ -242,6 +262,36 @@ public sealed class DbcDatabase
             };
         }).ToList();
         return new DbcDatabase(nodes, result, warnings, text);
+    }
+
+    static void ValidateMultiplexing(string message, List<DbcSignal> signals)
+    {
+        var selectors = signals.Where(s => s.IsMultiplexer).ToArray();
+        bool hasBranches = signals.Any(s => s.MultiplexValue.HasValue);
+        if (selectors.Length == 0 && !hasBranches) return;
+        if (selectors.Length != 1)
+            throw new InvalidDataException($"Message '{message}': simple multiplexing requires exactly one M selector.");
+        var selector = selectors[0];
+        if (selector.Signed || selector.ValueType != DbcValueType.Integer)
+            throw new InvalidDataException($"Message '{message}': the M selector must be an unsigned integer.");
+        ulong max = selector.Length == 64 ? ulong.MaxValue : (1UL << selector.Length) - 1;
+        var common = new HashSet<int>();
+        var branches = new Dictionary<ulong, HashSet<int>>();
+        // Mutually exclusive branches may reuse a field; co-active signals may not.
+        foreach (var signal in signals.Where(s => !s.MultiplexValue.HasValue))
+            foreach (int bit in CanCodec.BitPositions(signal))
+                if (!common.Add(bit))
+                    throw new InvalidDataException($"Message '{message}': common signal '{signal.Name}' overlaps another always-active signal.");
+        foreach (var signal in signals.Where(s => s.MultiplexValue.HasValue))
+        {
+            ulong raw = signal.MultiplexValue!.Value;
+            if (raw > max)
+                throw new InvalidDataException($"Message '{message}': branch m{raw} does not fit the {selector.Length}-bit selector.");
+            if (!branches.TryGetValue(raw, out var used)) branches[raw] = used = new HashSet<int>();
+            foreach (int bit in CanCodec.BitPositions(signal))
+                if (common.Contains(bit) || !used.Add(bit))
+                    throw new InvalidDataException($"Message '{message}': branch signal '{signal.Name}' overlaps a signal active for m{raw}.");
+        }
     }
 
     static double Num(string text, int line) =>

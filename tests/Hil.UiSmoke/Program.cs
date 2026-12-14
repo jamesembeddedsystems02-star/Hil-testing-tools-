@@ -95,6 +95,20 @@ internal static class Program
                 failures.Add("Invalid resource collision was not blocked or could not be recovered by rebuilding.");
             else Console.WriteLine("[Configuration build/load] Invalid resource blocked; repaired application rebuilt.");
 
+            // An editor change during a running virtual HIL session must stop the
+            // old application rather than silently hot-patch the model routes.
+            vm.Start.Execute(null);
+            string oldPort = vm.Project.Configuration.Functions[0].ModelPort;
+            vm.Project.Configuration.Functions[0].ModelPort = "";
+            Pump(300);
+            bool stoppedOnEdit = !vm.IsRunning && vm.ApplicationState == "Out of date" &&
+                vm.Messages.Any(m => m.Contains("Loaded application is out of date", StringComparison.Ordinal));
+            vm.Project.Configuration.Functions[0].ModelPort = oldPort;
+            var reloaded = vm.BuildAndLoadApplication(vm.Project.Configuration);
+            if (!stoppedOnEdit || !reloaded.Success || !vm.IsApplicationCurrent)
+                failures.Add("Running application did not stop on edited CAN function or recover after rebuild.");
+            else Console.WriteLine("[Configuration build/load] Running platform stopped on changed routing; rebuild restored application.");
+
             var recoveryBanner = (FrameworkElement)window.FindName("UiRecoveryBanner");
             vm.StartRecording.Execute(null);
             vm.Start.Execute(null);

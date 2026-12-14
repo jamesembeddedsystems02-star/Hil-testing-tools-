@@ -18,6 +18,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
     readonly TreeView project = new() { BorderThickness = new Thickness(0) };
     readonly ListBox builder = new() { BorderThickness = new Thickness(0), HorizontalContentAlignment = HorizontalAlignment.Stretch, Background = Ui.Brush("#F7F9FB") };
     readonly TextBlock sequenceTitle = Ui.Label("", 14, true);
+    readonly TextBox aliasEditor = new() { AcceptsReturn = true, Height = 74, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     readonly TextBox sequenceName = Ui.Field(width: 220), sequenceDescription = new() { TextWrapping = TextWrapping.Wrap, Height = 44, AcceptsReturn = true };
     readonly ComboBox kind = new() { ItemsSource = Enum.GetValues<BlockKind>() };
     readonly ComboBox variable = new() { IsEditable = true };
@@ -113,6 +114,11 @@ public sealed class AutomationView : UserControl, ISelfCheck
         props.Children.Add(Ui.Label("Write: Variable := Value. Wait: Time. Wait until: condition with timeout. Check: condition now. " +
             "Check while: condition held for Time. Load scenario: downloads and resets the offline platform.", 11, color: Ui.Muted));
 
+        props.Children.Add(Ui.Label("Project variable aliases", 12, true));
+        props.Children.Add(Ui.Label("One Name=Variable/Path per line. Use $Name in a block. Names are case-sensitive; aliases cannot point to aliases.", 11, color: Ui.Muted));
+        props.Children.Add(aliasEditor);
+        props.Children.Add(Ui.Small("Apply project aliases", ApplyAliases));
+
         blockResults.Columns.Add(Ui.TextColumn("#", nameof(BlockResult.Number), 0.3));
         blockResults.Columns.Add(Ui.TextColumn("Phase", nameof(BlockResult.Phase), 0.45));
         blockResults.Columns.Add(Ui.TextColumn("Block", nameof(BlockResult.Block), 2.2));
@@ -162,7 +168,8 @@ public sealed class AutomationView : UserControl, ISelfCheck
             vm = model;
             regression.ItemsSource = vm.Results;
             vm.ProjectLoaded += OnProjectLoaded;
-            variable.ItemsSource = vm.Bench.Variables.All.Select(v => v.Path).ToList();
+            vm.ScenarioAdded += _ => { scenario.ItemsSource = vm.Project.Scenarios.Select(s => s.Name).ToList(); };
+            RefreshAliasEditor();
             FillProject();
         }
         RefreshScenarios();
@@ -171,6 +178,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
 
     void OnProjectLoaded()
     {
+        RefreshAliasEditor();
         results.Clear();
         includeLiveBusManipulations.IsChecked = false;
         blockResults.ItemsSource = null;
@@ -213,8 +221,36 @@ public sealed class AutomationView : UserControl, ISelfCheck
         ShowCurrentVerdict(CurrentSetup());
     }
 
+    void RefreshAliasEditor()
+    {
+        if (vm is null) return;
+        var aliases = AutomationVariableAliases.Snapshot(vm.Project.AutomationAliases);
+        string selected = variable.Text;
+        aliasEditor.Text = string.Join(Environment.NewLine, aliases.Select(x => x.Key + "=" + x.Value));
+        variable.ItemsSource = vm.Bench.Variables.All.Select(v => v.Path).Concat(aliases.Select(x => "$" + x.Key)).ToList();
+        variable.Text = selected;
+    }
+
+    void ApplyAliases()
+    {
+        if (vm is null) return;
+        var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (string line in aliasEditor.Text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            var pair = line.Split('=', 2, StringSplitOptions.TrimEntries);
+            if (pair.Length != 2) throw new ArgumentException($"Expected Name=Variable/Path on line '{line}'.");
+            if (!aliases.TryAdd(pair[0], pair[1])) throw new ArgumentException($"Duplicate Automation alias '{pair[0]}'.");
+        }
+        if (AutomationVariableAliases.Validate(aliases, vm.Bench.Variables) is { } problem) throw new ArgumentException(problem);
+        vm.Project.AutomationAliases = aliases;
+        RefreshAliasEditor();
+        RefreshVerdicts();
+        vm.Log($"Applied {aliases.Count} project Automation variable aliases.");
+    }
+
     string CurrentSetup() => AutomationRunEvidence.SetupFingerprint(vm!.Project.Scenarios,
-        vm.Bench.Model.Parameters, vm.Bench.Bus, vm.Bench.Scenario, includeLiveBusManipulations.IsChecked == true);
+        vm.Bench.Model.Parameters, vm.Bench.Bus, vm.Bench.Scenario, includeLiveBusManipulations.IsChecked == true, vm.Project.AutomationAliases);
 
     SequenceResult? CurrentResult(TestSequence sequence, string setup) =>
         results.TryGetValue(sequence, out var run) && run.Evidence?.Matches(sequence, setup) == true ? run : null;
@@ -311,7 +347,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
             Value = Read(value, "Value"), Time = Read(time, "Time"), Tolerance = Read(tolerance, "Tolerance"),
             Text = k == BlockKind.LoadScenario ? scenario.Text.Trim() : text.Text
         };
-        if (SequenceRunner.ValidateBlock(b, vm!.Bench.Variables, vm.Project.Scenarios) is { } problem)
+        if (SequenceRunner.ValidateBlock(b, vm!.Bench.Variables, vm.Project.Scenarios, vm.Project.AutomationAliases) is { } problem)
             throw new ArgumentException(problem);
         int i = builder.SelectedIndex;
         current.Blocks[i] = b;
@@ -403,7 +439,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
 
     SequenceResult Execute(TestSequence s)
     {
-        var r = SequenceRunner.Run(s, vm!.Project.Scenarios, vm.Bench.Model.Parameters, vm.Bench.Bus, vm.Bench.Scenario, includeLiveBusManipulations.IsChecked == true);
+        var r = SequenceRunner.Run(s, vm!.Project.Scenarios, vm.Bench.Model.Parameters, vm.Bench.Bus, vm.Bench.Scenario, includeLiveBusManipulations.IsChecked == true, vm.Project.AutomationAliases);
         results[s] = r;
         vm.Log($"{r.Summary} — {r.VirtualDuration:F1} s virtual in {r.WallTime.TotalMilliseconds:F0} ms. {r.Evidence?.BusManipulation.Describe()}");
         return r;
@@ -558,6 +594,38 @@ public sealed class AutomationView : UserControl, ISelfCheck
         string file = Ui.TempFile("selfcheck-report.html");
         WriteReport(file);
         yield return $"report {new FileInfo(file).Length} bytes";
+
+        var oldAliases = vm.Project.AutomationAliases;
+        NewSequence();
+        var aliasProbe = current!;
+        try
+        {
+            aliasEditor.Text = "VehicleSpeed=Plant/EgoSpeed";
+            ApplyAliases();
+            AddBlock(BlockKind.Check);
+            variable.Text = "$VehicleSpeed";
+            op.SelectedItem = ">";
+            value.Text = "65";
+            ApplyBlock();
+            RunCurrent();
+            if (CurrentResult(aliasProbe, CurrentSetup())?.Verdict != Verdict.Passed)
+                throw new InvalidOperationException("Authoring and executing a variable alias did not pass against ego speed.");
+            aliasEditor.Text = "VehicleSpeed=Environment/LeadSpeed";
+            ApplyAliases();
+            if (CurrentResult(aliasProbe, CurrentSetup()) != null)
+                throw new InvalidOperationException("Remapping a variable alias retained stale evidence.");
+            RunCurrent();
+            if (CurrentResult(aliasProbe, CurrentSetup())?.Verdict != Verdict.Failed ||
+                aliasProbe.Blocks[1].Variable != "$VehicleSpeed")
+                throw new InvalidOperationException("The same authored sequence did not use the remapped lead speed.");
+        }
+        finally
+        {
+            vm.Project.AutomationAliases = oldAliases;
+            RefreshAliasEditor();
+            DeleteSequence();
+        }
+        yield return "project alias authored and remapped through Automation; unchanged recipe changed verdict without stale evidence";
         // Leave the control-flow example open so its nesting is visible.
         var keep = vm.Project.Sequences.FirstOrDefault(s => s.Name == "TC_ACC_LeadSpeedSweep") ?? vm.Project.Sequences.FirstOrDefault();
         if (keep != null) { FillProject(keep); Open(keep); }

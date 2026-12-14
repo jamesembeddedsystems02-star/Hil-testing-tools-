@@ -28,6 +28,26 @@ implement the dSPACE SDK, ASAM XIL, or physical test-bench control.
    to write a report. Open an older exported report as historical evidence
    only; it is not refreshed when the project changes.
 
+## Reuse a sequence through project aliases
+
+1. In **Automation → Properties → Project variable aliases**, enter one
+   binding per line, for example `VehicleSpeed=Plant/EgoSpeed`, then choose
+   **Apply project aliases**.
+2. In a variable-using block, select or type `$VehicleSpeed`. Direct variable
+   paths still work and need no aliases. Read, check, wait, branch, write and
+   ramp blocks use the same resolution rules; write and ramp still require
+   a writable target and a value within its range.
+3. To reuse the sequence, change the binding to a compatible path and apply
+   it. Keep units and meaning consistent: alias remapping does not convert
+   units. Changing a mapping invalidates earlier current verdicts. Save the
+   native project to keep the map. Sequence JSON keeps the reference, so a
+   receiving project must define the bindings before running it.
+
+Aliases are case-sensitive, cannot chain, and must map to an available
+variable. The HTML run evidence records the map, and the setup fingerprint
+includes it. This is a native virtual training workflow, not ASAM XIL file
+exchange, failure-insertion support, or a physical ECU result.
+
 ## What is retained
 
 - Every run gets a UUID, a UTC start time, and separate SHA-256 fingerprints for

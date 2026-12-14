@@ -23,6 +23,7 @@ public sealed record PendingBusMapping(int Index, SignalMapping Mapping, IReadOn
 /// at its GenMsgCycleTime, written to the trace, and delivered to the receiving ECU (the ACC model):
 /// BusToModel mappings write the decoded value into the model. If a received message is missing for more
 /// than 3 cycle times the receiver substitutes TimeoutSubstitute (like a COM timeout in AUTOSAR).
+/// For a multiplexed message, only the last received branch is supervised, plus always-active signals.
 /// Manipulation: per-signal override values and per-message transmission switches.
 /// </summary>
 public sealed class VirtualCanBus
@@ -32,6 +33,7 @@ public sealed class VirtualCanBus
     readonly Dictionary<string, CanFrame> latest = new(StringComparer.Ordinal);
     readonly Dictionary<uint, long> nextDueMs = new();
     readonly Dictionary<uint, double> lastReceived = new();
+    readonly Dictionary<string, ulong> lastMultiplexValues = new(StringComparer.Ordinal);
     readonly Dictionary<uint, int> aliveCounters = new();
     readonly HashSet<(string Signal, string Path)> activeTimeouts = new();
     bool useSampleAliveCounter;
@@ -126,6 +128,7 @@ public sealed class VirtualCanBus
     {
         ClearTrace(); nextDueMs.Clear(); lastReceived.Clear(); aliveCounters.Clear(); FrameCount = 0;
         activeTimeouts.Clear();
+        lastMultiplexValues.Clear();
         MappingFault = null;
     }
 
@@ -245,7 +248,7 @@ public sealed class VirtualCanBus
             var msg = entry.Message;
             double sentAt = entry.Due / 1000.0;
             var data = new byte[msg.Dlc];
-            foreach (var signal in msg.Signals)
+            void EncodeSignal(DbcSignal signal)
             {
                 double value = 0;
                 if (TryGetOverride(signal, out var forced)) value = forced;
@@ -262,10 +265,30 @@ public sealed class VirtualCanBus
                 }
                 CanCodec.Encode(data, signal, value);
             }
+            // Encode first even when the selector was declared after its branches. Read
+            // the actual raw bits, rather than comparing the selector's physical value.
+            if (msg.Multiplexer is { } selector) EncodeSignal(selector);
+            ulong? selectorValue = msg.ReadMultiplexValue(data);
+            var activeSignals = msg.ActiveSignals(selectorValue).ToArray();
+            foreach (var signal in activeSignals)
+                if (!signal.IsMultiplexer) EncodeSignal(signal);
             var frame = new CanFrame(sentAt, msg.Id, msg.Name, data, "Tx", Describe(msg, data));
             Add(frame);
             lastReceived[msg.Id] = sentAt;
-            foreach (var signal in msg.Signals)
+            if (selectorValue is ulong raw)
+            {
+                if (lastMultiplexValues.TryGetValue(msg.Name, out ulong previousRaw) && previousRaw != raw)
+                {
+                    // A branch switch deactivates the prior branch. Keep its model values,
+                    // but clear its timeout state rather than carrying an unrelated recovery.
+                    foreach (var inactive in msg.Signals.Where(s => s.MultiplexValue == previousRaw))
+                        foreach (var (map, _) in resolved[SignalKey(inactive)].Where(x => x.Map.Direction == MappingDirection.BusToModel))
+                            if (variables.TryGet(map.Variable, out var target))
+                                activeTimeouts.Remove((SignalKey(inactive), target.Path));
+                }
+                lastMultiplexValues[msg.Name] = raw;
+            }
+            foreach (var signal in activeSignals)
                 foreach (var (map, _) in resolved[SignalKey(signal)].Where(x => x.Map.Direction == MappingDirection.BusToModel))
                     if (variables.TryGet(map.Variable, out var target) && target.Writable)
                     {
@@ -285,7 +308,10 @@ public sealed class VirtualCanBus
         foreach (var entry in resolved.SelectMany(g => g).Where(x => x.Map.Direction == MappingDirection.BusToModel))
         {
             var (map, signal) = entry;
-            if (!IsTimedOut(signal!.Message, observed) || !variables.TryGet(map.Variable, out var target)) continue;
+            if (signal!.MultiplexValue is ulong branch &&
+                (!lastMultiplexValues.TryGetValue(signal.Message, out ulong lastSelector) || branch != lastSelector))
+                continue;
+            if (!IsTimedOut(signal.Message, observed) || !variables.TryGet(map.Variable, out var target)) continue;
             if (CanWrite(target, map.TimeoutSubstitute))
             {
                 double previous = target.Read();
@@ -328,7 +354,7 @@ public sealed class VirtualCanBus
     }
 
     public static string Describe(DbcMessage msg, byte[] data) =>
-        string.Join("  ", msg.Signals.Select(s => $"{s.Name}={CanCodec.Decode(data, s).ToString("0.###", CultureInfo.InvariantCulture)}{(s.Unit.Length > 0 ? " " + s.Unit : "")}"));
+        string.Join("  ", msg.ActiveSignals(msg.ReadMultiplexValue(data)).Select(s => $"{s.Name}={CanCodec.Decode(data, s).ToString("0.###", CultureInfo.InvariantCulture)}{(s.Unit.Length > 0 ? " " + s.Unit : "")}"));
 
     /// <summary>Exports the trace in Vector ASC text format (absolute timestamps, hex IDs).</summary>
     public string ExportAsc(DateTime start)

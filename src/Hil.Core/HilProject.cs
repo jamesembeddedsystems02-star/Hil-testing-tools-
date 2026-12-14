@@ -199,6 +199,12 @@ public sealed class HilProject
         for (int index = 0; index < BusMappings.Count; index++)
         {
             var mapping = BusMappings[index];
+            if (allowLegacyBusRepair && mapping?.Signal is { Length: > 0 } skipped &&
+                database.IsQuarantinedSignal(skipped))
+            {
+                pending.Add(new PendingBusMapping(index, mapping, [], Quarantined: true));
+                continue;
+            }
             if (allowLegacyBusRepair && mapping?.Signal is { Length: > 0 } legacy &&
                 !legacy.Contains('/') && database.FindSignal(legacy) is null)
             {

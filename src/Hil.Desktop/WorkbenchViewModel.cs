@@ -212,11 +212,14 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         TestResult = "Not run";
         Notify(nameof(TestResult));
         Log(path is null ? $"New project '{project.Name}' created." : $"Project opened: {path}");
+        foreach (var warning in Bench.Bus.Database.Warnings) Log("DBC: " + warning);
         if (Bench.Bus.RepairMessage is { } repair)
         {
             Log(repair);
             foreach (var pending in Bench.Bus.PendingMappings)
-                Log($"Mapping #{pending.Index + 1}: '{pending.Mapping.Signal}' → '{pending.Mapping.Variable}'. Choose {string.Join(" or ", pending.Candidates)}.");
+                Log($"Mapping #{pending.Index + 1}: '{pending.Mapping.Signal}' → '{pending.Mapping.Variable}'. " +
+                    (pending.Quarantined ? "Quarantined; explicitly remove this row in Signal mapping." :
+                        $"Choose {string.Join(" or ", pending.Candidates)}."));
         }
         RefreshAll();
         ProjectLoaded?.Invoke();

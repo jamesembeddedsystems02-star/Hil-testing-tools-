@@ -16,7 +16,7 @@ public sealed record CanFrame(double Time, uint Id, string Name, byte[] Data, st
 }
 
 /// <summary>A legacy row retained unbound pending an explicit choice.</summary>
-public sealed record PendingBusMapping(int Index, SignalMapping Mapping, IReadOnlyList<string> Candidates);
+public sealed record PendingBusMapping(int Index, SignalMapping Mapping, IReadOnlyList<string> Candidates, bool Quarantined = false);
 
 /// <summary>
 /// Virtual CAN channel with restbus simulation. Every cyclic message is packed from mapped model variables
@@ -54,11 +54,14 @@ public sealed class VirtualCanBus
         return configured;
     }
 
-    public void ApplyRepairedMappings(IEnumerable<SignalMapping> mappings, VariableRegistry variables)
+    public void ApplyRepairedMappings(IEnumerable<SignalMapping> mappings, VariableRegistry variables, IReadOnlySet<int>? removedQuarantined = null)
     {
         var repaired = mappings.ToList();
         // Every unresolved row must be explicitly resolved, including rows with identical old values.
-        foreach (var group in pendingMappings.GroupBy(p => p.Mapping))
+        foreach (var skipped in pendingMappings.Where(p => p.Quarantined))
+            if (removedQuarantined?.Contains(skipped.Index) != true)
+                throw new InvalidOperationException($"Explicitly remove quarantined mapping '{skipped.Mapping.Signal}' before applying.");
+        foreach (var group in pendingMappings.Where(p => !p.Quarantined).GroupBy(p => p.Mapping))
         {
             var original = group.Key;
             var candidates = group.First().Candidates;
@@ -75,7 +78,7 @@ public sealed class VirtualCanBus
     }
 
     public string? RepairMessage => pendingMappings.Count == 0 ? null
-        : $"Bus mapping repair required: {pendingMappings.Count} ambiguous legacy row(s). Open Bus Manager → Signal mapping.";
+        : $"Bus mapping repair required: {pendingMappings.Count} unresolved row(s). Open Bus Manager → Signal mapping.";
     /// <summary>Qualified DBC signal key, or unambiguous legacy name, to forced physical value.</summary>
     public Dictionary<string, double> Overrides { get; } = new();
     /// <summary>Messages (by name) whose transmission is switched off by the user.</summary>
@@ -178,7 +181,9 @@ public sealed class VirtualCanBus
             {
                 yield return string.IsNullOrWhiteSpace(mapping.Signal)
                     ? $"Mapping #{row} has no signal."
-                    : $"Mapping #{row}: signal '{mapping.Signal}' is missing or ambiguous; use Message/Signal.";
+                    : Database.IsQuarantinedSignal(mapping.Signal)
+                        ? $"Mapping #{row}: signal '{mapping.Signal}' may refer to a quarantined DBC message. Explicit repair is required."
+                        : $"Mapping #{row}: signal '{mapping.Signal}' is missing or ambiguous; use Message/Signal.";
                 continue;
             }
             if (string.IsNullOrWhiteSpace(mapping.Variable) || !variables.TryGet(mapping.Variable, out var variable))

@@ -126,10 +126,10 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         RefreshLive();
     }
 
-    void Load(DbcDatabase db, IEnumerable<SignalMapping> map)
+    void Load(DbcDatabase db, IEnumerable<SignalMapping> map, IEnumerable<PendingBusMapping>? pending = null)
     {
         if (vm!.Bench.Bus.RepairMessage is { } repair) throw new InvalidOperationException(repair);
-        vm.Bench.Bus.Load(db, map);
+        vm.Bench.Bus.Load(db, map, pending);
         traceRows.Clear();
         Rebuild();
         foreach (var w in db.Warnings) vm.Log("DBC: " + w);
@@ -172,7 +172,7 @@ public sealed class BusManagerView : UserControl, ISelfCheck
             });
         }
         mappingRepair.Text = bus.RepairMessage is null ? "" :
-            "Repair mode: choose a qualified signal for each marked row in the Signal column, then use Mapping → Apply mapping. Run and automation are blocked until all are resolved.";
+            "Repair mode: select a qualified signal for ambiguous rows. Explicitly remove quarantined rows, then Apply mapping. Run and automation are blocked until repaired.";
         mappingRepair.Visibility = bus.RepairMessage is null ? Visibility.Collapsed : Visibility.Visible;
         if (bus.RepairMessage is not null) workspaceTabs.SelectedIndex = 1;
         manipulationRows.Clear();
@@ -252,7 +252,7 @@ public sealed class BusManagerView : UserControl, ISelfCheck
     void RemoveMapping()
     {
         if (mappings.SelectedItem is not MappingRow row) return;
-        if (row.Pending is not null)
+        if (row.Pending is { Quarantined: false })
             throw new InvalidOperationException("Resolve this legacy row rather than discarding it. Choose a candidate in the Signal column.");
         mappingRows.Remove(row);
     }
@@ -265,14 +265,17 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         foreach (var row in mappingRows.Where(r => r.Pending is not null))
         {
             var pending = row.Pending!;
+            if (pending.Quarantined)
+                throw new InvalidOperationException($"Remove the quarantined '{pending.Mapping.Signal}' mapping before applying.");
             if (!pending.Candidates.Contains(row.Signal, StringComparer.Ordinal) || row.Direction != pending.Mapping.Direction ||
                 row.Variable != pending.Mapping.Variable || !row.TimeoutSubstitute.Equals(pending.Mapping.TimeoutSubstitute))
                 throw new InvalidOperationException($"For legacy '{pending.Mapping.Signal}', change only Signal to one of: {string.Join(", ", pending.Candidates)}.");
         }
         bool repairing = bus.RepairMessage is not null;
-        bus.ApplyRepairedMappings(list, vm.Bench.Variables);
+        var removed = bus.PendingMappings.Where(p => p.Quarantined).Select(p => p.Index).ToHashSet();
+        bus.ApplyRepairedMappings(list, vm.Bench.Variables, removed);
         vm.Project.BusMappings = list;
-        if (repairing) { Rebuild(); vm.Log("Legacy bus mapping repair complete; save the project to keep the replacements."); }
+        if (repairing) { Rebuild(); vm.Log("Bus mapping repair complete; save the project to keep the replacements."); }
         vm.Log($"Signal mapping applied: {list.Count} mappings.");
     }
 
@@ -283,14 +286,17 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         var db = DbcDatabase.Parse(File.ReadAllText(d.FileName));
         var bus = vm!.Bench.Bus;
         var keep = new List<SignalMapping>();
+        var pending = new List<PendingBusMapping>();
         foreach (var mapping in bus.Mappings)
         {
             if (bus.ResolveSignal(mapping.Signal) is not { } signal) continue;
             string key = VirtualCanBus.SignalKey(signal);
-            if (DbcCompatibility.CanCarryMapping(bus.Database, signal, db)) keep.Add(mapping with { Signal = key });
+            if (db.IsQuarantinedSignal(key))
+                pending.Add(new PendingBusMapping(keep.Count + pending.Count, mapping with { Signal = key }, [], Quarantined: true));
+            else if (DbcCompatibility.CanCarryMapping(bus.Database, signal, db)) keep.Add(mapping with { Signal = key });
         }
-        int dropped = bus.Mappings.Count - keep.Count;
-        Load(db, keep);
+        int dropped = bus.Mappings.Count - keep.Count - pending.Count;
+        Load(db, keep, pending);
         if (dropped > 0) vm.Log($"DBC changed or removed {dropped} mapped signal(s). Review and reapply those mappings before testing.");
         vm.Project.DbcText = db.SourceText;
         vm.Log($"DBC imported: {d.FileName} ({keep.Count} existing mappings kept).");
@@ -424,7 +430,8 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         public string Signal { get; set; } = "";
         public PendingBusMapping? Pending { get; init; }
         public string RepairDetail => Pending is { } pending
-            ? $"{pending.Mapping.Signal}: {string.Join(", ", pending.Candidates)}" : "";
+            ? pending.Quarantined ? $"{pending.Mapping.Signal}: Quarantined — explicitly remove row." :
+                $"{pending.Mapping.Signal}: {string.Join(", ", pending.Candidates)}" : "";
         public MappingDirection Direction { get; set; }
         public string Variable { get; set; } = "";
         public double TimeoutSubstitute { get; set; }

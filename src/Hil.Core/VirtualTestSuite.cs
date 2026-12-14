@@ -61,6 +61,7 @@ public static partial class VirtualTestSuite
         AddRecorderEdgeTests(Test);
         AddDbcCodecTests(Test);
         AddDbcMuxTests(Test);
+        AddAliveCounterTests(Test);
         AddRadarMappingTests(Test);
         AddProjectPersistenceTests(Test);
         return results;

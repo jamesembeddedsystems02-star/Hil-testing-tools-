@@ -33,6 +33,10 @@ public sealed class BusManagerView : UserControl, ISelfCheck
     readonly CheckBox pause = new() { Content = "Pause monitor", Margin = new Thickness(6, 16, 6, 0) };
     readonly DataGridComboBoxColumn variableColumn = new() { Header = "Model variable", Width = new DataGridLength(1.6, DataGridLengthUnitType.Star) };
     readonly DataGridComboBoxColumn signalColumn = new() { Header = "Signal", Width = new DataGridLength(1.2, DataGridLengthUnitType.Star) };
+    readonly TabItem counterTab = new() { Header = "Alive counters" };
+    readonly ComboBox counterSignal = new() { MinWidth = 220, Margin = new Thickness(6) };
+    readonly TextBox counterWidth = new() { Width = 64, Margin = new Thickness(6), HorizontalAlignment = HorizontalAlignment.Left };
+    readonly TextBlock counterSummary = new() { Margin = new Thickness(6), TextWrapping = TextWrapping.Wrap };
     DbcSignal? selectedSignal;
     long lastTraceVersion = -1;
 
@@ -104,6 +108,19 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         mappingPanel.Children.Add(mappings);
         workspaceTabs.Items.Add(new TabItem { Header = "Signal mapping", Content = mappingPanel });
         workspaceTabs.Items.Add(new TabItem { Header = "Manipulation", Content = manipulationPanel });
+
+        var counters = new StackPanel { Margin = new Thickness(8) };
+        counters.Children.Add(Ui.Label("Virtual transmit alive counters (no CRC, E2E or security)", 14));
+        counters.Children.Add(Ui.Label("Select Message/Signal and confirm its exact DBC width (1–16 bits).", 12));
+        counters.Children.Add(counterSignal);
+        counters.Children.Add(counterWidth);
+        counters.Children.Add(Ui.Command("Apply counter", Glyph.Check, () => ApplyCounterSelection(false)));
+        counters.Children.Add(Ui.Command("Remove selected message counter", Glyph.Delete, () => ApplyCounterSelection(true)));
+        counters.Children.Add(counterSummary);
+        counterSignal.SelectionChanged += (_, _) =>
+            counterWidth.Text = vm?.Bench.Bus.ResolveSignal(counterSignal.SelectedItem as string)?.Length.ToString() ?? "";
+        counterTab.Content = new ScrollViewer { Content = counters };
+        workspaceTabs.Items.Add(counterTab);
 
         var right = new StackPanel();
         right.Children.Add(properties);
@@ -179,7 +196,34 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         foreach (var s in bus.Database.AllSignals) manipulationRows.Add(new ManipulationRow(s, bus));
         messageRows.Clear();
         foreach (var m in bus.Database.Messages) messageRows.Add(new MessageRow(m, bus));
+        counterSignal.ItemsSource = bus.Database.Messages.SelectMany(m => m.Signals
+            .Where(s => VirtualCanBus.IsAliveCounterCandidate(m, s))).Select(VirtualCanBus.SignalKey).ToList();
+        ShowCounters();
         foreach (var problem in bus.ValidateMappings(vm.Bench.Variables)) vm.Log("Bus mapping: " + problem);
+    }
+
+    void ShowCounters()
+    {
+        var configured = vm!.Bench.Bus.ConfiguredAliveCounters();
+        counterSummary.Text = configured is null ? "No configured counters. The built-in training DBC keeps its legacy default."
+            : configured.Count == 0 ? "No configured counters."
+            : string.Join(Environment.NewLine, configured.Select(c => $"{c.Signal}: {c.Width} bits, generated per emitted frame"));
+    }
+
+    void ApplyCounterSelection(bool remove)
+    {
+        if (vm is null || vm.Bench.Bus.ResolveSignal(counterSignal.SelectedItem as string) is not { } signal)
+            throw new InvalidOperationException("Select a qualified DBC counter signal.");
+        var bus = vm.Bench.Bus;
+        var configured = bus.ConfiguredAliveCounters() ?? [];
+        configured.RemoveAll(c => bus.ResolveSignal(c.Signal)?.Message == signal.Message);
+        if (!remove)
+        {
+            if (!int.TryParse(counterWidth.Text, out var width)) throw new InvalidOperationException("Enter the exact DBC bit width.");
+            configured.Add(new(VirtualCanBus.SignalKey(signal), width));
+        }
+        bus.ConfigureAliveCounters(configured);
+        ShowCounters();
     }
 
     void RefreshLive()
@@ -313,6 +357,25 @@ public sealed class BusManagerView : UserControl, ISelfCheck
     {
         if (vm is null) throw new InvalidOperationException("View not attached.");
         var bench = vm.Bench;
+        var previousCounters = bench.Bus.ConfiguredAliveCounters();
+        const string sampleCounter = "RDR_Object/RDR_AliveCounter";
+        if (counterSignal.Items.Contains(sampleCounter))
+        {
+            var previousTab = workspaceTabs.SelectedItem;
+            try
+            {
+                workspaceTabs.SelectedItem = counterTab;
+                counterSignal.SelectedItem = sampleCounter;
+                ApplyCounterSelection(false);
+                if (!counterSummary.Text.Contains(sampleCounter) || bench.Bus.ConfiguredAliveCounters()?.Count < 1)
+                    throw new InvalidOperationException("Alive counter selection did not update the workspace.");
+                ApplyCounterSelection(true);
+                if (bench.Bus.ConfiguredAliveCounters()?.Any(c => c.Signal == sampleCounter) != false)
+                    throw new InvalidOperationException("Alive counter removal did not update the workspace.");
+            }
+            finally { bench.Bus.ConfigureAliveCounters(previousCounters); ShowCounters(); counterSignal.SelectedItem = null; workspaceTabs.SelectedItem = previousTab; }
+            yield return "Alive counter selector, configure and remove passed.";
+        }
         bench.Reset();
         bench.Run(1);
         RefreshLive();

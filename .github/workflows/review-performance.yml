@@ -1,0 +1,78 @@
+name: Review ECU performance comparison
+on:
+  pull_request:
+    paths:
+      - 'tests/Hil.ReviewProbe/**'
+      - 'src/Hil.Core/VehicleEcuSimulation.cs'
+      - '.github/workflows/review-performance.yml'
+  push:
+    branches: ['test/review-ecu-performance']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Compare exact Build 42, pre-fix and current revisions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = (Get-Location).Path
+          $out = Join-Path $root 'review-evidence'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $baseline = Join-Path $env:RUNNER_TEMP 'hil-baseline42'
+          $before = Join-Path $env:RUNNER_TEMP 'hil-before101'
+          git worktree add --detach $baseline 9bf45f74bbecd5112f2fa8d529702b790d7f1c46
+          if ($LASTEXITCODE -ne 0) { throw 'Build 42 worktree unavailable' }
+          git worktree add --detach $before 473d85a49d589cc0b29a0792cb5ea78a4e668b97
+          if ($LASTEXITCODE -ne 0) { throw 'Before-fix worktree unavailable' }
+          foreach ($worktree in @($baseline, $before)) {
+            Copy-Item -Recurse (Join-Path $root 'tests/Hil.ReviewProbe') (Join-Path $worktree 'tests/Hil.ReviewProbe')
+          }
+          function Probe($where, $mode, $file) {
+            dotnet run --project (Join-Path $where 'tests/Hil.ReviewProbe/Hil.ReviewProbe.csproj') -c Release -- $mode (Join-Path $out $file)
+            if ($LASTEXITCODE -ne 0) { throw "Probe failed: $file" }
+          }
+          Probe $baseline throughput baseline42.json
+          Probe $before throughput before.json
+          Probe $root throughput current.json
+          Probe $before trace before-trace.json
+          Probe $root trace current-trace.json
+          $base = Get-Content (Join-Path $out 'baseline42.json') -Raw | ConvertFrom-Json
+          $old = Get-Content (Join-Path $out 'before.json') -Raw | ConvertFrom-Json
+          $new = Get-Content (Join-Path $out 'current.json') -Raw | ConvertFrom-Json
+          $oldTrace = Get-Content (Join-Path $out 'before-trace.json') -Raw | ConvertFrom-Json
+          $newTrace = Get-Content (Join-Path $out 'current-trace.json') -Raw | ConvertFrom-Json
+          $ratio = $new.MedianStepsPerSecond / $base.MedianStepsPerSecond
+          $summary = [ordered]@{
+            BaselineCommit = '9bf45f74bbecd5112f2fa8d529702b790d7f1c46'
+            BeforeCommit = '473d85a49d589cc0b29a0792cb5ea78a4e668b97'
+            CandidateCommit = (git rev-parse HEAD)
+            BaselineStepsPerSecond = $base.MedianStepsPerSecond
+            BeforeStepsPerSecond = $old.MedianStepsPerSecond
+            CandidateStepsPerSecond = $new.MedianStepsPerSecond
+            BaselineBytesPerStep = $base.MedianBytesPerStep
+            BeforeBytesPerStep = $old.MedianBytesPerStep
+            CandidateBytesPerStep = $new.MedianBytesPerStep
+            RatioToBuild42 = $ratio
+            WithinTenPercentOfBuild42 = ($ratio -ge 0.9)
+            Same60SecondEcuTrace = ($oldTrace.Sha256 -eq $newTrace.Sha256 -and $oldTrace.Variables -eq $newTrace.Variables)
+          }
+          $summary | ConvertTo-Json | Tee-Object -FilePath (Join-Path $out 'summary.json')
+          if (!$summary.Same60SecondEcuTrace) { throw 'ECU trace changed after optimization' }
+          if (!$summary.WithinTenPercentOfBuild42) {
+            Write-Warning 'Build 42 throughput target not met; keep issue #101 open. Benchmark is host-specific.'
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: review-performance-evidence
+          path: review-evidence/

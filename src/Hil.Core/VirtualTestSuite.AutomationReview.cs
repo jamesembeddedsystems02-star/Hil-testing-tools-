@@ -7,6 +7,28 @@ public static partial class VirtualTestSuite
 {
     static void AddAutomationReviewTests(Action<string, string, Func<(bool, string)>> Test)
     {
+        Test("AUT-LOAD-NAME", "Automation loads the exact selected scenario, never an ambiguous case-folded match", () =>
+        {
+            ScenarioDefinition[] library =
+            [
+                new() { Name = "Custom Follow", Initial = new(Gap: 55) },
+                new() { Name = "custom follow", Initial = new(Gap: 19) },
+            ];
+            SequenceResult Run(string name, double gap, ScenarioDefinition[] scenarios) =>
+                SequenceRunner.Run(new TestSequence { Blocks =
+                {
+                    new() { Kind = BlockKind.LoadScenario, Text = name },
+                    new() { Kind = BlockKind.Check, Variable = "Environment/Gap", Value = gap },
+                } }, scenarios);
+            var exact = Run("custom follow", 19, library);
+            var ambiguous = Run("CUSTOM FOLLOW", 19, library);
+            var legacy = Run("CUSTOM FOLLOW", 55, [library[0]]);
+            return (exact.Verdict == Verdict.Passed && exact.Phases.Last().Scenario == "custom follow"
+                && ambiguous.Verdict == Verdict.Error && ambiguous.Blocks.Count == 1
+                && ambiguous.Blocks[0].Evidence.Contains("Ambiguous", StringComparison.Ordinal)
+                && legacy.Verdict == Verdict.Passed,
+                $"exact={exact.Verdict}; ambiguous={ambiguous.Verdict}; unique legacy case-fold={legacy.Verdict}");
+        });
         Test("AUT-015", "Project aliases remap an unchanged native recipe and preserve run identity", () =>
         {
             var project = new HilProject { AutomationAliases = new() { ["VehicleSpeed"] = "Plant/EgoSpeed", ["DriverSpeed"] = "ACC/SetSpeed" } };

@@ -78,19 +78,22 @@ public static partial class VirtualTestSuite
                 "Level compatibility, falling start, fresh baseline per start, and invalid mode validation verified.");
         });
 
-        Test("REC-019E", "Edges use the configured recording raster", () =>
+        Test("REC-019E", "Trigger edges use every 20 ms model step; raster only downsamples ordinary data", () =>
         {
             var (rec, _) = RecorderFixture(0, out var sample);
             rec.Downsample = 2;
             rec.Trigger = new RecorderTrigger("Test/Signal", ">", 0);
             rec.Start();
-            sample(0.02, 1); // Above threshold only between captured samples.
+            sample(0.02, 1); // Short event between regular 40 ms recording samples.
+            bool firedBetweenRasters = !rec.IsArmed && rec.TriggerTime == 0.02;
             sample(0.04, 0);
-            bool stillArmed = rec.IsArmed;
-            sample(0.06, 1);
+            sample(0.06, 1); // Rising again must not replace the original trigger.
             sample(0.08, 1);
-            return (stillArmed && !rec.IsArmed && rec.TriggerTime == 0.08 && rec.Stop().Time.SequenceEqual(new[] { 0.08 }),
-                "Ignored the between-raster pulse and started at the first captured rising edge.");
+            var completed = rec.Stop();
+            return (firedBetweenRasters && rec.TriggerTime == 0.02 &&
+                completed.Time.SequenceEqual(new[] { 0.02, 0.04, 0.08 }) &&
+                completed.Values[0].SequenceEqual(new[] { 1.0, 0.0, 1.0 }),
+                "First rising edge at t=0.02 preserved; later ordinary samples follow the 40 ms raster.");
         });
     }
 

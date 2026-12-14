@@ -570,6 +570,36 @@ public static partial class VirtualTestSuite
                 report.Contains(connected.ApplicationName) && report.Contains("Standalone offline");
             return (ok, $"connected={pass.Verdict}; disconnected={fail.Verdict}; standalone={offline.Verdict}; distinct build evidence={ok}");
         });
+        Test("CFG-HOTPATH-001", "Loaded application checks allocate no memory and detect editor changes", () =>
+        {
+            var config = SignalChainProject.Default();
+            var bus = new VirtualCanBus(DbcDatabase.Parse(DbcDatabase.SampleDbc + "\nCM_ \"" + new string('x', 1_300_000) + "\";\n"), VirtualCanBus.DefaultMappings());
+            var snapshot = new ApplicationConfigurationSnapshot(config, bus);
+            bool same = true;
+            for (int i = 0; i < 100; i++) same &= snapshot.Matches(config, bus);
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 1000; i++) same &= snapshot.Matches(config, bus);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            var original = bus.Mappings[0];
+            bus.Mappings[0] = original with { TimeoutSubstitute = 1 };
+            bool mapping = !snapshot.Matches(config, bus);
+            bus.Mappings[0] = original;
+            config.Functions[0].ModelPort = "";
+            bool function = !snapshot.Matches(config, bus);
+            config.Functions[0].ModelPort = "RadarValid_In";
+            config.ObserverTasks.Add(new("Fast", 10, 0));
+            bool task = !snapshot.Matches(config, bus);
+            config.ObserverTasks.Clear();
+            bus.ConfigureAliveCounters([]);
+            bool counter = !snapshot.Matches(config, bus);
+            bus.ConfigureAliveCounters(null);
+            bus.Overrides["RDR_Object/RDR_ObjValid"] = 0;
+            bool transient = snapshot.Matches(config, bus);
+            bus.Load(DbcDatabase.Parse(DbcDatabase.SampleDbc), VirtualCanBus.DefaultMappings());
+            bool matrix = !snapshot.Matches(config, bus);
+            return (same && allocated == 0 && mapping && function && task && counter && transient && matrix,
+                $"1,000 checks: {allocated} allocated bytes; mapping={mapping}; function={function}; task={task}; counter={counter}; matrix={matrix}; transient excluded={transient}");
+        });
         Test("CFG-005", "Failed build leaves loaded routing intact; project switch unloads prior application", () =>
         {
             var bench = new Bench();

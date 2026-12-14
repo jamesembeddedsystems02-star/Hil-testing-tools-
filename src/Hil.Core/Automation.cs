@@ -229,7 +229,8 @@ public static class SequenceRunner
                 {
                     if (phases.Count + 1 >= MaxPhases)
                         throw new InvalidOperationException($"Sequence exceeds the {MaxPhases} phase limit.");
-                    var next = library.First(s => string.Equals(s.Name, block.Text, StringComparison.OrdinalIgnoreCase));
+                    var next = ResolveScenario(library, block.Text, out var problem)
+                        ?? throw new InvalidOperationException(problem);
                     next.Validate();
                     FinishPhase();
                     bench.LoadScenario(next);
@@ -261,6 +262,22 @@ public static class SequenceRunner
 
     static bool UsesTime(BlockKind kind) => kind is BlockKind.Wait or BlockKind.WaitUntil or BlockKind.CheckWhile or BlockKind.Ramp;
 
+    static ScenarioDefinition? ResolveScenario(IReadOnlyList<ScenarioDefinition> library, string name, out string? problem)
+    {
+        // Respect the exact name selected in the editor. Older manually authored recipe
+        // JSON can still use different casing, but only when that identifies one scenario.
+        var exact = library.Where(s => string.Equals(s.Name, name, StringComparison.Ordinal)).Take(2).ToArray();
+        var matches = exact.Length != 0 ? exact :
+            library.Where(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+        problem = matches.Length switch
+        {
+            0 => $"Unknown scenario '{name}'.",
+            > 1 => $"Ambiguous scenario '{name}'. Select its exact, unique name.",
+            _ => null
+        };
+        return matches.Length == 1 ? matches[0] : null;
+    }
+
     /// <summary>Shared, non-executing validation for imported and manually authored blocks.</summary>
     public static string? ValidateBlock(TestBlock block, VariableRegistry? registry = null, IReadOnlyList<ScenarioDefinition>? library = null, IReadOnlyDictionary<string, string>? aliases = null)
     {
@@ -281,9 +298,11 @@ public static class SequenceRunner
             if (!double.IsFinite(block.Value) || !double.IsFinite(block.Tolerance) || block.Tolerance < 0)
                 return "Comparison needs a finite target and a finite, nonnegative tolerance.";
         }
-        if (block.Kind == BlockKind.LoadScenario && (string.IsNullOrWhiteSpace(block.Text) ||
-              (library != null && !library.Any(s => string.Equals(s.Name, block.Text, StringComparison.OrdinalIgnoreCase)))))
-            return $"Unknown scenario '{block.Text}'.";
+        if (block.Kind == BlockKind.LoadScenario)
+        {
+            if (string.IsNullOrWhiteSpace(block.Text)) return "Select a scenario.";
+            if (library != null && ResolveScenario(library, block.Text, out var problem) == null) return problem;
+        }
         if (block.Kind is BlockKind.Write or BlockKind.Ramp or BlockKind.Check or BlockKind.WaitUntil or BlockKind.CheckWhile or BlockKind.If or BlockKind.Log)
         {
             if (string.IsNullOrWhiteSpace(block.Variable)) return "Select a variable.";

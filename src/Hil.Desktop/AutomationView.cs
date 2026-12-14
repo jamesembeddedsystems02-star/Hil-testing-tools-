@@ -29,6 +29,10 @@ public sealed class AutomationView : UserControl, ISelfCheck
     readonly DataGrid regression = Ui.Table();
     readonly TextBlock resultSummary = Ui.Label("No results yet", 12);
     readonly TabControl resultTabs = new();
+    readonly DataGrid liveResults = Ui.Table();
+    readonly TextBlock liveSummary = Ui.Label("No online run yet", 12);
+    readonly CheckBox liveCapture = new() { Content = "Record in Measurement Data Pool during online run", IsChecked = true };
+    SequenceResult? lastLiveResult;
     readonly CheckBox includeLiveBusManipulations = new()
     {
         Content = "Include live Bus Manager manipulations",
@@ -45,11 +49,14 @@ public sealed class AutomationView : UserControl, ISelfCheck
             ("Home", new[]
             {
                 Ui.Group("Execution",
-                    Ui.Command("Execute", Glyph.Play, RunCurrent, "Execute the selected sequence on the offline platform"),
+                    Ui.Command("Execute offline", Glyph.Play, RunCurrent, "Execute the selected sequence on the offline platform"),
+                    Ui.Command("Run on platform", Glyph.Play, RunLive, "Execute on the shared virtual platform; explicit scenario download required"),
+                    Ui.Command("Abort", Glyph.Stop, () => vm?.AbortLiveAutomation()),
                     Ui.Command("Execute all", Glyph.Play, RunAll),
                     Ui.Command("Regression suite", Glyph.Check, () => { vm?.RunRegression(); resultTabs.SelectedIndex = 1; }, "Run the built-in model regression tests")),
                 Ui.Group("Report",
                     Ui.Command("Generate report", Glyph.Report, ReportDialog),
+                    Ui.Command("Online run report", Glyph.Report, ExportLiveReport),
                     Ui.Command("Regression CSV", Glyph.Export, () => vm?.Export.Execute(null)))
             }),
             ("Project", new[]
@@ -96,6 +103,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
         builderHeader.Children.Add(Ui.Small("Apply name/description", ApplySequenceHeader));
         builderHeader.Children.Add(Ui.Small("Triggered capture…", EditTriggeredCapture));
         builderHeader.Children.Add(includeLiveBusManipulations);
+        builderHeader.Children.Add(liveCapture);
         includeLiveBusManipulations.Checked += (_, _) => { if (vm is not null) RefreshVerdicts(); };
         includeLiveBusManipulations.Unchecked += (_, _) => { if (vm is not null) RefreshVerdicts(); };
         var centre = new DockPanel();
@@ -138,6 +146,16 @@ public sealed class AutomationView : UserControl, ISelfCheck
         sequenceResultPanel.Children.Add(blockResults);
         resultTabs.Items.Add(new TabItem { Header = "Sequence results", Content = sequenceResultPanel });
         resultTabs.Items.Add(new TabItem { Header = "Model regression suite", Content = regression });
+        liveResults.Columns.Add(Ui.TextColumn("#", nameof(BlockResult.Number), .3));
+        liveResults.Columns.Add(Ui.TextColumn("Block", nameof(BlockResult.Block), 2));
+        liveResults.Columns.Add(Ui.TextColumn("Verdict", nameof(BlockResult.Verdict), .7));
+        liveResults.Columns.Add(Ui.TextColumn("t [s]", nameof(BlockResult.Time), .6));
+        liveResults.Columns.Add(Ui.TextColumn("Evidence", nameof(BlockResult.Evidence), 2.5));
+        var livePanel = new DockPanel();
+        DockPanel.SetDock(liveSummary, Dock.Top);
+        livePanel.Children.Add(liveSummary);
+        livePanel.Children.Add(liveResults);
+        resultTabs.Items.Add(new TabItem { Header = "Online run evidence", Content = livePanel });
 
         var top = Ui.Columns(left, Ui.Pane("Sequence Builder", centre), Ui.Pane("Properties", new ScrollViewer { Content = props }), 250, 300);
         Content = Ui.Workspace(ribbon, Ui.Rows(top, Ui.Pane("Result Browser", resultTabs), 230));
@@ -508,11 +526,44 @@ public sealed class AutomationView : UserControl, ISelfCheck
     SequenceResult Execute(TestSequence s)
     {
         RequireHealthyWorkbench();
+        vm!.RequireNoLiveAutomation();
         if (!vm!.IsApplicationCurrent) throw new InvalidOperationException("Build and load the application first in ConfigurationDesk. Edited signal chains or bus mappings require another build.");
         var r = SequenceRunner.Run(s, vm.Project.Scenarios, vm.Bench.Model.Parameters, vm.Bench.Bus, vm.Bench.Scenario, includeLiveBusManipulations.IsChecked == true, vm.Project.AutomationAliases, vm.Project.Configuration);
         results[s] = r;
         vm.Log($"{r.Summary} — {r.VirtualDuration:F1} s virtual in {r.WallTime.TotalMilliseconds:F0} ms. {r.Evidence?.BusManipulation.Describe()}");
         return r;
+    }
+
+    async void RunLive()
+    {
+        if (vm is null || current is null) return;
+        if (vm.LiveAutomationActive) { vm.Log("An online run is already active."); return; }
+        var sequence = current;
+        try
+        {
+            lastLiveResult = null;
+            liveResults.ItemsSource = null;
+            liveSummary.Text = $"Running {sequence.Name} on the shared platform — use Abort or platform Stop.";
+            resultTabs.SelectedIndex = 2;
+            lastLiveResult = await vm.RunLiveAutomationAsync(sequence, liveCapture.IsChecked == true);
+            liveSummary.Text = $"{lastLiveResult.Summary} — {lastLiveResult.VirtualDuration:F2} s virtual (historical online evidence)";
+            liveResults.ItemsSource = lastLiveResult.Blocks;
+            resultTabs.SelectedIndex = 2;
+        }
+        catch (Exception ex) when (ex is not (OutOfMemoryException or AccessViolationException))
+        {
+            liveSummary.Text = "Online run error: " + ex.Message;
+            vm.Log(liveSummary.Text);
+        }
+    }
+
+    void ExportLiveReport()
+    {
+        if (lastLiveResult is not { } run)
+            throw new InvalidOperationException("Execute an online run before exporting its historical evidence.");
+        var d = new Microsoft.Win32.SaveFileDialog { Filter = "HTML report (*.html)|*.html", FileName = "online-run.html" };
+        if (d.ShowDialog() == true)
+            File.WriteAllText(d.FileName, SequenceRunner.HtmlReport([run], "Online platform run — historical evidence"));
     }
 
     void RunCurrent()

@@ -397,6 +397,6 @@ internal sealed class TableEditor : Instrument
     void ExportCsv()
     {
         var d = new Microsoft.Win32.SaveFileDialog { Filter = "CSV (*.csv)|*.csv", FileName = table.Name + ".csv" };
-        if (d.ShowDialog() == true) File.WriteAllText(d.FileName, table.ToCsv(Bench.Variables));
+        if (d.ShowDialog() == true) System.IO.File.WriteAllText(d.FileName, table.ToCsv(Bench.Variables));
     }
 }

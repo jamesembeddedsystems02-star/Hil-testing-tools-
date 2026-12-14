@@ -65,6 +65,17 @@ public sealed class SignalChainProject
         "Digital In" => "Digital input", "Digital Out" => "Digital output", "PWM Out" => "PWM output", _ => ""
     };
     public IReadOnlyList<string> AvailableResources(string type) => InstalledBoards.Contains(BoardFor(type)) ? Resources(type) : Array.Empty<string>();
+    public string ExportVirtualTopology() => JsonSerializer.Serialize(new VirtualTopology("GlobalScalar.VirtualTopology", 1, InstalledBoards), Json);
+    sealed record VirtualTopology(string Format, int Version, List<string> Boards);
+    public void ImportVirtualTopology(string json)
+    {
+        var topology = JsonSerializer.Deserialize<VirtualTopology>(json, Json);
+        if (topology is null || topology.Format != "GlobalScalar.VirtualTopology" || topology.Version != 1 ||
+            topology.Boards is null || topology.Boards.Any(b => !BoardTypes.Contains(b)) ||
+            topology.Boards.Distinct(StringComparer.Ordinal).Count() != topology.Boards.Count)
+            throw new InvalidDataException("Not a supported Global Scalar virtual topology; dSPACE .htfx is not supported.");
+        InstalledBoards = topology.Boards.ToList();
+    }
     public static SignalChainProject Blank(string name) => new()
     {
         ApplicationName = RequireName(name), ModelName = "Virtual_Model",

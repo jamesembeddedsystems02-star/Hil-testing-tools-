@@ -64,6 +64,7 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
             {
                 Ui.Group("Applications", Ui.Command("New application", Glyph.New, NewApplication), Ui.Command("Select application", Glyph.Open, SelectApplication), Ui.Command("Rename application", Glyph.Settings, RenameApplication), Ui.Command("Remove inactive", Glyph.Delete, RemoveApplication)),
                 Ui.Group("Topology", Ui.Command("Add device", Glyph.Add, () => EditDevice(null)), Ui.Command("Edit device", Glyph.Settings, () => EditDevice(SelectedDevice())), Ui.Command("Remove device", Glyph.Delete, RemoveDevice), Ui.Command("Virtual boards", Glyph.Network, EditBoards)),
+                Ui.Group("Topology exchange", Ui.Command("Import virtual topology", Glyph.Open, ImportTopology), Ui.Command("Export virtual topology", Glyph.Save, ExportTopology)),
                 Ui.Group("Model", Ui.Command("Model name", Glyph.Settings, EditModelName), Ui.Command("Add port", Glyph.Add, AddPort), Ui.Command("Edit port", Glyph.Settings, () => EditPort(SelectedPort())), Ui.Command("Remove port", Glyph.Delete, RemovePort))
             }),
             ("Signal Chain", new[]
@@ -484,7 +485,24 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         panel.Children.Add(new TextBlock { Text = "Select installed virtual board groups. No physical SCALEXIO hardware is connected.", TextWrapping = TextWrapping.Wrap });
         var choices = SignalChainProject.BoardTypes.Select(t => new CheckBox { Content = t, IsChecked = Chain.InstalledBoards.Contains(t), Margin = new Thickness(4) }).ToArray();
         foreach (var choice in choices) panel.Children.Add(choice);
-        EditDialog("Virtual hardware topology", panel, () => { Chain.InstalledBoards = choices.Where(x => x.IsChecked == true).Select(x => (string)x.Content).ToList(); Rebuild(); });
+        var strict = new CheckBox { Content = "Enforce compiled CAN input and output routes", IsChecked = Chain.StrictCanOutputRoutes, Margin = new Thickness(4) };
+        panel.Children.Add(strict);
+        panel.Children.Add(new TextBlock { Text = "New blank applications enforce routes; legacy ACC templates keep their existing simulated restbus behavior until enabled.", TextWrapping = TextWrapping.Wrap });
+        EditDialog("Virtual hardware topology", panel, () => { Chain.InstalledBoards = choices.Where(x => x.IsChecked == true).Select(x => (string)x.Content).ToList(); Chain.StrictCanOutputRoutes = strict.IsChecked == true; Rebuild(); });
+    }
+    void ImportTopology()
+    {
+        EnsureEdit();
+        var d = new Microsoft.Win32.OpenFileDialog { Filter = "Global Scalar virtual topology (*.gshil-topology.json)|*.gshil-topology.json", CheckFileExists = true };
+        if (d.ShowDialog() != true) return;
+        if (new System.IO.FileInfo(d.FileName).Length > 65536) throw new InvalidOperationException("Topology file is too large.");
+        Chain.ImportVirtualTopology(System.IO.File.ReadAllText(d.FileName)); Rebuild();
+        vm!.Log("Native virtual topology imported. Review conflicts and rebuild; no physical hardware was scanned.");
+    }
+    void ExportTopology()
+    {
+        var d = new Microsoft.Win32.SaveFileDialog { Filter = "Global Scalar virtual topology (*.gshil-topology.json)|*.gshil-topology.json", FileName = "VirtualRack.gshil-topology.json" };
+        if (d.ShowDialog() == true) System.IO.File.WriteAllText(d.FileName, Chain.ExportVirtualTopology());
     }
     void EditModelName()
     {

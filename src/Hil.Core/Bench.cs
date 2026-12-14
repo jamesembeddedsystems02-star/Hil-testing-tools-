@@ -15,6 +15,8 @@ public sealed class Bench
     // Null denotes a standalone test bench without an installed application. A
     // loaded desktop application restricts CAN writes to its connected input ports.
     HashSet<string>? applicationCanInputs;
+    HashSet<string>? applicationCanOutputs;
+    public IReadOnlyCollection<string> LoadedCanOutputs => applicationCanOutputs?.ToArray() ?? Array.Empty<string>();
     public bool HasLoadedApplication => applicationCanInputs != null;
     public IReadOnlyCollection<string> LoadedCanInputs =>
         applicationCanInputs?.ToArray() ?? Array.Empty<string>();
@@ -32,11 +34,15 @@ public sealed class Bench
             .ToDictionary(p => p.Name, StringComparer.Ordinal);
         var connectedInputs = compiled.Functions
             .Where(f => f.Direction == "In" && f.Type == "CAN" &&
-                inputPorts.ContainsKey(f.ModelPort))
+                inputPorts.ContainsKey(f.ModelPort) && (!compiled.StrictCanOutputRoutes || !string.IsNullOrWhiteSpace(f.DevicePin)))
             .Select(f => inputPorts[f.ModelPort].Variable)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         IoRack.Compile(compiled, Variables);
         applicationCanInputs = connectedInputs;
+        applicationCanOutputs = compiled.StrictCanOutputRoutes ? compiled.Functions
+            .Where(f => f.Direction == "Out" && f.Type == "CAN" && !string.IsNullOrWhiteSpace(f.DevicePin))
+            .Select(f => compiled.Ports.FirstOrDefault(p => p.Name == f.ModelPort && p.Direction == "Out"))
+            .OfType<ModelPort>().Select(p => p.Variable).ToHashSet(StringComparer.OrdinalIgnoreCase) : null;
         LoadObserverTasks(new VirtualTaskSchedule(compiled.ObserverTasks));
         ApplicationName = compiled.ApplicationName;
         Reset();
@@ -44,7 +50,7 @@ public sealed class Bench
     }
 
     /// <summary>Project changes invalidate the old loaded application.</summary>
-    public void UnloadApplication() { applicationCanInputs = null; IoRack.Unload(); }
+    public void UnloadApplication() { applicationCanInputs = null; applicationCanOutputs = null; IoRack.Unload(); }
     public void LoadObserverTasks(VirtualTaskSchedule schedule)
     {
         ObserverTasks = schedule ?? throw new ArgumentNullException(nameof(schedule));
@@ -147,7 +153,7 @@ public sealed class Bench
         {
             HashSet<string>? suppressed = Scenario.FaultActive(ScenarioDefinition.RadarMessageLoss, t)
                 ? new HashSet<string>(radarMessages, StringComparer.Ordinal) : null;
-            Bus.Process(t, Variables, suppressed, Simulation.StepSeconds, applicationCanInputs);
+            Bus.Process(t, Variables, suppressed, Simulation.StepSeconds, applicationCanInputs, applicationCanOutputs);
         }
         if (radarMessages.Count == 0) Model.RadarValid = SensorValid;
         IoRack.ApplyInputs();

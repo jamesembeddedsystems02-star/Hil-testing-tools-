@@ -567,6 +567,25 @@ public static partial class VirtualTestSuite
             return (connected && immutableRuntime && isolated,
                 $"loaded={connected}; snapshot={immutableRuntime}; disconnected={isolated}; inputPaths={separate.LoadedCanInputs.Count}");
         });
+        Test("CFG-ROUTE-005", "Strict application gates CAN model output routes and preserves the build snapshot", () =>
+        {
+            var config = SignalChainProject.Blank("Strict output");
+            var b = new Bench(); config.InstalledBoards.Add("CAN");
+            config.PutDevice(null, "ECU", ["CAN_H","CAN_L"]);
+            config.PutPort(null, new ModelPort { Name="SetSpeedOut", Direction="Out", Variable="ACC/SetSpeed" }, b.Variables);
+            bool build1 = b.LoadApplication(config).Success;
+            b.Variables.Write("ACC/SetSpeed",130); b.Step();
+            double Decode() => CanCodec.Decode(b.Bus.LatestFrame("ACC_Status")!.Data, b.Bus.ResolveSignal("ACC_Status/ACC_SetSpeed")!);
+            bool disconnected = Decode()==0;
+            config.Functions.Add(new FunctionBlock { Name="Status", Type="CAN", Direction="Out", Resource="VCAN 1", DevicePin="ECU/CAN_H", ModelPort="SetSpeedOut" });
+            b.Run(.1); bool unchanged = Decode()==0;
+            bool build2 = b.LoadApplication(config).Success;
+            b.Variables.Write("ACC/SetSpeed",130); b.Step(); bool connected = Decode()==130 && b.LoadedCanOutputs.Contains("ACC/SetSpeed");
+            var topo = SignalChainProject.Blank("Topology"); topo.ImportVirtualTopology(config.ExportVirtualTopology());
+            bool roundTrip = topo.InstalledBoards.SequenceEqual(config.InstalledBoards);
+            bool rejected = false; try { topo.ImportVirtualTopology("{\"Format\":\"other\",\"Version\":1,\"Boards\":[]}"); } catch (InvalidDataException) { rejected = true; }
+            return (build1 && build2 && disconnected && unchanged && connected && roundTrip && rejected, $"disconnected={disconnected}; immutable={unchanged}; connected={connected}; topology={roundTrip}; rejected={rejected}");
+        });
         Test("AUT-LIVE-001", "Online and offline radar timeout verdicts agree; shared measurement captures transitions", () =>
         {
             var b = new Bench(); var config = SignalChainProject.Default();

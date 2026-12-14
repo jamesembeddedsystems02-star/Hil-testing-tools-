@@ -1,0 +1,30 @@
+# Official dSPACE public repository reference baseline
+
+Build 47 integration uses independently implemented virtual hardware. The following public dSPACE repositories were inspected as workflow and interface references. Their repository metadata identifies Apache-2.0 licenses. No third-party source has been copied or linked into this change. A future dependency must have its own license/NOTICE and compatibility review.
+
+| Repository / pinned revision | Reference workflow | Native implementation / pending gap |
+|---|---|---|
+| [ConfigurationDeskBusManagerMCP](https://github.com/dspace-group/ConfigurationDeskBusManagerMCP/tree/58fa4bc7c0c8e1e5891835391b8c6eabb3901ea3) | Create/open/backup project, add/activate applications, hardware topology, model ports, working views, conflict checks, build and deployment, matrices | Blank projects, one active application, selectable virtual board groups, connector/port edit, native topology interchange; processing units, executable model loading, full matrix management pending |
+| [ControlDeskMCP](https://github.com/dspace-group/ControlDeskMCP/tree/49e3561b7162d1a20b2c1e9ce8b7d742b863501c) | Experiment lifecycle, variables, instruments, layouts, recorder, calibration and bus operations | Existing measurement workspace; experiment hierarchy, XCP and full bus navigation pending |
+| [ModelDeskMCP](https://github.com/dspace-group/ModelDeskMCP/tree/cd9125ca6d408f9ab604af0ee0c0a28b247dbb1b) | Parameter sets, road and traffic scenarios, scene assets, test and capture comparison | Native scenario editor; road network and standards interoperability pending |
+| [VeosMCP](https://github.com/dspace-group/VeosMCP/tree/50611342188354e9bdc926f46af9dae21fbad95b) | Simulator lifecycle, status and logs | Local Bench lifecycle; multi-rate runtime pending |
+| [SystemDeskMCP](https://github.com/dspace-group/SystemDeskMCP/tree/4aced107a4c342a5357c1cef143f1efd8cc13eba) | AUTOSAR import and validation, compositions, V-ECU setup, FMU export | Pending; virtual observer domains are not executable AUTOSAR V-ECUs |
+| [TestAutomationSDKMCP](https://github.com/dspace-group/TestAutomationSDKMCP/tree/b74e70e86a1535d88b763c6b4a0357ba7773c7c0) | Search SDK documentation for test authoring and execution | Native AutomationDesk runner; reusable libraries and standardized adapters pending |
+| [AURELIONManagerMCP](https://github.com/dspace-group/AURELIONManagerMCP/tree/72684c3edb4902b4269fc7cf0965d3cd2c4db050) | Sensor-realistic simulation management | Native illustrative 3D view; sensor rendering pending |
+| [veos-cosim-client](https://github.com/dspace-group/veos-cosim-client/tree/4f9dd3356efb074857253d0d4af1d56b572391bc) | C++ co-simulation client API | Reference for future co-simulation adapter; not a standalone VEOS runtime |
+
+## ConfigurationDesk reference acceptance flow
+
+The official tool reference documents project root, project creation/open/backup, application selection, hardware topology, model topology and port connections, working views/conflicts, application build/download, and communication matrix import. See [official grouped tools](https://github.com/dspace-group/ConfigurationDeskBusManagerMCP/tree/58fa4bc7c0c8e1e5891835391b8c6eabb3901ea3/docs/tools).
+
+Native virtual workflow: New Project > Blank virtual rack > Project Manager > New application or select active > Virtual boards > Add device and pins > Add typed model ports > Signal Chain > Add function block and assign connections > Check conflicts > Build and load > Measurement > Automation. Save as .gshil. Import/export virtual board inventory as .gshil-topology.json (not .htfx). An application is a single selectable virtual configuration, not a multi-processor executable. Strict compiled CAN routing is enabled by default for blank applications; legacy sample configurations retain their former restbus behavior unless the operator enables strict mode.
+
+## Format boundaries
+
+The official references identify .htfx hardware topology and .arxml, .dbc and .ldf communication matrices. The current native virtual topology interchange is explicitly NOT .htfx. The existing DBC subset is executable and LDF is preview-only; ARXML and proprietary dSPACE project/application formats are not supported. Do not rename native JSON to a proprietary extension or claim interoperability without an actual round-trip against the vendor product.
+
+The MCP servers wrap installed products and their interfaces. ConfigurationDesk, ControlDesk, SystemDesk and ModelDesk need the relevant installed/licensed product; VEOS and AURELION require their respective runtimes. This virtual tool must not depend on those installations. No copying of proprietary UI resources or vendor binaries. Maintain an independently branded interface and test every operation against its native runtime.
+
+## Release gate
+
+One integrated release candidate. Validate original regressions, new feature regressions, Windows GUI workflows and native format round trips; report gaps explicitly and close only tickets with completed acceptance criteria. No intermediate release marker for partial changes.

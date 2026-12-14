@@ -312,7 +312,7 @@ public sealed class VirtualCanBus
     /// the latest bus input before its next integration step. A zero window processes t only.
     /// </summary>
     public void Process(double t, VariableRegistry variables, ISet<string>? suppressed = null, double windowSeconds = 0,
-        IReadOnlySet<string>? loadedCanInputs = null)
+        IReadOnlySet<string>? loadedCanInputs = null, IReadOnlySet<string>? loadedCanOutputs = null)
     {
         MappingFault = null;
         if (!Enabled) return;
@@ -329,7 +329,8 @@ public sealed class VirtualCanBus
             // null and retain direct mapping behavior for protocol unit tests.
             .Where(x => x.Signal is not null &&
                 (x.Map.Direction != MappingDirection.BusToModel ||
-                 loadedCanInputs is null || loadedCanInputs.Contains(x.Map.Variable)))
+                 loadedCanInputs is null || loadedCanInputs.Contains(x.Map.Variable)) &&
+                (x.Map.Direction != MappingDirection.ModelToBus || loadedCanOutputs is null || loadedCanOutputs.Contains(x.Map.Variable)))
             .ToLookup(x => SignalKey(x.Signal!));
         if (replay is { } playback)
         {

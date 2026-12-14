@@ -122,6 +122,28 @@ public sealed class SignalChainProject
         foreach (var f in Functions.Where(f => f.ModelPort == old.Name)) f.ModelPort = next.Name;
         Ports[i] = next;
     }
+    // Graphical wiring and keyboard/context-menu wiring share this checked operation.
+    public void WireModelPort(FunctionBlock function, ModelPort port, VariableRegistry registry)
+    {
+        if (!Functions.Contains(function) || !Ports.Contains(port)) throw new ArgumentException("Select elements from the active application.");
+        if (port.Direction != function.Direction) throw new ArgumentException("Function and model port directions must match.");
+        if (!registry.TryGet(port.Variable, out var variable) || (port.Direction == "In" && !variable.Writable))
+            throw new ArgumentException("The model variable does not support the requested direction.");
+        if (function.Type != "CAN" && port.Variable.StartsWith("IO/", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("A rack channel cannot connect to its own I/O variables.");
+        if (port.Direction == "In" && Functions.Any(f => !ReferenceEquals(f, function) && f.Direction == "In" &&
+            Ports.Any(p => p.Name == f.ModelPort && p.Variable.Equals(port.Variable, StringComparison.OrdinalIgnoreCase))))
+            throw new ArgumentException("This input already has a source; disconnect it first.");
+        function.ModelPort = port.Name;
+    }
+    public void WireDevicePin(FunctionBlock function, string path)
+    {
+        if (!Functions.Contains(function) || !Devices.Any(d => d.Pins.Any(p => d.Name + "/" + p == path)))
+            throw new ArgumentException("Select an existing external device pin and function from this application.");
+        if (Functions.Any(f => !ReferenceEquals(f, function) && f.DevicePin == path && (f.Type != "CAN" || function.Type != "CAN")))
+            throw new ArgumentException("This pin is already wired; disconnect the existing non-CAN connection first.");
+        function.DevicePin = path;
+    }
     public void RemovePort(ModelPort port)
     {
         foreach (var f in Functions.Where(f => f.ModelPort == port.Name)) f.ModelPort = "";
@@ -208,6 +230,8 @@ public sealed class SignalChainProject
             !string.IsNullOrWhiteSpace(f.DevicePin)).Select(f => Ports.FirstOrDefault(p => p.Name == f.ModelPort))
             .Where(p => p is not null).GroupBy(p => p!.Variable, StringComparer.OrdinalIgnoreCase))
             if (group.Count() > 1) c.Add(new("Error", group.Key, "Several virtual input routes drive the same model variable."));
+        foreach (var g in Functions.Where(f => !string.IsNullOrWhiteSpace(f.DevicePin)).GroupBy(f => f.DevicePin).Where(g => g.Count() > 1))
+            if (!g.All(f => f.Type == "CAN")) c.Add(new("Error", g.Key, "External pin is wired to multiple non-CAN or mixed functions."));
         foreach (var p in Ports)
         {
             var drivers = Functions.Where(f => f.ModelPort == p.Name).ToList();

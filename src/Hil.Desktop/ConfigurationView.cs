@@ -75,7 +75,7 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
                 Ui.Group("Model interface",
                     Ui.Command("Add model port", Glyph.Add, AddPort)),
                 Ui.Group("Application",
-                    Ui.Command("Default application", Glyph.Reset, () => { vm!.Project.Configuration = SignalChainProject.Default(); LoadTaskEditor(); Rebuild(); }))
+                    Ui.Command("Default application", Glyph.Reset, () => { EnsureEdit(); var previousName = Chain.ApplicationName; vm!.Project.Configuration = SignalChainProject.Default(); Chain.ApplicationName = previousName; LoadTaskEditor(); Rebuild(); }))
             }),
             // The five official ConfigurationDesk Getting Started chapters, mapped to
             // actionable controls on our independently developed virtual platform.
@@ -315,19 +315,24 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         foreach (var f in Chain.Functions)
         {
             var port = Chain.Ports.FirstOrDefault(p => p.Name == f.ModelPort);
-            Box(colDevice, y, w, h, f.DevicePin.Length > 0 ? f.DevicePin.Replace("/", "\n") : "(not wired)", "#ECEFF1", "#78909C", false);
+            Box(colDevice, y, w, h, f.DevicePin.Length > 0 ? f.DevicePin.Replace("/", "\n") : "(not wired)", "#ECEFF1", "#78909C", false, f.DevicePin.Length > 0 ? new PinSource(f.DevicePin) : null);
             Box(colFunction, y, w, h, $"{f.Name}\n{f.Type} · {f.Direction} · {(f.Resource.Length > 0 ? f.Resource : "no resource")}", "#DCE8F5", ReferenceEquals(functions.SelectedItem, f) ? "#0B5CAD" : "#1565C0", bad.Contains(f.Name), f);
             if (port != null)
-                Box(colPort, y, w, h, $"{port.Name}\n{port.Direction} · {port.DataType} → {port.Variable}", port.Direction == "In" ? "#E8F5E9" : "#FFF3E0", port.Direction == "In" ? "#2E7D32" : "#EF6C00", bad.Contains(port.Name));
+                Box(colPort, y, w, h, $"{port.Name}\n{port.Direction} · {port.DataType} → {port.Variable}", port.Direction == "In" ? "#E8F5E9" : "#FFF3E0", port.Direction == "In" ? "#2E7D32" : "#EF6C00", bad.Contains(port.Name), port);
             else Box(colPort, y, w, h, "(no model port)", "#FAFAFA", "#B0BEC5", false);
             bool input = f.Direction == "In";
-            Arrow(colDevice + w, y + h / 2, colFunction, y + h / 2, input);
-            Arrow(colFunction + w, y + h / 2, colPort, y + h / 2, input);
+            if (f.DevicePin.Length > 0) Arrow(colDevice + w, y + h / 2, colFunction, y + h / 2, input);
+            if (port is not null) Arrow(colFunction + w, y + h / 2, colPort, y + h / 2, input);
             y += rowGap;
         }
         foreach (var p in Chain.Ports.Where(p => Chain.Functions.All(f => f.ModelPort != p.Name)))
         {
-            Box(colPort, y, w, h, $"{p.Name}\n{p.Direction} · {p.DataType} (unconnected)", "#FAFAFA", "#90A4AE", bad.Contains(p.Name));
+            Box(colPort, y, w, h, $"{p.Name}\n{p.Direction} · {p.DataType} (unconnected)", "#FAFAFA", "#90A4AE", bad.Contains(p.Name), p);
+            y += rowGap;
+        }
+        foreach (var pin in Chain.Devices.SelectMany(d => d.Pins.Select(p => d.Name + "/" + p)).Where(p => Chain.Functions.All(f => f.DevicePin != p)))
+        {
+            Box(colDevice, y, w, h, pin.Replace("/", "\n") + "\n(unconnected)", "#FAFAFA", "#90A4AE", false, new PinSource(pin));
             y += rowGap;
         }
         diagram.Width = colPort + w + 30;
@@ -348,8 +353,66 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
             BorderThickness = new Thickness(error ? 2.5 : 1.2), CornerRadius = new CornerRadius(3), Tag = tag,
             Child = new TextBlock { Text = text, FontSize = 11, Margin = new Thickness(6, 4, 6, 4), TextWrapping = TextWrapping.Wrap }
         };
-        if (tag is FunctionBlock f) { b.Cursor = System.Windows.Input.Cursors.Hand; b.MouseLeftButtonDown += (_, _) => functions.SelectedItem = f; }
+        if (tag is FunctionBlock f)
+        {
+            b.Cursor = System.Windows.Input.Cursors.Hand;
+            b.AllowDrop = true;
+            b.ToolTip = "Drop a model port or external pin here. Right-click for connect/disconnect commands.";
+            b.MouseLeftButtonDown += (_, _) => functions.SelectedItem = f;
+            b.DragOver += (_, e) => { e.Effects = !vm!.IsRunning && (e.Data.GetDataPresent(PortDrag) || e.Data.GetDataPresent(PinDrag)) ? DragDropEffects.Link : DragDropEffects.None; e.Handled = true; };
+            b.Drop += (_, e) =>
+            {
+                e.Handled = true; e.Effects = DragDropEffects.None;
+                Ui.Safe(() =>
+                {
+                    if (e.Data.GetDataPresent(PortDrag) && e.Data.GetData(PortDrag) is string portName)
+                        WirePort(f, Chain.Ports.Single(p => p.Name == portName));
+                    else if (e.Data.GetDataPresent(PinDrag) && e.Data.GetData(PinDrag) is string pinPath)
+                        WirePin(f, pinPath);
+                    else return;
+                    e.Effects = DragDropEffects.Link;
+                });
+            };
+            b.ContextMenu = Menu(("Connect model port…", () => ChoosePort(f)), ("Connect external pin…", () => ChoosePin(f)),
+                ("Disconnect model port", () => { EnsureEdit(); f.ModelPort = ""; Rebuild(); }),
+                ("Disconnect external pin", () => { EnsureEdit(); f.DevicePin = ""; Rebuild(); }));
+        }
+        else if (tag is ModelPort port) MakeDragSource(b, PortDrag, port.Name);
+        else if (tag is PinSource pin) MakeDragSource(b, PinDrag, pin.Path);
         Canvas.SetLeft(b, x); Canvas.SetTop(b, y); diagram.Children.Add(b);
+    }
+
+    const string PortDrag = "GlobalScalar.ModelPort", PinDrag = "GlobalScalar.DevicePin";
+    sealed record PinSource(string Path);
+    void MakeDragSource(Border element, string format, string value)
+    {
+        element.Cursor = System.Windows.Input.Cursors.Hand;
+        element.ToolTip = "Drag onto a function block to connect.";
+        Point origin = default; bool armed = false;
+        element.PreviewMouseLeftButtonDown += (_, e) => { origin = e.GetPosition(element); armed = true; };
+        element.PreviewMouseLeftButtonUp += (_, _) => armed = false;
+        element.PreviewMouseMove += (_, e) =>
+        {
+            if (!armed || e.LeftButton != System.Windows.Input.MouseButtonState.Pressed) { armed = false; return; }
+            var p = e.GetPosition(element);
+            if (Math.Abs(p.X - origin.X) < SystemParameters.MinimumHorizontalDragDistance && Math.Abs(p.Y - origin.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+            armed = false;
+            Ui.Safe(() => { EnsureEdit(); DragDrop.DoDragDrop(element, new DataObject(format, value), DragDropEffects.Link); });
+        };
+    }
+    void WirePort(FunctionBlock function, ModelPort port) { EnsureEdit(); Chain.WireModelPort(function, port, vm!.Bench.Variables); Rebuild(); vm.Log($"Connected {function.Name} ↔ {port.Name}"); }
+    void WirePin(FunctionBlock function, string pin) { EnsureEdit(); Chain.WireDevicePin(function, pin); Rebuild(); vm!.Log($"Connected {function.Name} ↔ {pin}"); }
+    void ChoosePort(FunctionBlock function)
+    {
+        EnsureEdit();
+        var choice = new ComboBox { ItemsSource = Chain.Ports.Where(p => p.Direction == function.Direction).ToArray(), DisplayMemberPath = nameof(ModelPort.Name), SelectedIndex = 0 };
+        EditDialog("Connect model port", Ui.Form(("Port", choice)), () => WirePort(function, choice.SelectedItem as ModelPort ?? throw new ArgumentException("Select a compatible port.")));
+    }
+    void ChoosePin(FunctionBlock function)
+    {
+        EnsureEdit();
+        var choice = new ComboBox { ItemsSource = Chain.Devices.SelectMany(d => d.Pins.Select(p => d.Name + "/" + p)).ToArray(), SelectedIndex = 0 };
+        EditDialog("Connect external pin", Ui.Form(("Pin", choice)), () => WirePin(function, choice.SelectedItem as string ?? throw new ArgumentException("Select a pin.")));
     }
 
     void Arrow(double x1, double y1, double x2, double y2, bool towardsModel)
@@ -372,6 +435,7 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
 
     void ApplyProperties()
     {
+        EnsureEdit();
         if (functions.SelectedItem is not FunctionBlock f) return;
         string name = propName.Text.Trim();
         if (name.Length == 0) throw new ArgumentException("Function block name must not be empty.");
@@ -395,6 +459,7 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
 
     void RemoveFunction()
     {
+        EnsureEdit();
         if (functions.SelectedItem is not FunctionBlock f) { vm?.Log("Select a function block in the table first."); return; }
         Chain.Functions.Remove(f);
         Rebuild();

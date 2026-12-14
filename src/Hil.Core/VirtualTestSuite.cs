@@ -51,6 +51,20 @@ public static partial class VirtualTestSuite
             bool roundTrip = reopened.Configuration.ModelName == app.ModelName && newBench.LoadApplication(reopened.Configuration).Success && newBench.IoRack.ConnectedChannelCount == 1;
             return (blank && blocked && built && roundTrip, $"blank={blank}; missing board blocked={blocked}; built={built}; multiple app round trip={roundTrip}");
         });
+        Test("CFG-WIRE-006", "Graphical route operation rejects conflicting directions, pins and second sources atomically", () =>
+        {
+            var b = new Bench(); var chain = SignalChainProject.Blank("Wiring"); chain.InstalledBoards.Add("Analog input");
+            chain.PutDevice(null, "ECU", ["A","B"]); chain.PutPort(null, new ModelPort { Name="Voltage", Direction="In", Variable="Vehicle/Input/SupplyVoltage" }, b.Variables);
+            chain.PutPort(null, new ModelPort { Name="Alias", Direction="In", Variable="Vehicle/Input/SupplyVoltage" }, b.Variables);
+            chain.PutPort(null, new ModelPort { Name="Speed", Direction="Out", Variable="Plant/EgoSpeed" }, b.Variables);
+            var a = new FunctionBlock { Name="A", Type="Voltage In", Direction="In", Resource="AI 1" }; var z = new FunctionBlock { Name="B", Type="Voltage In", Direction="In", Resource="AI 2" };
+            chain.Functions.AddRange([a,z]); chain.WireDevicePin(a,"ECU/A"); chain.WireModelPort(a,chain.Ports[0],b.Variables);
+            bool Reject(Action action) { try { action(); return false; } catch (ArgumentException) { return true; } }
+            bool rejected = Reject(() => chain.WireModelPort(a,chain.Ports[2],b.Variables)) && Reject(() => chain.WireModelPort(z,chain.Ports[1],b.Variables)) && Reject(() => chain.WireDevicePin(z,"ECU/A")) && Reject(() => chain.WireDevicePin(z,"ECU/missing"));
+            bool atomic = a.ModelPort=="Voltage" && z.ModelPort=="" && a.DevicePin=="ECU/A" && z.DevicePin=="";
+            chain.Functions.Remove(z); bool built = b.LoadApplication(chain).Success && b.IoRack.ConnectedChannelCount==1;
+            return (rejected && atomic && built, $"rejected={rejected}; atomic={atomic}; executable={built}");
+        });
         Test("SIM-001","Fixed virtual time",()=>{
             var s=new Simulation(); for(int i=0;i<500;i++)s.Step();
             return (Math.Abs(s.Current.Time-10)<1e-8,$"time={s.Current.Time:F6} s"); });

@@ -28,3 +28,7 @@ The MCP servers wrap installed products and their interfaces. ConfigurationDesk,
 ## Release gate
 
 One integrated release candidate. Validate original regressions, new feature regressions, Windows GUI workflows and native format round trips; report gaps explicitly and close only tickets with completed acceptance criteria. No intermediate release marker for partial changes.
+
+## Graphical signal-chain interaction
+
+Drag a named external pin or model port from the signal-chain canvas onto a function block. The same checked connection operation is available from the block context menu for keyboard/mouse users. A direction mismatch, duplicate input source, missing pin or mixed/non-CAN pin collision is refused without modifying the connection; existing connections can be explicitly disconnected. The canvas only draws arrows for existing mappings. This is inspired by the official model-topology and working-view tool contracts, not a proprietary format. The independent GUI end-to-end blank-project acceptance remains a separate test requirement.

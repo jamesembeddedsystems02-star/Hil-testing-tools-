@@ -54,6 +54,9 @@ internal abstract class Instrument : Border
         return spec.Type switch
         {
             "Time Plotter" => new TimePlotter(bench, spec),
+            "XY Plotter" => new SamplePlot(bench, spec, true),
+            "Index Plotter" => new SamplePlot(bench, spec, false),
+            "Multistate Display" => new MultistateDisplay(bench, spec),
             "Gauge" => new Gauge(bench, spec),
             "Slider" when writable => new SliderInstrument(bench, spec),
             "Check Button" when writable => new CheckInstrument(bench, spec),

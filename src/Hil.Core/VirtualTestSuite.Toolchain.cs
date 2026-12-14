@@ -185,6 +185,24 @@ public static partial class VirtualTestSuite
             bool unknown = Throws<KeyNotFoundException>(() => b.Variables.Read("Nope/Nothing"));
             return (written && ro && range && unknown, $"{b.Variables.All.Count} variables; write={written}; readOnly={ro}; range={range}");
         });
+        Test("REC-CAPACITY-001", "Recorder stops at exact capacity and emits evidence once", () =>
+        {
+            var b = new Bench();
+            var rec = new Recorder(b.Variables, () => b.Time, 10);
+            rec.Channels.Clear();
+            rec.Channels.AddRange(["Plant/EgoSpeed","Environment/Gap"]);
+            int finished = 0;
+            string? notice = null;
+            rec.Finished += _ => { finished++; notice = rec.StopNotice; };
+            rec.Start();
+            for (int i = 0; i < 8; i++) { b.Step(); rec.Capture(); }
+            bool stopped = !rec.IsRecording && rec.Truncated && rec.Last?.SampleCount == 3 && finished == 1 &&
+                notice == "Stopped: size limit reached" && rec.StopNotice == notice;
+            rec.Start();
+            bool rearm = rec.IsRecording && !rec.Truncated && rec.StopNotice is null;
+            rec.Stop();
+            return (stopped && rearm && finished == 2, $"bounded={stopped}; notice={notice ?? "reset"}; rearm={rearm}; finished={finished}");
+        });
         Test("REC-015", "Reset, scenario download and project apply preserve finished recording evidence", () =>
         {
             var b = new Bench();

@@ -44,13 +44,19 @@ public sealed class Recorder
     public const int MaxValues = 5_000_000;
     readonly VariableRegistry variables;
     readonly Func<double> clock;
+    readonly int maxValues;
     readonly List<double> time = new();
     List<double>[] columns = Array.Empty<List<double>>();
     Variable[] active = Array.Empty<Variable>();
     int counter;
     DateTime startUtc;
 
-    public Recorder(VariableRegistry variables, Func<double> clock) { this.variables = variables; this.clock = clock; }
+    public Recorder(VariableRegistry variables, Func<double> clock) : this(variables, clock, MaxValues) { }
+    internal Recorder(VariableRegistry variables, Func<double> clock, int maxValues)
+    {
+        if (maxValues < 2 || maxValues > MaxValues) throw new ArgumentOutOfRangeException(nameof(maxValues));
+        this.variables = variables; this.clock = clock; this.maxValues = maxValues;
+    }
 
     public static readonly string[] DefaultChannels =
     {
@@ -67,6 +73,7 @@ public sealed class Recorder
     /// <summary>Emitted once per completed capture, including stop-on-reset and capacity limits.</summary>
     public event Action<RecordingData>? Finished;
     public bool Truncated { get; private set; }
+    public string? StopNotice => Truncated && !IsRecording ? "Stopped: size limit reached" : null;
     /// <summary>Optional start trigger. While armed, only the last PreTrigger seconds are kept.</summary>
     public RecorderTrigger? Trigger { get; set; }
     /// <summary>Optional condition that completes a recording after the start trigger has fired.</summary>
@@ -124,6 +131,7 @@ public sealed class Recorder
         var pendingStart = CreateObserver(Trigger, nameof(Trigger));
         var pendingStop = CreateObserver(StopTrigger, nameof(StopTrigger));
         active = Channels.Distinct(StringComparer.OrdinalIgnoreCase).Select(p => variables[p]).ToArray();
+        if (active.Length + 1 > maxValues) throw new InvalidOperationException("Selected channels exceed the recording capacity.");
         startObserver = pendingStart;
         stopObserver = pendingStop;
         columns = active.Select(_ => new List<double>()).ToArray();
@@ -174,7 +182,7 @@ public sealed class Recorder
         bool store = force || counter % Downsample == 0 || startFired || stopping;
         if (store)
         {
-            if ((long)time.Count * (active.Length + 1) >= MaxValues)
+            if (((long)time.Count + 1) * (active.Length + 1) > maxValues)
             {
                 Truncated = true;
                 Stop(); // Do not display a still-running REC state after storage is full.

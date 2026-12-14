@@ -89,7 +89,9 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
                 Ui.Group("Measurement data",
                     Ui.Command("Show recording", Glyph.Chart, ShowRecording, "Display the selected recording with a measurement cursor"),
                     Ui.Command("Export MF4", Glyph.Export, () => ExportDialog("mf4")),
-                    Ui.Command("Export CSV", Glyph.Export, () => ExportDialog("csv")))
+                    Ui.Command("Export CSV", Glyph.Export, () => ExportDialog("csv")),
+                    Ui.Command("Remove from pool", Glyph.Delete, RemoveRecording, "Remove selected archived capture from this session; retain the MF4 evidence on disk"),
+                    Ui.Command("Open archive folder", Glyph.Open, OpenArchiveFolder))
             }),
             ("Layouting", new[]
             {
@@ -291,7 +293,7 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
             ? $"◌ Armed — {DescribeTrigger(rec.Trigger!)} (pre-trigger {Ui.Num(rec.PreTrigger)} s)"
             : rec.IsRecording
                 ? $"● Recording {rec.Channels.Count} variables · {rec.SampleCount} samples · {rec.Duration:F1} s · raster {rec.Downsample * 20} ms{(rec.StopAfter > 0 ? $" · stops after {Ui.Num(rec.StopAfter)} s" : "")}"
-                : $"Recorder idle · {CurrentRecordings.Count()} current project recording(s) — double-click one to display it";
+                : $"{rec.StopNotice ?? "Recorder idle"} · {CurrentRecordings.Count()} current project recording(s) — double-click one to display it";
         recorderStatus.Foreground = rec.IsRecording ? Ui.Fail : Ui.Muted;
     }
 
@@ -584,6 +586,34 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
         measurementData.SelectedItem = null;
     }
 
+    void RemoveRecording()
+    {
+        if (vm is null || measurementData.SelectedItem is not RecordingRow row)
+        {
+            vm?.Log("Select a recording explicitly to remove it from the pool.");
+            return;
+        }
+        if (!RemoveArchivedRow(row))
+            vm.Log("Recording not removed: no verified MF4 archive exists. Export and retain the evidence first.");
+    }
+
+    bool RemoveArchivedRow(RecordingRow row)
+    {
+        if (vm?.ArchivedMeasurementPath(row.Data) is not { } path) return false;
+        if (!recordings.Remove(row)) return false;
+        RefreshRecordingArchiveFilter();
+        BuildTree();
+        vm.Log($"Removed {row.Name} from the session pool; MF4 retained at {path}");
+        return true;
+    }
+
+    void OpenArchiveFolder()
+    {
+        string directory = WorkbenchViewModel.MeasurementArchiveDirectory();
+        Directory.CreateDirectory(directory);
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(directory) { UseShellExecute = true });
+    }
+
     void ShowRecording()
     {
         if (SelectedRow is not { } row) { vm?.Log("No recording in the Measurement Data Pool yet."); return; }
@@ -762,6 +792,12 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
                 throw new InvalidOperationException($"Archive project label {captured.Project} did not match {sourceProject}.");
             if (SelectedRow is not null)
                 throw new InvalidOperationException("An archived recording was selected implicitly for export.");
+            string archive = vm.ArchivedMeasurementPath(captured.Data)
+                ?? throw new InvalidOperationException("Completed capture has no persisted MF4 archive.");
+            measurementData.SelectedItem = captured;
+            RemoveRecording();
+            if (recordings.Contains(captured) || measurementData.Items.Contains(captured) || !File.Exists(archive))
+                throw new InvalidOperationException("Removing a session row did not preserve the archived MF4 evidence.");
         }
         finally { showPreviousRecordings.IsChecked = false; }
     }

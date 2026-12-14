@@ -696,6 +696,62 @@ public static partial class VirtualTestSuite
             return (invalid && run.Tasks[0].Jobs == 0 && run.LastCompletionUs == 0,
                 $"invalid={invalid}; excluded endpoint={run.Tasks[0].Jobs == 0}");
         });
+        Test("PLOT-TRIG-001", "Display captures a 40 ms pulse, one second pre-trigger, single-shot hold independent of recorder", () =>
+        {
+            var b = new Bench();
+            var plot = new VirtualPlotBuffer(b.Variables, ["ACC/SetSpeed"], 20,
+                new("ACC/SetSpeed", ">=", 100, RecorderTriggerMode.Rising, 1));
+            b.Variables.Write("ACC/SetSpeed", 80);
+            plot.Sample(b.Time);
+            b.Recorder.Channels.Clear(); b.Recorder.Channels.Add("ACC/SetSpeed");
+            b.Recorder.Start();
+            for (int i = 1; i <= 650; i++)
+            {
+                if (i == 101 || i == 601) b.Variables.Write("ACC/SetSpeed", 120);
+                if (i == 103 || i == 603) b.Variables.Write("ACC/SetSpeed", 80);
+                b.Step(); plot.Sample(b.Time);
+            }
+            bool independent = b.Recorder.IsRecording && b.Recorder.SampleCount == 651;
+            var captured = b.Recorder.Stop();
+            bool pass = plot.Frozen && Math.Abs(plot.TriggerTime!.Value - 2.02) < 1e-8 &&
+                Math.Abs(plot.Points[0].T - 1.02) < 1e-8 && plot.Points.Count(p => p.V[0] > 100) == 2 &&
+                independent && captured.SampleCount == 651;
+            return (pass, $"trigger={plot.TriggerTime:F2}; pre={plot.Points[0].T:F2}; pulse samples={plot.Points.Count(p => p.V[0] > 100)}; recorder independent={independent}");
+        });
+        Test("PLOT-TRIG-002", "Repeat mode catches off-raster edges and re-arms after completed sweep", () =>
+        {
+            var b = new Bench();
+            var plot = new VirtualPlotBuffer(b.Variables, ["ACC/SetSpeed"], 500,
+                new("ACC/SetSpeed", ">=", 100, RecorderTriggerMode.Rising, 1, true));
+            b.Variables.Write("ACC/SetSpeed", 80); plot.Sample(0);
+            for (int i = 1; i <= 1150; i++)
+            {
+                if (i == 101 || i == 601) b.Variables.Write("ACC/SetSpeed", 120);
+                if (i == 103 || i == 603) b.Variables.Write("ACC/SetSpeed", 80);
+                b.Step(); plot.Sample(b.Time);
+            }
+            bool pass = plot.Frozen && Math.Abs(plot.TriggerTime!.Value - 12.02) < 1e-8 &&
+                plot.Points.Any(p => Math.Abs(p.T - 12.02) < 1e-8 && p.V[0] == 120) &&
+                plot.Points.Count < 30 && !b.Recorder.IsRecording && b.Recorder.Last is null;
+            plot.Reset(); plot.Sample(b.Time);
+            return (pass && plot.TriggerTime is null && !plot.Frozen,
+                $"repeat latest captured={pass}; reset armed={plot.TriggerTime is null}");
+        });
+        Test("PLOT-TRIG-003", "Display falling/level trigger and project settings round trip", () =>
+        {
+            var b = new Bench(); b.Variables.Write("ACC/SetSpeed", 120);
+            var settings = new PlotTriggerSettings("ACC/SetSpeed", ">=", 100, RecorderTriggerMode.Falling, 1, true);
+            var falling = new VirtualPlotBuffer(b.Variables, ["ACC/SetSpeed"], 100, settings);
+            var level = new VirtualPlotBuffer(b.Variables, ["ACC/SetSpeed"], 100, settings with { Mode = RecorderTriggerMode.Level });
+            falling.Sample(0); level.Sample(0);
+            b.Variables.Write("ACC/SetSpeed", 80); b.Step(); falling.Sample(b.Time);
+            var project = new HilProject();
+            project.Layout.Add(new("Time Plotter", ["ACC/SetSpeed"], PlotRasterMs: 100, PlotTrigger: settings));
+            var saved = HilProject.FromJson(project.ToJson()).Layout.Last();
+            bool pass = level.TriggerTime == 0 && Math.Abs(falling.TriggerTime!.Value - .02) < 1e-8 &&
+                saved.PlotRasterMs == 100 && saved.PlotTrigger == settings;
+            return (pass, $"level={level.TriggerTime}; falling={falling.TriggerTime}; round trip={saved.PlotTrigger == settings}");
+        });
         Test("IO-LAB-001", "Compiled analog input scales virtual voltage and models faults and recovery", () =>
         {
             var b = new Bench(); var c = SignalChainProject.Default();

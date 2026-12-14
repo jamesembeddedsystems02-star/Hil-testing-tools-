@@ -92,8 +92,7 @@ public sealed class Bench
         }
         if (radarMessages.Count == 0) Model.RadarValid = SensorValid;
         var sample = Model.Step();
-        Events.Append((long)Math.Round(Model.Current.Time / Simulation.StepSeconds), Model.Current.Time,
-            "Platform", "ModelStep", "Simulation/Time", Model.Current.Time);
+        Events.ObserveModelStep((long)Math.Round(Model.Current.Time / Simulation.StepSeconds), Model.Current.Time);
         Recorder.Capture();
         Stepped?.Invoke();
         return sample;

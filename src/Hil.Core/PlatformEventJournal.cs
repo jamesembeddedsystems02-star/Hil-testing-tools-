@@ -8,6 +8,9 @@ namespace Hil.Core;
 public sealed record PlatformEvent(long Sequence, long StepIndex, double VirtualTime,
     string Source, string Kind, string Path, double? Value = null);
 
+/// <summary>Latest completed model step; kept separately from event evidence.</summary>
+public sealed record PlatformStepStatus(long StepIndex, double VirtualTime);
+
 /// <summary>Bounded, deterministic, single-thread-owned event history for cross-tool correlation.</summary>
 public sealed class PlatformEventJournal
 {
@@ -16,6 +19,7 @@ public sealed class PlatformEventJournal
     long lastStepIndex;
     double lastTime;
     public int Capacity { get; }
+    public PlatformStepStatus? LastModelStep { get; private set; }
     public long DroppedCount => sequence - entries.Count;
     public IReadOnlyList<PlatformEvent> Entries => entries.ToArray();
 
@@ -25,18 +29,33 @@ public sealed class PlatformEventJournal
         Capacity = capacity;
     }
 
-    public void Reset() { entries.Clear(); sequence = 0; lastStepIndex = 0; lastTime = 0; }
+    public void Reset() { entries.Clear(); sequence = 0; lastStepIndex = 0; lastTime = 0; LastModelStep = null; }
+
+    internal void ObserveModelStep(long step, double time)
+    {
+        ValidateClock(step, time);
+        LastModelStep = new(step, time);
+        lastTime = time;
+        lastStepIndex = step;
+    }
+
+    void ValidateClock(long step, double time)
+    {
+        if (step < 0 || !double.IsFinite(time) || time < 0)
+            throw new ArgumentOutOfRangeException(nameof(time), "Virtual event indices and times must be finite and nonnegative.");
+        if (time < lastTime || step < lastStepIndex)
+            throw new InvalidOperationException("Virtual event time or step cannot move backwards; reset the journal first.");
+    }
 
     public PlatformEvent Append(long step, double time, string source, string kind, string path, double? value = null)
     {
-        if (step < 0 || !double.IsFinite(time) || time < 0 || (value.HasValue && !double.IsFinite(value.Value)))
+        if (value.HasValue && !double.IsFinite(value.Value))
             throw new ArgumentOutOfRangeException(nameof(time), "Virtual event indices and values must be finite and nonnegative where applicable.");
         ArgumentException.ThrowIfNullOrWhiteSpace(source);
         ArgumentException.ThrowIfNullOrWhiteSpace(kind);
         ArgumentNullException.ThrowIfNull(path);
         // O(1) ordering validation regardless of journal capacity or run duration.
-        if (sequence > 0 && (time < lastTime || step < lastStepIndex))
-            throw new InvalidOperationException("Virtual event time or step cannot move backwards; reset the journal first.");
+        ValidateClock(step, time);
         var item = new PlatformEvent(++sequence, step, time, source, kind, path, value);
         if (entries.Count == Capacity) entries.Dequeue();
         entries.Enqueue(item);

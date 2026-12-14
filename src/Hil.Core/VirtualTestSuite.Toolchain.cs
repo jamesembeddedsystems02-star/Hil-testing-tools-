@@ -33,11 +33,28 @@ public static partial class VirtualTestSuite
         {
             var b = new Bench();
             b.Run(1);
-            var events = b.Events.Entries;
-            bool ok = events.Count == 50 && Math.Abs(b.Time - 1) < 1e-8
-                && events.Select((e, i) => e.Sequence == i + 1 && e.StepIndex == i + 1
-                    && Math.Abs(e.VirtualTime - (i + 1) * Simulation.StepSeconds) < 1e-8).All(x => x);
-            return (ok, $"events={events.Count}; virtual time={F(b.Time)}");
+            var status = b.Events.LastModelStep;
+            bool ok = b.Events.Entries.Count == 0 && b.Events.DroppedCount == 0 &&
+                status is { StepIndex: 50 } && Math.Abs(status.VirtualTime - 1) < 1e-8;
+            return (ok, $"evidence events={b.Events.Entries.Count}; last step={status}");
+        });
+        Test("INT-010", "Early CAN timeout and recovery evidence survives long nominal runs", () =>
+        {
+            var b = new Bench();
+            b.Run(0.1);
+            b.Bus.DisabledMessages.Add("RDR_Object");
+            b.Run(0.8);
+            b.Bus.DisabledMessages.Clear();
+            b.Run(0.1);
+            var early = b.Events.Entries.Where(e => e.Source == "VirtualCanBus").ToArray();
+            b.Run(250);
+            var retained = b.Events.Entries.Where(e => e.Source == "VirtualCanBus").ToArray();
+            bool ok = early.Select(e => e.Kind).SequenceEqual(new[] { "CanRxTimeout", "CanRxRecovered" })
+                && early.Select(e => e.Value).SequenceEqual(new double?[] { 0, 1 })
+                && early.All(e => e.Path == Bench.RadarValidityInput && e.VirtualTime < 1)
+                && retained.SequenceEqual(early) && b.Events.DroppedCount == 0
+                && b.Events.LastModelStep is { StepIndex: 12550, VirtualTime: 251 };
+            return (ok, $"{string.Join(", ", retained.Select(e => $"{e.Kind}@{F(e.VirtualTime)}s"))}; last step={b.Events.LastModelStep}");
         });
         Test("INT-003", "Bus timeouts, recovered input and fresh changes are journaled without flooding", () =>
         {
@@ -74,10 +91,12 @@ public static partial class VirtualTestSuite
         });
         Test("INT-005", "Reset and replay produce identical virtual event history", () =>
         {
-            var b = new Bench(); b.Run(2);
+            var b = new Bench();
+            void Replay() { b.Run(0.1); b.Bus.DisabledMessages.Add("RDR_Object"); b.Run(0.5); b.Bus.DisabledMessages.Clear(); b.Run(1.4); }
+            Replay();
             string first = b.Events.ToJson();
-            b.Reset(); b.Run(2);
-            return (first == b.Events.ToJson(), $"replay event count={b.Events.Entries.Count}");
+            b.Reset(); Replay();
+            return (b.Events.Entries.Count == 2 && first == b.Events.ToJson(), $"replay event count={b.Events.Entries.Count}");
         });
         Test("INT-008", "Event journal CSV escaping and JSON serialization", () =>
         {

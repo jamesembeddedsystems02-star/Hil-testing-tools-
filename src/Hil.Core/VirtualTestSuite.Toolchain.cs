@@ -731,11 +731,12 @@ public static partial class VirtualTestSuite
                 b.Step(); plot.Sample(b.Time);
             }
             bool pass = plot.Frozen && Math.Abs(plot.TriggerTime!.Value - 12.02) < 1e-8 &&
-                plot.Points.Any(p => Math.Abs(p.T - 12.02) < 1e-8 && p.V[0] == 120) &&
+                plot.Points.Any(p => Math.Abs(p.T - 12.02) < 1e-8 && Math.Abs(p.V[0] - 120) < 1e-8) &&
                 plot.Points.Count < 30 && !b.Recorder.IsRecording && b.Recorder.Last is null;
+            string evidence = $"latest={plot.TriggerTime:F2}; frozen={plot.Frozen}; samples={plot.Points.Count}; pulse={plot.Points.Any(p => Math.Abs(p.T - 12.02) < 1e-8 && Math.Abs(p.V[0] - 120) < 1e-8)}; recorder idle={!b.Recorder.IsRecording && b.Recorder.Last is null}";
             plot.Reset(); plot.Sample(b.Time);
             return (pass && plot.TriggerTime is null && !plot.Frozen,
-                $"repeat latest captured={pass}; reset armed={plot.TriggerTime is null}");
+                $"{evidence}; reset armed={plot.TriggerTime is null}");
         });
         Test("PLOT-TRIG-003", "Display falling/level trigger and project settings round trip", () =>
         {

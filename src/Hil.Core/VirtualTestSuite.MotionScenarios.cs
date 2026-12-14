@@ -14,6 +14,38 @@ public static partial class VirtualTestSuite
             return (bench, samples);
         }
 
+        test("SCN-GAP-01", "Conditional lead braking waits for a measured gap and re-arms on reset", () =>
+        {
+            var s = new ScenarioDefinition { Initial = new(20, 10, 50, 20), LeadProfile =
+                { new SpeedSegment(0.2, 0, 4) { StartWhenGapAtMost = 45 } } };
+            s = ScenarioDefinition.FromJson(ScenarioDefinition.ToJson(s));
+            var b = new Bench();
+            b.LoadScenario(s);
+            b.Run(0.2);
+            bool waited = Math.Abs(b.Model.LeadSpeed - 10) < 1e-8 && !b.Events.Entries.Any(e => e.Kind == "LeadGapConditionTriggered");
+            b.Run(1);
+            var first = b.Events.Entries.SingleOrDefault(e => e.Kind == "LeadGapConditionTriggered");
+            bool fired = first != null && first.VirtualTime > 0.2 && first.Value <= 45 && b.Model.LeadSpeed < 10;
+            b.Reset();
+            b.Run(1.2);
+            var repeated = b.Events.Entries.SingleOrDefault(e => e.Kind == "LeadGapConditionTriggered");
+            return (waited && fired && first == repeated
+                && s.LeadProfile[0].StartWhenGapAtMost == 45 && s.ActiveSegment(1) == null,
+                $"waited={waited}; triggered={first?.VirtualTime:F2}s at {first?.Value:F3}m; repeat={first == repeated}");
+        });
+        test("SCN-GAP-02", "A released gap condition stays active as the gap opens", () =>
+        {
+            var b = new Bench();
+            var s = new ScenarioDefinition { Initial = new(0, 5, 5, 0), LeadProfile =
+                { new SpeedSegment(0, 36, 2) { StartWhenGapAtMost = 5 } } };
+            b.LoadScenario(s);
+            b.Run(1);
+            bool latched = b.Model.Current.Gap > 5 && b.Model.LeadSpeed > 6.9 &&
+                b.Events.Entries.Count(e => e.Kind == "LeadGapConditionTriggered") == 1;
+            s.LeadProfile[0] = s.LeadProfile[0] with { StartWhenGapAtMost = -1 };
+            bool rejects = Throws<ArgumentOutOfRangeException>(() => s.Validate());
+            return (latched && rejects, $"gap={b.Model.Current.Gap:F2}m; speed={b.Model.LeadSpeed:F2}m/s; invalid threshold rejected={rejects}");
+        });
         test("TC-SCN-07", "Sweep lead ramp rate independently without modifying the scenario", () =>
         {
             var scenario = ScenarioLibrary.BuiltIn().Single(s => s.Name == "Lead vehicle brakes");

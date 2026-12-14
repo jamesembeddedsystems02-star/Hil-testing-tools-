@@ -325,20 +325,24 @@ public sealed class Bench
         {
             Variable? Resolve(string path)
             {
-                if (path.StartsWith(CalculatedVariableDefinition.Prefix, StringComparison.OrdinalIgnoreCase))
+                if (CalculatedVariableDefinition.IsManagedPath(path))
                     return created.TryGetValue(path, out var earlier) ? earlier
                         : throw new ArgumentException($"Calculated variable '{d.Name}' uses [{path}], which is not defined before it.");
                 return Variables.TryGet(path, out var v) ? v : null;
             }
-            Func<double> read;
-            try { read = CalculatedExpression.Compile(d.Expression, Resolve); }
+            Func<double> raw;
+            try { raw = CalculatedExpression.CompileEvidence(d.Expression, Resolve); }
             catch (ArgumentException ex) { throw new ArgumentException($"Calculated variable '{d.Name}': {ex.Message}", ex); }
             var variable = new Variable(d.Path, d.Unit, VariableKind.Measurement, d.Min, d.Max,
-                string.IsNullOrWhiteSpace(d.Description) ? "Calculated: " + d.Expression : d.Description + " (= " + d.Expression + ")", read);
-            created[d.Path] = variable;
-            list.Add(variable);
+                (string.IsNullOrWhiteSpace(d.Description) ? "Calculated: " + d.Expression : d.Description + " (= " + d.Expression + ")") +
+                $"; check {d.ValidityPath} (0 = invalid fallback).",
+                () => { double v = raw(); return double.IsFinite(v) ? v : 0; }, evidenceRead: raw);
+            var validity = new Variable(d.ValidityPath, "-", VariableKind.Measurement, 0, 1,
+                $"Validity of {d.Path}: 1 finite, 0 invalid (numeric display uses fallback zero).", () => double.IsFinite(raw()) ? 1 : 0);
+            created.Add(variable.Path, variable); created.Add(validity.Path, validity);
+            list.Add(variable); list.Add(validity);
         }
-        foreach (var old in Variables.All.Where(v => v.Path.StartsWith(CalculatedVariableDefinition.Prefix, StringComparison.OrdinalIgnoreCase)).ToList())
+        foreach (var old in Variables.All.Where(v => CalculatedVariableDefinition.IsManagedPath(v.Path)).ToList())
             Variables.Remove(old.Path);
         foreach (var v in list) Variables.Add(v);
         calculated = definitions.ToList();

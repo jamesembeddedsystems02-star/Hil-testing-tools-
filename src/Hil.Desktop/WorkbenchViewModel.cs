@@ -342,8 +342,9 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
     public void ApplyCalculatedVariables(IReadOnlyList<CalculatedVariableDefinition> definitions)
     {
         RequireNoLiveAutomation();
-        var removed = Bench.CalculatedVariables.Select(d => d.Path)
-            .Except(definitions.Select(d => d.Path), StringComparer.OrdinalIgnoreCase).ToList();
+        if (Bench.Recorder.IsRecording) throw new InvalidOperationException("Stop recording before changing calculated definitions.");
+        var removed = Bench.CalculatedVariables.SelectMany(d => new[] { d.Path, d.ValidityPath })
+            .Except(definitions.SelectMany(d => new[] { d.Path, d.ValidityPath }), StringComparer.OrdinalIgnoreCase).ToList();
         foreach (var path in removed)
             if (CalculatedVariableUsers(path).FirstOrDefault() is { } user)
                 throw new InvalidOperationException($"{path} is still used by {user}. Remove that use first.");

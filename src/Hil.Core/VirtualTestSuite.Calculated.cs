@@ -92,6 +92,37 @@ public static partial class VirtualTestSuite
             return (fallback && lazy && normal, $"fallback={fallback}; lazy guard={lazy}; valid sign={normal}");
         });
 
+        Test("VAR-CALC-004", "Invalid calculated evidence cannot pass checks or fire triggers; recorded validity and definitions are retained", () =>
+        {
+            var definitions = new List<CalculatedVariableDefinition>
+            {
+                new("Undefined", "1/0"), new("Nested", "[Calculated/Undefined] != 5"),
+                new("Sqrt", "sqrt(-1)"), new("Sign", "sign(sqrt(-1))"),
+                new("Guarded", "if([CalculatedValidity/Undefined], [Calculated/Undefined], 42)"),
+                new("Lazy", "0 && (1/0)"), new("RealZero", "0")
+            };
+            var bench = new Bench(); bench.ApplyCalculatedVariables(definitions);
+            bool validity = new[] {"Undefined", "Nested", "Sqrt", "Sign"}.All(n => bench.Variables.Read("CalculatedValidity/"+n)==0 &&
+                double.IsNaN(bench.Variables["Calculated/"+n].ReadForEvidence())) &&
+                bench.Variables.Read("Calculated/Guarded")==42 && bench.Variables.Read("CalculatedValidity/Guarded")==1 &&
+                bench.Variables.Read("CalculatedValidity/Lazy")==1 && bench.Variables.Read("CalculatedValidity/RealZero")==1;
+            var invalidCheck = new TestSequence { Name = "Invalid must not pass", Blocks = { new TestBlock { Kind = BlockKind.Check, Variable = "Calculated/Undefined", Operator = "==", Value = 0 } } };
+            var result = SequenceRunner.Run(invalidCheck, calculatedVariables: definitions);
+            var validCheck = new TestSequence { Name = "Guarded", Blocks = { new TestBlock { Kind = BlockKind.Check, Variable = "Calculated/Guarded", Operator = "==", Value = 42 } } };
+            bool verdicts = result.Verdict == Verdict.Error && SequenceRunner.Run(validCheck, calculatedVariables: definitions).Verdict == Verdict.Passed &&
+                SequenceRunner.HtmlReport([result]).Contains("Invalid calculated or non-finite value");
+            bench.Recorder.Channels.Clear(); bench.Recorder.Channels.Add("Calculated/Undefined");
+            bench.Recorder.Trigger = new("Calculated/Undefined", "==", 0) { Mode = RecorderTriggerMode.Level };
+            bench.Recorder.Start(); bench.Run(.1);
+            bool noTrigger = bench.Recorder.TriggerTime is null; bench.Recorder.Discard();
+            bench.Recorder.Trigger = null; bench.Recorder.Start(); bench.Run(.1);
+            var data = bench.Recorder.Stop();
+            bool recorded = data.Channels.Count==2 && data.Channels[1].Path=="CalculatedValidity/Undefined" && data.Values[1].All(v=>v==0) && data.ToCsv().Contains("CalculatedValidity/Undefined") && data.ToMf4().Length>0;
+            string setup1 = AutomationRunEvidence.SetupFingerprint(ScenarioLibrary.BuiltIn(), bench.Model.Parameters, bench.Bus, bench.Scenario, calculatedVariables: definitions);
+            string setup2 = AutomationRunEvidence.SetupFingerprint(ScenarioLibrary.BuiltIn(), bench.Model.Parameters, bench.Bus, bench.Scenario, calculatedVariables: [new("Undefined","0")]);
+            return (validity && verdicts && noTrigger && recorded && setup1!=setup2, $"validity={validity}; verdicts={verdicts}; trigger blocked={noTrigger}; quality recorded={recorded}; setup invalidation={setup1!=setup2}");
+        });
+
         Test("VAR-CALC-002", "Invalid calculated variable rejects the project before touching the live bench", () =>
         {
             var bench = new Bench();

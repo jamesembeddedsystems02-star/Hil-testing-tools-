@@ -485,14 +485,14 @@ public sealed class VirtualCanBus
         {
             b.Append("// PARTIAL VIRTUAL CAN TRACE: older frames evicted from bounded 5000-frame monitor; ")
                 .Append(TraceDroppedCount.ToString(CultureInfo.InvariantCulture))
-                .Append(" frames missing.\\n");
+                .Append(" frames missing.\n");
             b.Append("// Retained virtual interval [s]: ")
                 .Append(trace.First!.Value.Time.ToString("0.000000", CultureInfo.InvariantCulture))
                 .Append(" .. ")
                 .Append(trace.Last!.Value.Time.ToString("0.000000", CultureInfo.InvariantCulture))
                 .Append("; total generated frames since clear: ")
                 .Append(FrameCount.ToString(CultureInfo.InvariantCulture))
-                .Append(". This is NOT a complete recording.\\n");
+                .Append(". This is NOT a complete recording.\n");
         }
         b.Append("Begin Triggerblock ").Append(stamp).Append('\n');
         b.Append("   0.000000 Start of measurement\n");

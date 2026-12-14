@@ -1,0 +1,52 @@
+name: Review Windows online timing comparison
+on:
+  push:
+    branches: ['test/review-windows-pacing-baseline']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Measure Build 44 and candidate on the same Windows runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = (Get-Location).Path
+          $out = Join-Path $root 'review-timing'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $before = Join-Path $env:RUNNER_TEMP 'hil-before102'
+          git worktree add --detach $before 939144d8f3e1cf6faa13ab7b102e4d5ee8626b00
+          if ($LASTEXITCODE -ne 0) { throw 'Build 44 worktree unavailable' }
+          Copy-Item -Recurse (Join-Path $root 'tests/Hil.ReviewPacing') (Join-Path $before 'tests/Hil.ReviewPacing')
+          function Probe($where, $file) {
+            dotnet run --project (Join-Path $where 'tests/Hil.ReviewPacing/Hil.ReviewPacing.csproj') -c Release -- (Join-Path $out $file)
+            if ($LASTEXITCODE -ne 0) { throw "Timing probe failed: $file" }
+          }
+          Probe $before before.json
+          Probe $root after.json
+          $old = Get-Content (Join-Path $out 'before.json') -Raw | ConvertFrom-Json
+          $new = Get-Content (Join-Path $out 'after.json') -Raw | ConvertFrom-Json
+          $summary = [ordered]@{
+            BeforeCommit = '939144d8f3e1cf6faa13ab7b102e4d5ee8626b00'
+            CandidateCommit = (git rev-parse HEAD)
+            VirtualSeconds = 60
+            BeforeWallSeconds = $old.WallSeconds
+            AfterWallSeconds = $new.WallSeconds
+            AfterPacingEvidence = $new.PacingEvidence
+          }
+          $summary | ConvertTo-Json -Depth 5 | Tee-Object -FilePath (Join-Path $out 'summary.json')
+          if ($null -eq $new.PacingEvidence -or $new.PacingEvidence.Steps -ne 3000) { throw 'Missing structured 60-second pacing evidence' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: review-timing-evidence
+          path: review-timing/

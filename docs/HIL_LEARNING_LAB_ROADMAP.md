@@ -69,3 +69,7 @@ Use a branch and PR for each bounded vertical slice; update issue criteria and d
 ### LL-02 / LL-09 implementation slice
 
 The virtual rack now has compiled non-CAN routes, bounded analog/digital/PWM values, opt-in input stimulus and modeled open/short faults. See [Lab 02](LEARNING_LAB_VIRTUAL_IO.md). Full load dynamics, encoder/FPGA, custom conditioning and shared live automation remain outstanding. Evidence: IO-LAB-001..003 and Configuration UI smoke.
+
+### LL-08 shared-platform execution slice
+
+[Lab 03](LEARNING_LAB_LIVE_AUTOMATION.md) adds online execution on the existing virtual Bench, explicit scenario reset, independent Measurement and Automation capture, cooperative UI pacing, abort and separate historical reporting. Full XIL API, intervention provenance and timing guarantees remain outside this slice. Evidence: AUT-LIVE-001..003 and Windows GUI smoke.

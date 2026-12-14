@@ -88,6 +88,8 @@ public sealed record SequenceResult(string Name, Verdict Verdict, IReadOnlyList<
     TimeSpan WallTime, RecordingData Capture)
 {
     public AutomationRunEvidence? Evidence { get; init; }
+    public string ApplicationName { get; init; } = "Standalone offline (no loaded application)";
+    public string? ApplicationBuildSha256 { get; init; }
     public IReadOnlyList<AutomationPhase> Phases { get; init; } = Array.Empty<AutomationPhase>();
     public IReadOnlyList<AutomationCaptureResult> TriggeredCaptures { get; init; } = Array.Empty<AutomationCaptureResult>();
     public string Summary => $"{Name}: {Verdict} ({Blocks.Count(b => b.Verdict == Verdict.Passed)} passed, " +
@@ -105,6 +107,11 @@ public static class SequenceRunner
     public static readonly string[] Operators = { "==", "!=", "<", "<=", ">", ">=" };
     public static readonly string[] CaptureChannels = { "Plant/EgoSpeed", "Environment/LeadSpeed", "Environment/Gap", "ACC/AccelRequest", "ACC/Mode" };
 
+    public static string ApplicationBuildFingerprint(SignalChainProject application, Bus.VirtualCanBus bus) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(
+            string.Concat(application.ToJson(), "\n", bus.Database.SourceText, "\n",
+                JsonSerializer.Serialize(bus.ConfiguredMappings()), "\n", JsonSerializer.Serialize(bus.ConfiguredAliveCounters())))));
+
     public static bool Compare(double actual, string op, double expected, double tolerance = 0) => op switch
     {
         "==" => Math.Abs(actual - expected) <= tolerance + 1e-9,
@@ -118,7 +125,7 @@ public static class SequenceRunner
 
     public static SequenceResult Run(TestSequence sequence, IEnumerable<ScenarioDefinition>? scenarios = null, ModelParameters? calibration = null, Bus.VirtualCanBus? projectBus = null,
         ScenarioDefinition? initialScenario = null, bool includeLiveBusManipulations = false,
-        IReadOnlyDictionary<string, string>? variableAliases = null)
+        IReadOnlyDictionary<string, string>? variableAliases = null, SignalChainProject? application = null)
     {
         var library = (scenarios ?? ScenarioLibrary.BuiltIn()).ToList();
         var aliasSnapshot = AutomationVariableAliases.Snapshot(variableAliases);
@@ -140,6 +147,8 @@ public static class SequenceRunner
         var evidence = new AutomationRunEvidence(Guid.NewGuid(), DateTime.UtcNow, AutomationRunEvidence.SequenceFingerprint(sequence),
             AutomationRunEvidence.SetupFingerprint(library, bench.Model.Parameters, projectBus ?? bench.Bus, initialScenario ?? bench.Scenario, includeLiveBusManipulations, aliases),
             (initialScenario ?? bench.Scenario).Name) { BusManipulation = manipulation, VariableAliases = aliasSnapshot };
+        string applicationName = application?.ApplicationName ?? "Standalone offline (no loaded application)";
+        string? applicationSha = application is null ? null : ApplicationBuildFingerprint(application, projectBus ?? bench.Bus);
         var results = new List<BlockResult>();
         var phases = new List<AutomationPhase>();
         var triggered = new List<AutomationCaptureResult>();
@@ -168,6 +177,8 @@ public static class SequenceRunner
         {
             calibration?.Validate();
             if (projectBus is not null) bench.Bus.ConfigureAliveCounters(projectBus.ConfiguredAliveCounters());
+            if (application is not null && !bench.LoadApplication(application).Success)
+                throw new InvalidOperationException("Build and load a valid application before executing Automation.");
             if (AutomationVariableAliases.Validate(aliases, bench.Variables) is { } aliasProblem)
                 throw new InvalidOperationException(aliasProblem);
             if (bench.Bus.RepairMessage is { } repair) throw new InvalidOperationException(repair);
@@ -186,7 +197,7 @@ public static class SequenceRunner
         {
             results.Add(new(-1, "Platform setup", Verdict.Error, bench.Time, ex.Message));
             return new(sequence.Name, Verdict.Error, results, bench.Time, watch.Elapsed,
-                new RecordingData(Array.Empty<(string, string)>(), Array.Empty<double>(), Array.Empty<double[]>(), DateTime.UtcNow)) { Evidence = evidence };
+                new RecordingData(Array.Empty<(string, string)>(), Array.Empty<double>(), Array.Empty<double[]>(), DateTime.UtcNow)) { Evidence = evidence, ApplicationName = applicationName, ApplicationBuildSha256 = applicationSha };
         }
 
         // Detect the first failed integration step, even within a multi-step Wait or Ramp.
@@ -291,7 +302,7 @@ public static class SequenceRunner
             : results.Any(r => r.Verdict == Verdict.Failed) ? Verdict.Failed
             : results.Any(r => r.Verdict == Verdict.Passed) ? Verdict.Passed : Verdict.Info;
         return new(sequence.Name, verdict, results.AsReadOnly(), phaseStart, watch.Elapsed, capture)
-        { Evidence = evidence, Phases = phases.AsReadOnly(), TriggeredCaptures = triggered.AsReadOnly() };
+        { Evidence = evidence, ApplicationName = applicationName, ApplicationBuildSha256 = applicationSha, Phases = phases.AsReadOnly(), TriggeredCaptures = triggered.AsReadOnly() };
     }
 
     static bool UsesTime(BlockKind kind) => kind is BlockKind.Wait or BlockKind.WaitUntil or BlockKind.CheckWhile or BlockKind.Ramp or BlockKind.Waveform;
@@ -634,6 +645,8 @@ public static class SequenceRunner
         foreach (var r in list)
         {
             b.Append("<h2>").Append(E(r.Name)).Append(" — <span class=v style=\"background:").Append(Color(r.Verdict)).Append("\">").Append(r.Verdict).Append("</span></h2>");
+            b.Append("<p>Execution application: ").Append(E(r.ApplicationName)).Append("<br>Application build SHA-256: <code>")
+                .Append(E(r.ApplicationBuildSha256 ?? "not applicable (standalone offline)")).Append("</code></p>");
             if (r.Evidence is { } e)
                 b.Append("<p>Run ID: ").Append(e.RunId).Append(" · UTC start: ").Append(e.StartedUtc.ToString("O", CultureInfo.InvariantCulture))
                  .Append(" · Initial scenario: ").Append(E(e.InitialScenario)).Append("<br>Sequence SHA-256: <code>").Append(e.SequenceSha256)

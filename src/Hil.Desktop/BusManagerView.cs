@@ -382,12 +382,43 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         ExportAsc(file);
         yield return $"ASC export {new FileInfo(file).Length} bytes";
         yield return VerifyMultiplexInspector();
+        yield return VerifyReplayMonitor();
         matrix.Items.OfType<TreeViewItem>().First().IsExpanded = true;
         bench.Reset();
         bench.Run(1);          // leave a populated monitor on screen
         lastTraceVersion = -1;
         vm.RefreshAll();
         RefreshLive();
+    }
+
+    string VerifyReplayMonitor()
+    {
+        var bench = vm!.Bench;
+        var bus = bench.Bus;
+        var enabled = bus.Enabled;
+        try
+        {
+            bus.Enabled = true;
+            bench.Reset();
+            bench.Run(.02);
+            var source = bus.Trace.First();
+            bus.ArmReplay(VirtualBusCapture.Write(new[] { source }), bench.Time);
+            RefreshLive();
+            if (!busStatus.Text.Contains("Virtual replay armed", StringComparison.Ordinal))
+                throw new InvalidOperationException("The Bus Manager did not show armed replay.");
+            bench.Step();
+            RefreshLive();
+            var replayed = bus.Trace.Last();
+            if (replayed.Direction != "Rx" || replayed.Id != source.Id || !replayed.Data.SequenceEqual(source.Data) ||
+                !busStatus.Text.Contains("Virtual replay complete", StringComparison.Ordinal))
+                throw new InvalidOperationException("The Bus Manager did not show replay completion with a matching received frame.");
+            return "Native virtual replay armed and completed in monitor; received ID and payload match.";
+        }
+        finally
+        {
+            bus.Enabled = enabled;
+            bench.Reset();
+        }
     }
 
     string VerifyMultiplexInspector()

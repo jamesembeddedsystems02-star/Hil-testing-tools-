@@ -67,7 +67,10 @@ public sealed class TestSequence
     public string Name { get; set; } = "New sequence";
     public string Description { get; set; } = "";
     public List<TestBlock> Blocks { get; set; } = new();
-    public TestSequence Clone() => new() { Name = Name, Description = Description, Blocks = Blocks.Select(b => b.Clone()).ToList() };
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AutomationCapture? TriggeredCapture { get; set; }
+    public TestSequence Clone() => new() { Name = Name, Description = Description, Blocks = Blocks.Select(b => b.Clone()).ToList(),
+        TriggeredCapture = TriggeredCapture is { } c ? c with { Channels = c.Channels.ToArray() } : null };
 }
 
 public enum Verdict { Passed, Failed, Error, Info }
@@ -84,6 +87,7 @@ public sealed record SequenceResult(string Name, Verdict Verdict, IReadOnlyList<
 {
     public AutomationRunEvidence? Evidence { get; init; }
     public IReadOnlyList<AutomationPhase> Phases { get; init; } = Array.Empty<AutomationPhase>();
+    public IReadOnlyList<AutomationCaptureResult> TriggeredCaptures { get; init; } = Array.Empty<AutomationCaptureResult>();
     public string Summary => $"{Name}: {Verdict} ({Blocks.Count(b => b.Verdict == Verdict.Passed)} passed, " +
         $"{Blocks.Count(b => b.Verdict == Verdict.Failed)} failed, {Blocks.Count(b => b.Verdict == Verdict.Error)} errors)";
 }
@@ -136,9 +140,24 @@ public static class SequenceRunner
             (initialScenario ?? bench.Scenario).Name) { BusManipulation = manipulation, VariableAliases = aliasSnapshot };
         var results = new List<BlockResult>();
         var phases = new List<AutomationPhase>();
+        var triggered = new List<AutomationCaptureResult>();
+        Recorder? triggerRecorder = null;
+        var triggerSettings = sequence.TriggeredCapture;
         double phaseStart = 0;
         void FinishPhase()
         {
+            if (triggerRecorder is { } rec && triggerSettings is not null)
+            {
+                var status = rec.TriggerTime is null ? "Start condition not observed"
+                    : rec.Truncated ? "Truncated"
+                    : rec.StopTriggerTime is not null ? "Stop condition observed"
+                    : rec.IsRecording ? "Phase ended before configured stop" : "Duration elapsed";
+                if (rec.IsRecording && triggerSettings.Stop is null && triggerSettings.StopAfter == 0 && rec.TriggerTime is not null)
+                    status = "Completed at phase end";
+                if (rec.TriggerTime is null) rec.Discard();
+                else if (rec.IsRecording) rec.Stop();
+                triggered.Add(new(phases.Count + 1, triggerSettings, status, rec.TriggerTime, rec.StopTriggerTime, rec.Last));
+            }
             phases.Add(new(phases.Count + 1, bench.Scenario.Name, phaseStart, bench.Time, bench.Recorder.Stop()));
             phaseStart += bench.Time;
         }
@@ -150,6 +169,12 @@ public static class SequenceRunner
                 throw new InvalidOperationException(aliasProblem);
             if (bench.Bus.RepairMessage is { } repair) throw new InvalidOperationException(repair);
             if (initialScenario is not null) bench.LoadScenario(initialScenario);
+            if (triggerSettings is not null)
+            {
+                triggerRecorder = triggerSettings.MakeRecorder(bench.Variables, () => bench.Time, aliases);
+                triggerSettings = triggerSettings with { Channels = triggerSettings.Channels.ToArray() };
+                triggerRecorder.Start();
+            }
             var mappingProblems = bench.Bus.ValidateMappings(bench.Variables).ToArray();
             if (mappingProblems.Length > 0)
                 throw new InvalidOperationException("Bus mapping: " + string.Join(" ", mappingProblems));
@@ -165,6 +190,7 @@ public static class SequenceRunner
         bench.Stepped += () =>
         {
             if (bench.Bus.MappingFault is { } fault) throw new InvalidOperationException("Bus mapping: " + fault);
+            triggerRecorder?.Capture();
         };
         bench.Recorder.Channels.Clear();
         bench.Recorder.Channels.AddRange(CaptureChannels);
@@ -229,11 +255,17 @@ public static class SequenceRunner
                 {
                     if (phases.Count + 1 >= MaxPhases)
                         throw new InvalidOperationException($"Sequence exceeds the {MaxPhases} phase limit.");
-                    var next = library.First(s => string.Equals(s.Name, block.Text, StringComparison.OrdinalIgnoreCase));
+                    var next = ResolveScenario(library, block.Text, out var problem)
+                        ?? throw new InvalidOperationException(problem);
                     next.Validate();
                     FinishPhase();
                     bench.LoadScenario(next);
                     bench.Recorder.Start();
+                    if (triggerSettings is not null)
+                    {
+                        triggerRecorder = triggerSettings.MakeRecorder(bench.Variables, () => bench.Time, aliases);
+                        triggerRecorder.Start();
+                    }
                     results.Add(new(pc, block.Describe(), Verdict.Info, bench.Time, next.Description + iteration) { Phase = phases.Count + 1 });
                 }
                 else
@@ -256,10 +288,26 @@ public static class SequenceRunner
             : results.Any(r => r.Verdict == Verdict.Failed) ? Verdict.Failed
             : results.Any(r => r.Verdict == Verdict.Passed) ? Verdict.Passed : Verdict.Info;
         return new(sequence.Name, verdict, results.AsReadOnly(), phaseStart, watch.Elapsed, capture)
-        { Evidence = evidence, Phases = phases.AsReadOnly() };
+        { Evidence = evidence, Phases = phases.AsReadOnly(), TriggeredCaptures = triggered.AsReadOnly() };
     }
 
     static bool UsesTime(BlockKind kind) => kind is BlockKind.Wait or BlockKind.WaitUntil or BlockKind.CheckWhile or BlockKind.Ramp;
+
+    static ScenarioDefinition? ResolveScenario(IReadOnlyList<ScenarioDefinition> library, string name, out string? problem)
+    {
+        // Respect the exact name selected in the editor. Older manually authored recipe
+        // JSON can still use different casing, but only when that identifies one scenario.
+        var exact = library.Where(s => string.Equals(s.Name, name, StringComparison.Ordinal)).Take(2).ToArray();
+        var matches = exact.Length != 0 ? exact :
+            library.Where(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+        problem = matches.Length switch
+        {
+            0 => $"Unknown scenario '{name}'.",
+            > 1 => $"Ambiguous scenario '{name}'. Select its exact, unique name.",
+            _ => null
+        };
+        return matches.Length == 1 ? matches[0] : null;
+    }
 
     /// <summary>Shared, non-executing validation for imported and manually authored blocks.</summary>
     public static string? ValidateBlock(TestBlock block, VariableRegistry? registry = null, IReadOnlyList<ScenarioDefinition>? library = null, IReadOnlyDictionary<string, string>? aliases = null)
@@ -281,9 +329,11 @@ public static class SequenceRunner
             if (!double.IsFinite(block.Value) || !double.IsFinite(block.Tolerance) || block.Tolerance < 0)
                 return "Comparison needs a finite target and a finite, nonnegative tolerance.";
         }
-        if (block.Kind == BlockKind.LoadScenario && (string.IsNullOrWhiteSpace(block.Text) ||
-              (library != null && !library.Any(s => string.Equals(s.Name, block.Text, StringComparison.OrdinalIgnoreCase)))))
-            return $"Unknown scenario '{block.Text}'.";
+        if (block.Kind == BlockKind.LoadScenario)
+        {
+            if (string.IsNullOrWhiteSpace(block.Text)) return "Select a scenario.";
+            if (library != null && ResolveScenario(library, block.Text, out var problem) == null) return problem;
+        }
         if (block.Kind is BlockKind.Write or BlockKind.Ramp or BlockKind.Check or BlockKind.WaitUntil or BlockKind.CheckWhile or BlockKind.If or BlockKind.Log)
         {
             if (string.IsNullOrWhiteSpace(block.Variable)) return "Select a variable.";
@@ -525,6 +575,7 @@ public static class SequenceRunner
         foreach (var s in list)
         {
             if (s == null || string.IsNullOrWhiteSpace(s.Name)) throw new InvalidDataException("Sequence without name.");
+            s.TriggeredCapture?.ValidateShape();
             if (s.Blocks == null) throw new InvalidDataException($"{s.Name}: missing block list.");
             for (int i = 0; i < s.Blocks.Count; i++)
             {
@@ -580,6 +631,21 @@ public static class SequenceRunner
                  .Append(phase.Duration.ToString("F2", CultureInfo.InvariantCulture)).Append(" s · ")
                  .Append(phase.Capture.SampleCount).Append(" samples; plotted against phase-local time.</p>");
                 b.Append(Plot(phase.Capture));
+                foreach (var capture in r.TriggeredCaptures.Where(c => c.Phase == phase.Number))
+                {
+                    string Condition(RecorderTrigger t) => $"{t.Mode}: {t.Variable} {t.Operator} {Num(t.Value)}";
+                    b.Append("<h4>Triggered capture (separate from default evidence)</h4><p>").Append(E(capture.Status))
+                     .Append(" · Start: ").Append(E(Condition(capture.Settings.Start)))
+                     .Append(" · Stop: ").Append(E(capture.Settings.Stop is { } stop ? Condition(stop) : "Not configured"))
+                     .Append(" · Raster: ").Append(Num(capture.Settings.Downsample * Simulation.StepSeconds))
+                     .Append(" s · Pre-trigger: ").Append(Num(capture.Settings.PreTrigger))
+                     .Append(" s · Duration limit: ").Append(Num(capture.Settings.StopAfter))
+                     .Append(" s (0 = off) · Start t: ").Append(capture.StartTime is { } start ? Num(start) : "–")
+                     .Append(" · Stop condition t: ").Append(capture.StopTime is { } end ? Num(end) : "–")
+                     .Append(" · Samples: ").Append(capture.Data?.SampleCount ?? 0)
+                     .Append(" · Channels: ").Append(E(string.Join(", ", capture.Settings.Channels))).Append("</p>");
+                    if (capture.Data is { } data) b.Append(Plot(data));
+                }
             }
         }
         b.Append("</body></html>");

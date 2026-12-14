@@ -9,7 +9,9 @@ namespace Hil.Core;
 /// Layout = name of the layout (document tab) it belongs to; YMin/YMax = fixed plotter axis (null = automatic).
 /// </summary>
 public sealed record InstrumentSpec(string Type, IReadOnlyList<string> Variables, string Title = "", double X = -1, double Y = -1,
-    string Layout = "Layout 1", double? YMin = null, double? YMax = null);
+    string Layout = "Layout 1", double? YMin = null, double? YMax = null, IReadOnlyList<PlotTraceStyle?>? TraceStyles = null);
+
+public sealed record PlotTraceStyle(string Color = "Auto", string Pattern = "Solid");
 
 /// <summary>
 /// One project file (*.gshil) holding the whole experiment, like a dSPACE project/experiment:
@@ -155,6 +157,8 @@ public sealed class HilProject
             var sequence = Sequences[i];
             if (sequence == null || string.IsNullOrWhiteSpace(sequence.Name) || sequence.Blocks == null)
                 throw new InvalidDataException($"Sequence #{i + 1} is missing its name or block list.");
+            try { sequence.TriggeredCapture?.ValidateShape(); }
+            catch (ArgumentException ex) { throw new InvalidDataException($"Sequence '{sequence.Name}': {ex.Message}", ex); }
             if (sequence.Blocks.Any(b => b == null))
                 throw new InvalidDataException($"Sequence '{sequence.Name}' contains a missing block.");
         }

@@ -87,9 +87,24 @@ internal sealed class TimePlotter : Instrument
         var legendPanel = new WrapPanel { Margin = new Thickness(6, 0, 6, 2) };
         for (int i = 0; i < n; i++)
         {
-            lines[i] = new Polyline { Stroke = Ui.Series[i], StrokeThickness = 1.6 };
+            var style = spec.TraceStyles is { } styles && i < styles.Count ? styles[i] : null;
+            var stroke = style?.Color switch
+            {
+                "Blue" => Brushes.RoyalBlue, "Red" => Brushes.Crimson,
+                "Green" => Brushes.SeaGreen, "Purple" => Brushes.Purple,
+                "Black" => Brushes.Black, _ => Ui.Series[i]
+            };
+            lines[i] = new Polyline { Stroke = stroke, StrokeThickness = 1.6,
+                StrokeDashArray = style?.Pattern switch
+                {
+                    "Dash" => new DoubleCollection { 4, 2 },
+                    "Dot" => new DoubleCollection { 1, 2 },
+                    "Dash-dot" => new DoubleCollection { 4, 2, 1, 2 },
+                    _ => null
+                }
+            };
             canvas.Children.Add(lines[i]);
-            legend[i] = new TextBlock { Foreground = Ui.Series[i], FontSize = 11, Margin = new Thickness(0, 0, 12, 0) };
+            legend[i] = new TextBlock { Foreground = stroke, FontSize = 11, Margin = new Thickness(0, 0, 12, 0) };
             legendPanel.Children.Add(legend[i]);
         }
         var stack = new DockPanel();
@@ -98,6 +113,8 @@ internal sealed class TimePlotter : Instrument
         stack.Children.Add(canvas);
         SetBody(stack);
     }
+
+    internal Polyline TraceLine(int index) => lines[index];
 
     public override void OnStep()
     {

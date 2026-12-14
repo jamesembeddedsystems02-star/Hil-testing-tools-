@@ -134,7 +134,7 @@ public sealed class ScenarioView : UserControl, ISelfCheck
         run.Click += (_, _) => Ui.Safe(RunSweep);
         controls.Children.Add(run);
         var heading = new StackPanel();
-        heading.Children.Add(Ui.Label("First lead segment ramp rate. Uses editor values and a fresh default virtual bench per run; never changes the loaded project or platform.", 11.5));
+        heading.Children.Add(Ui.Label("First lead segment ramp rate. Each run uses the editor scenario, the built-in sample DBC and CAN mappings, and reference ACC calibration. Active project bus configuration and calibration are not used.", 11.5));
         heading.Children.Add(controls);
         heading.Children.Add(sweepStatus);
         DockPanel.SetDock(heading, Dock.Top);

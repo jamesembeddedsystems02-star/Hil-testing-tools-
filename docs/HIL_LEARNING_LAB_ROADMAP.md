@@ -73,3 +73,7 @@ The virtual rack now has compiled non-CAN routes, bounded analog/digital/PWM val
 ### LL-08 shared-platform execution slice
 
 [Lab 03](LEARNING_LAB_LIVE_AUTOMATION.md) adds online execution on the existing virtual Bench, explicit scenario reset, independent Measurement and Automation capture, cooperative UI pacing, abort and separate historical reporting. Full XIL API, intervention provenance and timing guarantees remain outside this slice. Evidence: AUT-LIVE-001..003 and Windows GUI smoke.
+
+### LL-05 / LL-07 independent display acquisition slice
+
+[Lab 04](LEARNING_LAB_PLOT_TRIGGER.md) adds a configurable display trigger, 20/100/500 ms storage raster, pre-trigger, single-shot and repeat hold, without touching the recorder. Actual independent target task rates remain tracked in #30. Evidence: PLOT-TRIG-001..003 and Windows TC-MEAS-07.

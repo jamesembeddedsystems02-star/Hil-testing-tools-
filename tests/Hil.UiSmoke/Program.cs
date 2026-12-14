@@ -53,6 +53,15 @@ internal static class Program
             var tabs = (TabControl)window.FindName("Workspaces");
             var vm = (WorkbenchViewModel)window.DataContext;
 
+            var runningProject = vm.Project;
+            var brokenProject = new Hil.Core.HilProject { Name = "Broken imported project", Sequences = [null!] };
+            bool rejectedMalformedProject = false;
+            try { vm.ApplyProject(brokenProject, null); }
+            catch (InvalidDataException) { rejectedMalformedProject = true; }
+            if (!rejectedMalformedProject || !ReferenceEquals(vm.Project, runningProject))
+                failures.Add("Malformed project replaced the current workbench.");
+            else Console.WriteLine("[Project import] Rejected malformed sequence without replacing open project.");
+
             // Message Viewer has a real filter and clear action, not a decorative textbox.
             var searchMessages = (TextBox)window.FindName("MessageSearch");
             var messageList = (ListBox)window.FindName("MessageList");

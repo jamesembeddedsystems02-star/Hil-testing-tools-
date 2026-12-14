@@ -29,6 +29,8 @@ public sealed class ScenarioDefinition
         if (string.IsNullOrWhiteSpace(Name) || Name.Length > 100) throw new ArgumentException("Scenario needs a name (max 100 characters).");
         ArgumentNullException.ThrowIfNull(Initial);
         Initial.Validate();
+        if (LeadProfile == null || Traffic == null || Faults == null)
+            throw new ArgumentException("Scenario is missing its lead profile, traffic, or fault list.");
         if (!double.IsFinite(Duration) || Duration <= 0 || Duration > 3600) throw new ArgumentOutOfRangeException(nameof(Duration));
         foreach (var s in LeadProfile)
             if (s is null || !double.IsFinite(s.Start) || s.Start < 0 || !double.IsFinite(s.TargetKph) || s.TargetKph < 0 || s.TargetKph > 216

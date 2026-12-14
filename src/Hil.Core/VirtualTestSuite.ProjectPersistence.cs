@@ -143,6 +143,30 @@ public static partial class VirtualTestSuite
             return (unrelated && tooLittle && wrongVersion && roundTrip,
                 "Scenario, incomplete, and unsupported files rejected; native JSON retained.");
         });
+        test("PRJ-010", "Reject malformed project members before replacing the active bench", () =>
+        {
+            var bench = new Bench();
+            bench.Run(0.2);
+            string dbc = bench.Bus.Database.SourceText;
+            string scenario = bench.Scenario.Name;
+            double time = bench.Time;
+            var project = new HilProject { DbcText = dbc + "\n" };
+            project.Sequences = [null!];
+            bool missingSequence = Throws<InvalidDataException>(() => HilProject.FromJson(project.ToJson()))
+                && Throws<InvalidDataException>(() => project.ApplyTo(bench, allowLegacyBusRepair: true));
+            project.Sequences = [new() { Blocks = [null!] }];
+            bool missingBlock = Throws<InvalidDataException>(() => HilProject.FromJson(project.ToJson()));
+            project.Sequences = [new() { Blocks = [new() { Kind = BlockKind.If }] }];
+            bool draftSurvives = HilProject.FromJson(project.ToJson()).Sequences.Single().Blocks.Single().Kind == BlockKind.If;
+            project.Layout = [null!];
+            bool missingInstrument = Throws<InvalidDataException>(() => HilProject.FromJson(project.ToJson()));
+            project.Layout = HilProject.DefaultLayout();
+            project.Scenarios = [new() { Traffic = null! }];
+            bool invalidScenario = Throws<ArgumentException>(() => project.ApplyTo(bench));
+            bool unchanged = bench.Bus.Database.SourceText == dbc && bench.Time == time && bench.Scenario.Name == scenario;
+            return (missingSequence && missingBlock && missingInstrument && draftSurvives && invalidScenario && unchanged,
+                $"missing sequence={missingSequence}; missing block={missingBlock}; missing instrument={missingInstrument}; draft={draftSurvives}; bench unchanged={unchanged}");
+        });
         test("PRJ-006", "Snapshot detects live bus edits without mutating project", () =>
         {
             var project = new HilProject();

@@ -114,13 +114,49 @@ public sealed class HilProject
             || enabled.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
             throw new InvalidDataException("Not a Global Scalar HIL project: missing or invalid RestbusEnabled.");
         var p = root.Deserialize<HilProject>(Json) ?? throw new InvalidDataException("Empty project file.");
-        p.Calibration.Validate();
+        p.ValidateReadableContent();
         DbcDatabase.Parse(p.DbcText);
-        foreach (var s in p.Scenarios) s.Validate();
-        if (p.Scenarios.GroupBy(s => s.Name).Any(g => g.Count() > 1)) throw new InvalidDataException("Duplicate scenario names.");
-        foreach (var i in p.Layout)
-            if (!InstrumentTypes.Contains(i.Type) || i.Variables.Count == 0) throw new InvalidDataException($"Invalid instrument '{i.Type}'.");
         return p;
+    }
+
+    /// <summary>Reject structurally unreadable data before applying anything to the live bench.
+    /// A work-in-progress sequence (for example, an unclosed If) can still be saved and repaired.</summary>
+    void ValidateReadableContent()
+    {
+        if (Name == null || DbcText == null || ActiveScenario == null || Configuration == null || Calibration == null)
+            throw new InvalidDataException("A required project field is missing.");
+        if (BusMappings == null || Scenarios == null || Sequences == null || Layout == null)
+            throw new InvalidDataException("A required project list is missing.");
+        if (Configuration.Devices == null || Configuration.Functions == null || Configuration.Ports == null ||
+            Configuration.Devices.Any(d => d == null || d.Pins == null || d.Pins.Any(string.IsNullOrWhiteSpace)) ||
+            Configuration.Functions.Any(f => f == null) || Configuration.Ports.Any(p => p == null))
+            throw new InvalidDataException("Configuration contains a missing device, pin, function or model port.");
+        Calibration.Validate();
+        for (int i = 0; i < Scenarios.Count; i++)
+        {
+            if (Scenarios[i] is not { } scenario)
+                throw new InvalidDataException($"Scenario #{i + 1} is missing.");
+            scenario.Validate();
+        }
+        if (Scenarios.GroupBy(s => s.Name).Any(g => g.Count() > 1))
+            throw new InvalidDataException("Duplicate scenario names.");
+        for (int i = 0; i < Sequences.Count; i++)
+        {
+            var sequence = Sequences[i];
+            if (sequence == null || string.IsNullOrWhiteSpace(sequence.Name) || sequence.Blocks == null)
+                throw new InvalidDataException($"Sequence #{i + 1} is missing its name or block list.");
+            if (sequence.Blocks.Any(b => b == null))
+                throw new InvalidDataException($"Sequence '{sequence.Name}' contains a missing block.");
+        }
+        for (int i = 0; i < Layout.Count; i++)
+        {
+            var instrument = Layout[i];
+            if (instrument == null || !InstrumentTypes.Contains(instrument.Type) ||
+                string.IsNullOrWhiteSpace(instrument.Layout) ||
+                instrument.Variables == null || instrument.Variables.Count == 0 ||
+                instrument.Variables.Any(string.IsNullOrWhiteSpace))
+                throw new InvalidDataException($"Measurement instrument #{i + 1} is missing its type, layout, or variables.");
+        }
     }
 
     /// <summary>Snapshot the serialized state without mutating the live project or platform.</summary>
@@ -137,8 +173,9 @@ public sealed class HilProject
     /// <summary>Applies configuration, bus setup, calibration and active scenario to a platform.</summary>
     public void ApplyTo(Bench bench, bool allowLegacyBusRepair = false)
     {
+        ArgumentNullException.ThrowIfNull(bench);
+        ValidateReadableContent();
         var database = DbcDatabase.Parse(DbcText);
-        if (BusMappings is null) throw new InvalidDataException("Project is missing its bus mapping list.");
         var active = new List<SignalMapping>();
         var pending = new List<PendingBusMapping>();
         for (int index = 0; index < BusMappings.Count; index++)

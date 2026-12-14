@@ -36,7 +36,7 @@ public sealed class HilProject
     public List<InstrumentSpec> Layout { get; set; } = DefaultLayout();
     public ModelParameters Calibration { get; set; } = ModelParameters.Reference;
 
-    public static List<InstrumentSpec> DefaultLayout() => new()
+    public static List<InstrumentSpec> DefaultLayout() => new List<InstrumentSpec>()
     {
         new("Time Plotter", new[] { "Plant/EgoSpeed", "Environment/LeadSpeed" }, "Speeds", 10, 10),
         new("Time Plotter", new[] { "Environment/Gap", "Sensor/Radar/ObjDistance" }, "Distance to lead / tracked object", 510, 10),
@@ -47,7 +47,7 @@ public sealed class HilProject
         new("Display", new[] { "Sensor/Radar/TTC" }, "", 430, 350),
         new("Slider", new[] { "Environment/LeadSpeed" }, "", 630, 260),
         new("Check Button", new[] { "Environment/RadarSensorOk" }, "", 630, 370),
-    };
+    }.Concat(VehicleEcuSimulation.DashboardLayouts()).ToList();
 
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true, Converters = { new JsonStringEnumConverter() } };
 

@@ -155,6 +155,8 @@ public sealed class HilProject
             var sequence = Sequences[i];
             if (sequence == null || string.IsNullOrWhiteSpace(sequence.Name) || sequence.Blocks == null)
                 throw new InvalidDataException($"Sequence #{i + 1} is missing its name or block list.");
+            try { sequence.TriggeredCapture?.ValidateShape(); }
+            catch (ArgumentException ex) { throw new InvalidDataException($"Sequence '{sequence.Name}': {ex.Message}", ex); }
             if (sequence.Blocks.Any(b => b == null))
                 throw new InvalidDataException($"Sequence '{sequence.Name}' contains a missing block.");
         }

@@ -7,6 +7,48 @@ public static partial class VirtualTestSuite
 {
     static void AddAutomationReviewTests(Action<string, string, Func<(bool, string)>> Test)
     {
+        Test("AUT-017", "Triggered capture preserves default phase evidence and supports aliases", () =>
+        {
+            var alias = new Dictionary<string, string> { ["Demand"] = "ACC/SetSpeed" };
+            var recipe = new TestSequence { Name = "Trigger record", Blocks =
+            {
+                new() { Kind = BlockKind.Write, Variable = "$Demand", Value = 50 },
+                new() { Kind = BlockKind.Wait, Time = 0.04 },
+                new() { Kind = BlockKind.Write, Variable = "$Demand", Value = 75 },
+                new() { Kind = BlockKind.Wait, Time = 0.04 },
+                new() { Kind = BlockKind.Write, Variable = "$Demand", Value = 50 },
+                new() { Kind = BlockKind.Wait, Time = 0.04 },
+                new() { Kind = BlockKind.Check, Variable = "$Demand", Value = 50 }
+            }};
+            var baseline = SequenceRunner.Run(recipe, variableAliases: alias);
+            recipe.TriggeredCapture = new(new[] { "$Demand" }, new("$Demand", ">", 65),
+                new RecorderTrigger("$Demand", ">", 65) { Mode = RecorderTriggerMode.Falling }, PreTrigger: 0.02);
+            var reopened = SequenceRunner.FromJson(SequenceRunner.ToJson(new[] { recipe })).Single();
+            var r = SequenceRunner.Run(reopened, variableAliases: alias);
+            var t = r.TriggeredCaptures.Single();
+            var report = SequenceRunner.HtmlReport(new[] { r });
+            bool ok = baseline.Verdict == Verdict.Passed && r.Verdict == Verdict.Passed
+                && baseline.Capture.Time.SequenceEqual(r.Capture.Time)
+                && baseline.Capture.Values.Zip(r.Capture.Values).All(x => x.First.SequenceEqual(x.Second))
+                && t.Data is { SampleCount: 4 } && t.Data.Channels.Single().Path == "ACC/SetSpeed"
+                && Math.Abs(t.StartTime.GetValueOrDefault(-1) - 0.06) < 1e-9
+                && Math.Abs(t.StopTime.GetValueOrDefault(-1) - 0.10) < 1e-9
+                && report.Contains("Stop condition observed") && report.Contains("Triggered capture (separate from default evidence)")
+                && baseline.Evidence!.SequenceSha256 != r.Evidence!.SequenceSha256;
+            return (ok, $"{r.Verdict}; {t.Status}; start {t.StartTime:F2}, stop {t.StopTime:F2}, samples {t.Data?.SampleCount}");
+        });
+
+        Test("AUT-018", "Triggered capture never publishes untriggered pre-buffer and rejects bad paths", () =>
+        {
+            var recipe = new TestSequence { Blocks = { new() { Kind = BlockKind.Wait, Time = 0.1 } } };
+            recipe.TriggeredCapture = new(new[] { "ACC/SetSpeed" }, new("ACC/SetSpeed", ">", 500), PreTrigger: 0.1);
+            var notObserved = SequenceRunner.Run(recipe).TriggeredCaptures.Single();
+            recipe.TriggeredCapture = recipe.TriggeredCapture with { Channels = new[] { "$Missing" } };
+            var bad = SequenceRunner.Run(recipe);
+            return (notObserved.Data is null && notObserved.StartTime is null && bad.Verdict == Verdict.Error
+                && bad.Blocks.Single().Evidence.Contains("$Missing"), $"{notObserved.Status}; {bad.Verdict}: {bad.Blocks.Single().Evidence}");
+        });
+
         Test("AUT-015", "Project aliases remap an unchanged native recipe and preserve run identity", () =>
         {
             var project = new HilProject { AutomationAliases = new() { ["VehicleSpeed"] = "Plant/EgoSpeed", ["DriverSpeed"] = "ACC/SetSpeed" } };

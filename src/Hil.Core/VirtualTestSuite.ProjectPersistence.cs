@@ -4,6 +4,18 @@ public static partial class VirtualTestSuite
 {
     static void AddProjectPersistenceTests(Action<string, string, Func<(bool, string)>> test)
     {
+        test("MOT-WORLD-001", "Road-fixed props and pedestrian trajectory are independent of ego travel", () =>
+        {
+            var pedestrian = MotionCoordinates.CreateActor("Walker", "Pedestrian", -5.5, -62.36, 1.4, 0, 0, 8);
+            var atStart = pedestrian.StateAt(0, 0);
+            var atFour = pedestrian.StateAt(4, 40);
+            double propScreenZ = MotionCoordinates.RoadToEgoZ(-30, 40) - MotionCoordinates.RoadToEgoZ(-42, 40);
+            bool world = Math.Abs(propScreenZ - 12) < 1e-8 && Math.Abs(atFour.Distance + 40 - atStart.Distance) < 1e-8;
+            bool walk = Math.Abs(atFour.Lateral - atStart.Lateral - 5.6) < 1e-8;
+            var car = MotionCoordinates.CreateActor("Moving", "Car", 3.6, -24.4, 0, -8, 0, 0);
+            bool carMotion = Math.Abs(car.StateAt(3, 18).Distance - 26) < 1e-8;
+            return (world && walk && carMotion, $"road anchor={world}; walk={walk}; separate car velocity={carMotion}");
+        });
         test("DBC-FLOW-001", "Replace DBC only carries unchanged mappings", () =>
         {
             const string dbc = """

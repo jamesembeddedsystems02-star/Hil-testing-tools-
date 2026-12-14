@@ -79,6 +79,8 @@ Pull requests and pushes to main still run the repository CI workflow. Publishin
 
 - [dSPACE workflow and file-format parity audit](DSPACE_WORKFLOW_FILE_FORMAT_AUDIT.md)
 
+- [Motion traffic: place props, create model actors, and validate scenarios](MOTION_TRAFFIC.md)
+
 ### Opening projects with old unqualified DBC mappings
 
 If a saved bare signal name now exists in multiple DBC messages, the native project opens in bus mapping repair mode. In **Bus Manager → Signal mapping**, find the legacy rows and their candidate **Message/Signal** names, select the intended candidate in the **Signal** column, and choose **Mapping → Apply mapping**. Save the project after repair. Until then virtual start and offline sequence execution are blocked, even with the restbus disabled. Saving without applying a repair preserves the unresolved mapping; importing or replacing the DBC is blocked to avoid discarding it accidentally.

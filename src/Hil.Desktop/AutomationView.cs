@@ -162,6 +162,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
             vm = model;
             regression.ItemsSource = vm.Results;
             vm.ProjectLoaded += OnProjectLoaded;
+            vm.ScenarioAdded += _ => { scenario.ItemsSource = vm.Project.Scenarios.Select(s => s.Name).ToList(); };
             variable.ItemsSource = vm.Bench.Variables.All.Select(v => v.Path).ToList();
             FillProject();
         }

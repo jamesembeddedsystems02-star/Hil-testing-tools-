@@ -13,6 +13,7 @@ public static partial class VirtualTestSuite
     static void AddToolchainTests(Action<string, string, Func<(bool, string)>> Test)
     {
         AddBusIssueTests(Test);
+        AddMotionScenarioTests(Test);
         Test("INT-002", "Successful calibration write is journaled; rejected writes are not", () =>
         {
             var b = new Bench();

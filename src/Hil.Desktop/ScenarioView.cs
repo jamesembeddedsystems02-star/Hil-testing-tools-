@@ -32,6 +32,9 @@ public sealed class ScenarioView : UserControl, ISelfCheck
     readonly DataGrid sweepResults = Ui.Table();
     readonly TextBox sweepLow = Ui.Field(), sweepHigh = Ui.Field(), sweepCount = Ui.Field();
     readonly TextBlock sweepStatus = Ui.Label("", 11.5);
+    readonly TextBlock sweepSetup = Ui.Label("First lead segment ramp rate. Each run uses the editor scenario, the built-in sample DBC and CAN mappings, and reference ACC calibration. Active project bus configuration and calibration are not used.", 11.5);
+    readonly Button sweepRun = new() { Content = "Run virtual sweep" };
+    readonly TabControl scenarioTabs = new();
     bool updating;
 
     public ScenarioView()
@@ -87,7 +90,7 @@ public sealed class ScenarioView : UserControl, ISelfCheck
         parameterSet.Children.Add(Ui.Form(("Ego speed [km/h]", ego), ("Lead speed [km/h]", lead), ("Gap to lead [m]", gap),
             ("ACC set speed [km/h]", setSpeed), ("Duration [s]", duration), ("", radarOk)));
 
-        var tabs = new TabControl();
+        var tabs = scenarioTabs;
         tabs.Items.Add(new TabItem { Header = "Parameter set", Content = new ScrollViewer { Content = parameterSet } });
         tabs.Items.Add(new TabItem { Header = "Maneuver (lead vehicle)", Content = Editable(segments, () => { segmentRows.Add(new SegmentRow { Start = Last(segmentRows.Select(r => r.Start)) + 5, TargetKph = 50, Accel = 2 }); segments.Items.Refresh(); }, () => RemoveSelected(segments, segmentRows)) });
         tabs.Items.Add(new TabItem { Header = "Traffic (fellows)", Content = Editable(traffic, () => { trafficRows.Add(new TrafficRow { Name = $"Fellow {trafficRows.Count + 1}", Kind = "Car", Distance = 40, Lateral = -3.6, SpeedKph = 60 }); traffic.Items.Refresh(); }, () => RemoveSelected(traffic, trafficRows)) });
@@ -130,11 +133,10 @@ public sealed class ScenarioView : UserControl, ISelfCheck
             controls.Children.Add(Ui.Label(label, 11.5));
             controls.Children.Add(field);
         }
-        var run = new Button { Content = "Run virtual sweep" };
-        run.Click += (_, _) => Ui.Safe(RunSweep);
-        controls.Children.Add(run);
+        sweepRun.Click += (_, _) => Ui.Safe(RunSweep);
+        controls.Children.Add(sweepRun);
         var heading = new StackPanel();
-        heading.Children.Add(Ui.Label("First lead segment ramp rate. Each run uses the editor scenario, the built-in sample DBC and CAN mappings, and reference ACC calibration. Active project bus configuration and calibration are not used.", 11.5));
+        heading.Children.Add(sweepSetup);
         heading.Children.Add(controls);
         heading.Children.Add(sweepStatus);
         DockPanel.SetDock(heading, Dock.Top);
@@ -383,6 +385,28 @@ public sealed class ScenarioView : UserControl, ISelfCheck
         yield return $"invalid input rejected: {rejected} ({status.Text})";
         if (!rejected) throw new InvalidOperationException("Invalid gap was accepted.");
         ShowSelected();
+        list.SelectedItem = "Lead vehicle brakes";
+        if (name.Text != "Lead vehicle brakes") throw new InvalidOperationException("Sweep scenario not loaded in the editor.");
+        var priorTab = scenarioTabs.SelectedItem;
+        scenarioTabs.SelectedItem = scenarioTabs.Items.OfType<TabItem>().Single(item => Equals(item.Header, "Parameter sweep"));
+        duration.Text = "7";
+        sweepLow.Text = "1"; sweepHigh.Text = "5"; sweepCount.Text = "3";
+        var projectBefore = vm.Project.ToJson();
+        var benchBefore = (vm.Bench.Time, vm.Bench.Model.Current, vm.Bench.Model.Parameters,
+            ScenarioDefinition.ToJson(vm.Bench.Scenario), vm.Bench.Bus.Database, vm.Bench.Bus.Enabled);
+        var mappingsBefore = vm.Bench.Bus.Mappings.ToArray();
+        sweepRun.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, sweepRun));
+        if (sweepResults.ItemsSource is not IReadOnlyList<ScenarioSweepResult> results || sweepResults.Items.Count != 3
+            || !results.Select(result => result.RampRate).SequenceEqual(new[] { 1d, 3d, 5d })
+            || !sweepSetup.Text.Contains("built-in sample DBC and CAN mappings, and reference ACC calibration")
+            || !sweepStatus.Text.Contains("Not a hardware test or a requirement verdict"))
+            throw new InvalidOperationException("The Scenario sweep button did not populate its labeled three-run summary.");
+        if (projectBefore != vm.Project.ToJson() || benchBefore != (vm.Bench.Time, vm.Bench.Model.Current,
+            vm.Bench.Model.Parameters, ScenarioDefinition.ToJson(vm.Bench.Scenario), vm.Bench.Bus.Database, vm.Bench.Bus.Enabled)
+            || !mappingsBefore.SequenceEqual(vm.Bench.Bus.Mappings))
+            throw new InvalidOperationException("The virtual sweep changed the active project or bench.");
+        yield return "Scenario sweep button: three labeled reference-bench results; active project and bench unchanged.";
+        scenarioTabs.SelectedItem = priorTab;
         list.SelectedItem = "Manual follow (default)";
         Download();
         vm.RefreshAll();

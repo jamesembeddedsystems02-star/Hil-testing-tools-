@@ -549,6 +549,27 @@ public static partial class VirtualTestSuite
             return (connected && immutableRuntime && isolated,
                 $"loaded={connected}; snapshot={immutableRuntime}; disconnected={isolated}; inputPaths={separate.LoadedCanInputs.Count}");
         });
+        Test("AUT-LOADED-001", "Automation verdict and evidence match the compiled application", () =>
+        {
+            var connected = SignalChainProject.Default();
+            var disconnected = SignalChainProject.Default();
+            disconnected.Functions[0].ModelPort = "";
+            var bus = new Bench().Bus;
+            bus.Overrides["RDR_Object/RDR_ObjValid"] = 0;
+            var sequence = new TestSequence { Name = "Compiled radar route", Blocks = {
+                new() { Kind = BlockKind.WaitUntil, Variable = "ACC/Mode", Operator = "==", Value = 3, Time = 0.20 }
+            }};
+            var pass = SequenceRunner.Run(sequence, projectBus: bus, includeLiveBusManipulations: true, application: connected);
+            var fail = SequenceRunner.Run(sequence, projectBus: bus, includeLiveBusManipulations: true, application: disconnected);
+            var offline = SequenceRunner.Run(sequence, projectBus: bus, includeLiveBusManipulations: true);
+            var report = SequenceRunner.HtmlReport(new[] { pass, fail, offline });
+            bool ok = pass.Verdict == Verdict.Passed && fail.Verdict == Verdict.Failed &&
+                pass.ApplicationBuildSha256 == SequenceRunner.ApplicationBuildFingerprint(connected, bus) &&
+                fail.ApplicationBuildSha256 != pass.ApplicationBuildSha256 &&
+                offline.ApplicationBuildSha256 is null && report.Contains(pass.ApplicationBuildSha256!) &&
+                report.Contains(connected.ApplicationName) && report.Contains("Standalone offline");
+            return (ok, $"connected={pass.Verdict}; disconnected={fail.Verdict}; standalone={offline.Verdict}; distinct build evidence={ok}");
+        });
         Test("CFG-005", "Failed build leaves loaded routing intact; project switch unloads prior application", () =>
         {
             var bench = new Bench();

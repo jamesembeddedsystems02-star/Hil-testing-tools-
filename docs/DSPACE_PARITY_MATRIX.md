@@ -8,7 +8,7 @@ pass. The entries below describe the proposed changes relative to Build 41, incl
 
 | Issue | Demonstrated virtual workflow or format scope | Still required |
 | --- | --- | --- |
-| [#23](https://github.com/jamesembeddedsystems02-star/Hil-testing-tools-/issues/23) | Build 41 passed TC-BUS-08 with single-selector DBC, branch switching, trace, mapping, and overrides. | Nested and extended multiplex layouts are unsupported. |
+| [#23](https://github.com/jamesembeddedsystems02-star/Hil-testing-tools-/issues/23) | Build 41 passed TC-BUS-08 with single-selector DBC, branch switching, trace, mapping, and overrides. | Nested and extended multiplex layouts are unsupported; the affected messages are quarantined rather than dropping the rest of a DBC (#62). |
 | [#24](https://github.com/jamesembeddedsystems02-star/Hil-testing-tools-/issues/24) | Read-only LIN LDF preview for the documented subset, with nominal schedules. | AUTOSAR ARXML import; virtual LIN playback and full LIN schedule/baud/error-model interoperability. |
 | [#25](https://github.com/jamesembeddedsystems02-star/Hil-testing-tools-/issues/25) | Native project-defined transmit alive counters run in virtual restbus and offline Automation. | Receiver validation, AUTOSAR E2E profiles/CRC, and secured messages. |
 | [#26](https://github.com/jamesembeddedsystems02-star/Hil-testing-tools-/issues/26) | Native virtual CAN capture/replay, plus an optional classical-CAN MDF 4.10 converter verified with asammdf. | Synchronized scalar and bus groups in one file, CAN FD metadata/integration, and direct UI MDF exchange. |

@@ -134,17 +134,75 @@ public static partial class VirtualTestSuite
                 $"before first frame={initial}; exact threshold={exactThreshold}; only active loss={loss}; recovery={recover}; unknown loss={unknownLoss}; alias rejected={aliasRejected}");
         });
 
-        Test("BUS-MUX-003", "Unsupported and overlapping declarations fail rather than drop signals", () =>
+        Test("BUS-MUX-003", "Malformed and overlapping declarations remain rejected", () =>
         {
-            bool nested = Throws<InvalidDataException>(() => DbcDatabase.Parse(BasicMuxDbc.Replace("A1 m1", "A1 m1M")));
-            bool extended = Throws<InvalidDataException>(() => DbcDatabase.Parse(BasicMuxDbc + "\nSG_MUL_VAL_ 321 A0 Mode 0-1;"));
             bool missing = Throws<InvalidDataException>(() => DbcDatabase.Parse(BasicMuxDbc.Replace("Mode M", "Mode")));
             bool multiple = Throws<InvalidDataException>(() => DbcDatabase.Parse(BasicMuxDbc.Replace("SG_ Common :", "SG_ Common M :")));
-            bool signed = Throws<InvalidDataException>(() => DbcDatabase.Parse(BasicMuxDbc.Replace("7|2@0+", "7|2@0-")));
             bool tooWide = Throws<InvalidDataException>(() => DbcDatabase.Parse(BasicMuxDbc.Replace("A1 m1", "A1 m4")));
             bool overlap = Throws<InvalidDataException>(() => DbcDatabase.Parse(BasicMuxDbc.Replace("A1 m1", "A1 m0")));
-            return (nested && extended && missing && multiple && signed && tooWide && overlap,
-                $"nested={nested}; extended={extended}; missing={missing}; multiple={multiple}; signed={signed}; width={tooWide}; overlapping={overlap}");
+            var nested = BasicMuxDbc.Replace("A1 m1", "A1 m1M");
+            bool badPayload = Throws<InvalidDataException>(() => DbcDatabase.Parse(nested.Replace("4 A", "9 A")));
+            bool badLayout = Throws<InvalidDataException>(() => DbcDatabase.Parse(nested.Replace("24|8", "32|8")));
+            bool badMarker = Throws<InvalidDataException>(() => DbcDatabase.Parse(BasicMuxDbc.Replace("A1 m1", "A1 bad")));
+            bool badExtended = Throws<InvalidDataException>(() => DbcDatabase.Parse(BasicMuxDbc + "\nSG_MUL_VAL_ 321 A0 Mode;"));
+            return (missing && multiple && tooWide && overlap && badPayload && badLayout && badMarker && badExtended,
+                $"missing={missing}; multiple={multiple}; width={tooWide}; overlap={overlap}; DLC={badPayload}; layout={badLayout}; marker={badMarker}; extended syntax={badExtended}");
+        });
+
+        Test("TC-BUS-09", "Quarantine unsupported DBC frames; preserve native source and fail closed for mappings", () =>
+        {
+            const string source = """
+                BU_: A B
+                BO_ 100 Speed: 1 A
+                 SG_ Vel : 0|8@1+ (1,0) [0|255] "" B
+                BO_ 200 Diag: 2 A
+                 SG_ Page M : 0|4@1+ (1,0) [0|15] "" B
+                 SG_ SubPage m0 : 4|4@1+ (1,0) [0|15] "" B
+                 SG_ Vel m1 : 8|8@1+ (1,0) [0|255] "" B
+                BA_ "GenMsgCycleTime" BO_ 100 20;
+                BA_ "GenMsgCycleTime" BO_ 200 20;
+                """;
+            var fixtures = new[]
+            {
+                source.Replace("SubPage m0 ", "SubPage m0M "),
+                source + "\nSG_MUL_VAL_ 200 Vel Page 1-1;",
+                source.Replace("0|4@1+", "0|4@1-"),
+            };
+            bool all = true;
+            foreach (string text in fixtures)
+            {
+                var project = new HilProject { DbcText = text.ReplaceLineEndings("\r\n"),
+                    BusMappings = [new("Speed/Vel", "Plant/EgoSpeed", MappingDirection.ModelToBus)] };
+                var reopened = HilProject.FromJson(project.ToJson());
+                var bench = new Bench();
+                reopened.ApplyTo(bench);
+                bench.Run(0.12);
+                var db = bench.Bus.Database;
+                all &= db.Messages.Select(m => m.Name).SequenceEqual(new[] { "Speed" })
+                    && db.FindSignal("Vel") is null && db.FindSignal("Diag/Vel") is null
+                    && db.Warnings.Any(w => w.Contains("'Diag'") && w.Contains("Page, SubPage, Vel"))
+                    && bench.Bus.FrameCount > 0 && bench.Bus.Trace.All(f => f.Name == "Speed")
+                    && HilProject.FromJson(reopened.CaptureLiveState(bench).ToJson()).DbcText == project.DbcText;
+            }
+            var mapped = new HilProject { DbcText = fixtures[0],
+                BusMappings = [new("Vel", "Plant/EgoSpeed", MappingDirection.ModelToBus)] };
+            var repairBench = new Bench();
+            var old = HilProject.FromJson(mapped.ToJson());
+            bool strict = Throws<InvalidDataException>(() => old.ApplyTo(repairBench));
+            old.ApplyTo(repairBench, allowLegacyBusRepair: true);
+            bool preserved = repairBench.Bus.PendingMappings.Single().Quarantined
+                && HilProject.FromJson(old.CaptureLiveState(repairBench).ToJson()).BusMappings.SequenceEqual(mapped.BusMappings);
+            repairBench.Bus.Enabled = false;
+            var setup = SequenceRunner.Run(new TestSequence { Name = "Must not pass" },
+                old.Scenarios, repairBench.Model.Parameters, repairBench.Bus, repairBench.Scenario);
+            bool blocked = setup.Verdict == Verdict.Error &&
+                setup.Blocks.Any(b => b.Evidence.Contains("repair", StringComparison.OrdinalIgnoreCase)) &&
+                Throws<InvalidOperationException>(() => repairBench.Step()) &&
+                Throws<InvalidOperationException>(() => repairBench.Bus.ApplyRepairedMappings([], repairBench.Variables));
+            repairBench.Bus.ApplyRepairedMappings([], repairBench.Variables, new HashSet<int> { 0 });
+            repairBench.Step();
+            return (all && strict && preserved && blocked && repairBench.Time > 0,
+                $"three fixtures and Speed runtime/source round trip={all}; strict rejection={strict}; blocked and original retained={blocked && preserved}; explicit mapping removal restores run={repairBench.Time > 0}");
         });
 
         Test("BUS-MUX-004", "Replacement DBC requires identical mux gate and selector interpretation", () =>

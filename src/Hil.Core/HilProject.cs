@@ -26,6 +26,7 @@ public sealed class HilProject
     public string Name { get; set; } = "ACC virtual bench";
     public SignalChainProject Configuration { get; set; } = SignalChainProject.Default();
     public string DbcText { get; set; } = DbcDatabase.SampleDbc;
+    public List<AliveCounterConfig>? BusAliveCounters { get; set; }
     public List<SignalMapping> BusMappings { get; set; } = VirtualCanBus.DefaultMappings().ToList();
     public bool RestbusEnabled { get; set; } = true;
     public List<ScenarioDefinition> Scenarios { get; set; } = ScenarioLibrary.BuiltIn().ToList();
@@ -127,7 +128,7 @@ public sealed class HilProject
         p.ValidateReadableContent();
         if (AutomationVariableAliases.Validate(p.AutomationAliases) is { } aliasProblem)
             throw new InvalidDataException(aliasProblem);
-        DbcDatabase.Parse(p.DbcText);
+        new VirtualCanBus(DbcDatabase.Parse(p.DbcText), p.BusMappings).ConfigureAliveCounters(p.BusAliveCounters);
         return p;
     }
 
@@ -180,6 +181,7 @@ public sealed class HilProject
     public HilProject CaptureLiveState(Bench bench)
     {
         var snapshot = (HilProject)MemberwiseClone();
+        snapshot.BusAliveCounters = bench.Bus.ConfiguredAliveCounters();
         snapshot.BusMappings = bench.Bus.ConfiguredMappings();
         snapshot.DbcText = bench.Bus.Database.SourceText;
         snapshot.RestbusEnabled = bench.Bus.Enabled;
@@ -219,9 +221,12 @@ public sealed class HilProject
             }
             active.Add(mapping!);
         }
-        var problems = new VirtualCanBus(database, active).ValidateMappings(bench.Variables).ToArray();
+        var candidateBus = new VirtualCanBus(database, active);
+        candidateBus.ConfigureAliveCounters(BusAliveCounters);
+        var problems = candidateBus.ValidateMappings(bench.Variables).ToArray();
         if (problems.Length > 0) throw new InvalidDataException(string.Join(" ", problems));
         bench.Bus.Load(database, active, pending);
+        bench.Bus.ConfigureAliveCounters(BusAliveCounters);
         bench.Bus.Enabled = RestbusEnabled;
         bench.Model.Parameters = Calibration;
         bench.LoadObserverTasks(new VirtualTaskSchedule(Configuration.ObserverTasks));

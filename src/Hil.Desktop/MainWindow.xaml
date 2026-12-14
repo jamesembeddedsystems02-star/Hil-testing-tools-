@@ -115,6 +115,7 @@
         <TabItem Header="Scenario · maneuvers"><local:ScenarioView/></TabItem>
         <TabItem Header="Motion · 3D"><local:MotionView/></TabItem>
         <TabItem Header="Bus Manager · CAN"><local:BusManagerView/></TabItem>
+        <TabItem Header="Diagnostics · virtual ECU"><local:VirtualDiagnosticsView/></TabItem>
       </TabControl>
 
       <GridSplitter Grid.Row="1" Grid.Column="0" Height="5" HorizontalAlignment="Stretch" Background="Transparent"/>

@@ -230,6 +230,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         var snapshot = Project.CaptureLiveState(Bench);
         snapshot.SaveAtomic(path);
         Project.BusMappings = snapshot.BusMappings;
+        Project.BusAliveCounters = snapshot.BusAliveCounters;
         Project.DbcText = snapshot.DbcText;
         Project.RestbusEnabled = snapshot.RestbusEnabled;
         Project.Calibration = snapshot.Calibration;

@@ -60,7 +60,7 @@ public static partial class VirtualTestSuite
             return (result.Select(x => x.RampRate).SequenceEqual(new[] { 1d, 3d, 5d })
                 && result[0].FinalLeadKph > result[1].FinalLeadKph && result[1].FinalLeadKph > result[2].FinalLeadKph
                 && result.SequenceEqual(repeated) && before == ScenarioDefinition.ToJson(scenario)
-                && Reject(double.NaN, 5, 3) && Reject(4, 2, 3) && Reject(1, 16, 3)
+                && Reject(0, 5, 3) && Reject(double.NaN, 5, 3) && Reject(4, 2, 3) && Reject(1, 16, 3)
                 && Reject(1, 5, 26) && Reject(1, Math.BitIncrement(1), 3),
                 $"3 deterministic virtual runs; final lead speeds: {string.Join(", ", result.Select(x => F(x.FinalLeadKph)))} km/h");
         });

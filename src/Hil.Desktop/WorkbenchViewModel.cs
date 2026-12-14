@@ -516,7 +516,9 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         runClock.Stop();
         using var cancellation = new CancellationTokenSource();
         liveAutomationCancellation = cancellation;
-        int steps = 0;
+        long steps = 0;
+        var pacingClock = new Stopwatch();
+        double maxLagMs = 0;
         bool startedMeasurement = false;
         Log($"Automation owns the shared virtual platform: {sequence.Name}.");
         RefreshAll();
@@ -533,12 +535,23 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
                         startedMeasurement = true;
                     }
                 }
-                if (scenarioLoaded || ++steps % 5 == 0)
+                if (!scenarioLoaded) steps++;
+                if (scenarioLoaded || steps % 5 == 0)
                 {
                     RefreshAll();
                     Ticked?.Invoke();
                 }
-                if (paced) await Task.Delay(scenarioLoaded ? 1 : 20, cancellation.Token);
+                if (paced)
+                {
+                    if (!pacingClock.IsRunning) pacingClock.Start();
+                    double deadlineMs = steps * Simulation.StepMilliseconds;
+                    double remainingMs = deadlineMs - pacingClock.Elapsed.TotalMilliseconds;
+                    if (remainingMs > 0)
+                        await Task.Delay(TimeSpan.FromMilliseconds(remainingMs), cancellation.Token);
+                    else if (scenarioLoaded || steps % 5 == 0)
+                        await Task.Delay(1, cancellation.Token); // keep abort/UI responsive when behind
+                    maxLagMs = Math.Max(maxLagMs, pacingClock.Elapsed.TotalMilliseconds - deadlineMs);
+                }
                 if (!IsApplicationCurrent)
                     throw new InvalidOperationException("Application configuration changed during the live run; evidence cannot continue.");
                 cancellation.Token.ThrowIfCancellationRequested();
@@ -555,6 +568,8 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
             finally
             {
                 liveAutomationCancellation = null;
+                if (paced && pacingClock.IsRunning)
+                    Log($"Automation pacing: {steps * Simulation.StepMilliseconds / 1000d:F3} s simulated; {pacingClock.Elapsed.TotalSeconds:F3} s wall; maximum step lag {maxLagMs:F1} ms (virtual, best effort).");
                 Log($"Automation released platform clock at t={VirtualTime:F2} s.");
                 RefreshAll();
                 Ticked?.Invoke();

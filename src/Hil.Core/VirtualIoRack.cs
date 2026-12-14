@@ -19,6 +19,7 @@ public sealed class VirtualIoRack
         public VirtualPinFault Fault;
     }
     readonly List<Channel> channels = [];
+    public int ConnectedChannelCount => channels.Count(ch => ch.Model is not null);
     public VirtualIoRack()
     {
         foreach (var type in new[] { "Voltage In", "Voltage Out", "Digital In", "Digital Out", "PWM Out" })

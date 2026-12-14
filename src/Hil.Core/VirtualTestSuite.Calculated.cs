@@ -81,6 +81,17 @@ public static partial class VirtualTestSuite
             return (ok && rejects && atomic && removed, $"evaluation={ok}; rejections={rejects}; atomic={atomic}; removed={removed}");
         });
 
+        Test("VAR-CALC-003", "Nested undefined sign does not throw and retains the documented fallback", () =>
+        {
+            var bench = new Bench();
+            bench.ApplyCalculatedVariables([new("UndefinedSign", "sign(sqrt(-1))"),
+                new("GuardedSign", "if(0, sign(sqrt(-1)), 42)"), new("ValidSign", "sign(-5)")]);
+            bool fallback = bench.Variables.Read("Calculated/UndefinedSign") == 0;
+            bool lazy = bench.Variables.Read("Calculated/GuardedSign") == 42;
+            bool normal = bench.Variables.Read("Calculated/ValidSign") == -1;
+            return (fallback && lazy && normal, $"fallback={fallback}; lazy guard={lazy}; valid sign={normal}");
+        });
+
         Test("VAR-CALC-002", "Invalid calculated variable rejects the project before touching the live bench", () =>
         {
             var bench = new Bench();

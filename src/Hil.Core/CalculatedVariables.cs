@@ -127,7 +127,7 @@ public static class CalculatedExpression
                 {
                     case "abs": return () => Math.Abs(a[0]());
                     case "sqrt": return () => Math.Sqrt(a[0]());
-                    case "sign": return () => Math.Sign(a[0]());
+                    case "sign": return () => { double v = a[0](); return double.IsNaN(v) ? double.NaN : Math.Sign(v); };
                     case "round": return () => Math.Round(a[0](), MidpointRounding.AwayFromZero);
                     case "floor": return () => Math.Floor(a[0]());
                     case "ceil": return () => Math.Ceiling(a[0]());

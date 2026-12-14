@@ -491,7 +491,7 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         {
             RefreshTaskSummary();
             vm.Log($"Loaded application routes: {string.Join(", ", vm.Bench.LoadedCanInputs)}.");
-            vm.Log("Analog/digital function resources remain preview-only until virtual I/O rack integration.");
+            vm.Log($"Virtual I/O rack: {vm.Bench.IoRack.ConnectedChannelCount} connected analog/digital/PWM channel(s); software only, no physical hardware output.");
         }
         else vm.Log("Build failed — resolve conflicts before starting the virtual platform.");
     }
@@ -525,6 +525,9 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         if (vm is null) throw new InvalidOperationException("View not attached.");
         Build();
         yield return $"default build: {(buildLog.Items.Count > 0 ? buildLog.Items[buildLog.Items.Count - 1] : "no log")}";
+        if (vm.Bench.IoRack.ConnectedChannelCount != 2 || !vm.Messages.Any(line => line.Contains("Virtual I/O rack: 2 connected analog/digital/PWM channel(s)")) || vm.Messages.Any(line => line.Contains("remain preview-only")))
+            throw new InvalidOperationException("Build log did not describe the actual compiled virtual rack.");
+        yield return "Build log reports two compiled virtual I/O bindings.";
         LoadTimingExample(false);
         if (!timingStatus.Text.Contains("deadline misses 0") || timingResults.Items.Count != 3)
             throw new InvalidOperationException("Nominal timing lab did not show three schedulable tasks.");

@@ -10,8 +10,13 @@ public sealed class VehicleEcuSimulation
         "BCM", "HVAC", "Cluster", "IVI", "Telematics", "Gateway", "SRS", "TPMS", "Suspension",
         "Camera", "Parking", "Retarder", "SCR"
     });
-    sealed record Signal(string Path, string Unit, double Min, double Max, double Initial, string Description);
-    readonly Dictionary<string, double> values = new(StringComparer.OrdinalIgnoreCase);
+    sealed record Signal(string Path, string Unit, double Min, double Max, double Initial, string Description)
+    {
+        public double Value;
+    }
+    // Resolve the fixed internal signal names once; the registry delegates share the same mutable slots.
+    readonly Dictionary<string, Signal> vehicleInputs = new(StringComparer.Ordinal);
+    readonly Dictionary<(string Ecu, string Name), Signal> ecuSignals = new();
     readonly List<Signal> inputs = new(), outputs = new();
 
     public VehicleEcuSimulation()
@@ -90,6 +95,12 @@ public sealed class VehicleEcuSimulation
         O("Retarder","BrakeTorque","Nm",0,2000,0,"Illustrative retarder braking request");
         O("SCR","ExhaustTemperature","degC",-40,700,25,"First-order exhaust thermal model");
         O("SCR","UreaDosing","g/s",0,2,0,"Illustrative dosing command");
+        foreach (var signal in inputs.Concat(outputs))
+        {
+            var parts = signal.Path.Split('/');
+            if (parts[0] == "Vehicle") vehicleInputs.Add(parts[2], signal);
+            else ecuSignals.Add((parts[1], parts[2]), signal);
+        }
         Reset();
     }
 
@@ -97,20 +108,21 @@ public sealed class VehicleEcuSimulation
     {
         foreach (var s in inputs)
             registry.Add(new Variable(s.Path,s.Unit,VariableKind.Input,s.Min,s.Max,s.Description,
-                () => values[s.Path], v => values[s.Path] = v));
+                () => s.Value, v => s.Value = v));
         foreach (var s in outputs)
             registry.Add(new Variable(s.Path,s.Unit,VariableKind.Measurement,s.Min,s.Max,s.Description,
-                () => values[s.Path]));
+                () => s.Value));
     }
 
     public void Reset()
     {
-        foreach (var s in inputs.Concat(outputs)) values[s.Path] = s.Initial;
+        foreach (var s in inputs) s.Value = s.Initial;
+        foreach (var s in outputs) s.Value = s.Initial;
     }
 
-    double Input(string name) => values["Vehicle/Input/" + name];
-    double Get(string ecu, string name) => values["ECU/" + ecu + "/" + name];
-    void Set(string ecu, string name, double value) => values["ECU/" + ecu + "/" + name] = value;
+    double Input(string name) => vehicleInputs[name].Value;
+    double Get(string ecu, string name) => ecuSignals[(ecu, name)].Value;
+    void Set(string ecu, string name, double value) => ecuSignals[(ecu, name)].Value = value;
     bool Online(string ecu) => Get(ecu,"Online") == 1;
     void Command(string ecu,string name,double value) => Set(ecu,name,Online(ecu) ? value : 0);
     void Thermal(string ecu,string name,double target,double dt,double tau) =>
@@ -121,10 +133,13 @@ public sealed class VehicleEcuSimulation
         bool powered = Input("Ignition") >= 0.5 && Input("SupplyVoltage") >= 9 && Input("SupplyVoltage") <= 16;
         bool plugged = Input("ChargePlug") >= 0.5;
         bool supplyOk = Input("SupplyVoltage") >= 9 && Input("SupplyVoltage") <= 16;
-        foreach (var ecu in Domains)
+        bool anyFault = false;
+        for (int i = 0; i < Domains.Count; i++)
         {
+            string ecu = Domains[i];
             bool fault = !supplyOk || Get(ecu,"InjectFault") >= 0.5;
             bool awake = powered || (supplyOk && plugged && ecu is ("BMS" or "OBC" or "DCDC"));
+            anyFault |= fault;
             Set(ecu,"FaultActive",fault ? 1 : 0);
             Set(ecu,"Online",awake && !fault ? 1 : 0);
         }
@@ -172,7 +187,7 @@ public sealed class VehicleEcuSimulation
         Command("HVAC","Blower",Math.Min(100,Math.Abs(cabin-Input("HVACSetpoint"))*12));
         Thermal("HVAC","CabinTemperature",Online("HVAC")?Input("HVACSetpoint"):ambient,dt,70);
         Command("Cluster","VehicleSpeed",speed);
-        Command("Cluster","WarningLamp",Domains.Any(x=>Get(x,"FaultActive")>0)?1:0);
+        Command("Cluster","WarningLamp",anyFault?1:0);
         Command("IVI","AudioVolume",Input("MediaVolume"));
         Command("Telematics","TripDistance",Math.Clamp(travel,0,1e9));
         Command("Telematics","Connected",Online("Gateway")?1:0);

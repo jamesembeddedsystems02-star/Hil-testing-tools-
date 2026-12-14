@@ -33,6 +33,22 @@ dotnet run --project tests/Hil.UiSmoke/Hil.UiSmoke.csproj -- screenshots
 
 Everything is saved in one project file (`.gshil`). Each workspace has a ribbon (File · Home · tool tabs), and the window has a quick access toolbar and a Message Viewer. Like the separate dSPACE applications, any tool can be opened in its own window.
 
+
+### Multi-ECU virtual vehicle
+
+In addition to the original ACC/AEB model, the bench exposes 24 educational ECU observers on the same 20 ms virtual clock. Open Measurement → Default layouts to load the six additional dashboards (this replaces the current layout; save your custom layout first), or use the Variable Browser filter `ECU/` and add instruments to an existing layout. New projects include the dashboards automatically.
+
+- Powertrain: ECM, TCM, SCR, Retarder
+- Electric vehicle: BMS, VCU, MCU, OBC, DCDC
+- Chassis: ABS, ESC, EPS, EPB, Suspension
+- Body/comfort: BCM, HVAC, Cluster, IVI
+- Network/safety: Gateway, Telematics, SRS, TPMS
+- Driver assistance: Camera, Parking, in addition to existing radar and ACC/AEB.
+
+Start the built virtual application, bind `ECU/<domain>/<signal>` to the plotters or recorder, and write `Vehicle/Input/<stimulus>` or `ECU/<domain>/InjectFault`. For example, plot BMS/SOC, BMS/PackCurrent, and OBC/ChargePower in separate units; toggle ChargePlug and observe charge current. Use brake >30% and road friction <0.4 at speed >5 km/h for the illustrative ABS flag. Supply below 9 V or above 16 V raises synthetic fault flags across the domains. Local fault switches are independent. Reset restores the initial values and clears injected faults.
+
+All signals are simulated, not acquired from hardware. ICE and EV observers run side by side for training, not as a single physically coherent vehicle configuration. Driver inputs and ECU requests do not control the original ADAS plant. Online/FaultActive are synthetic flags, not real UDS DTCs. The default DBC is unchanged; custom DBC mapping is possible through the existing variable registry, but per-ECU CAN traffic, ECU-specific diagnostics, calibration and hardware validation are not supplied by this extension.
+
 ## Documentation
 
 - [User guide](docs/USER_GUIDE.md) — installation, workflow, workspaces, troubleshooting.

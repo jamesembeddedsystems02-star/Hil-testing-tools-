@@ -57,6 +57,7 @@ public static partial class VirtualTestSuite
             var reset=SceneMotion.Position(0,-20,0,0,0,0,5,1,2);
             try { SceneMotion.Position(0,0,0,0,1,0,-1,0,0); return (false,"Negative duration accepted"); }
             catch(ArgumentOutOfRangeException){return (reset==(0d,-20d),"Reset pose restored; invalid duration rejected");} });
+        AddFmuMetadataTests(Test);
         AddToolchainTests(Test);
         AddRecorderEdgeTests(Test);
         AddDbcCodecTests(Test);

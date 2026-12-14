@@ -22,7 +22,8 @@ public enum BlockKind
     EndIf,          // control flow: end of an If
     Loop,           // control flow: repeat the enclosed blocks Value times
     EndLoop,        // control flow: end of a Loop
-    Ramp            // XIL stimulus: change Variable linearly from its current value to Value over Time seconds
+    Waveform = 14,  // native table or sine stimulus (Text = waveform specification)
+    Ramp = 13       // XIL stimulus: change Variable linearly from its current value to Value over Time seconds
 }
 
 public sealed class TestBlock
@@ -56,6 +57,7 @@ public sealed class TestBlock
             BlockKind.EndIf => "End if",
             BlockKind.Loop => $"Loop {Math.Max(0, (int)Math.Round(Value))} times",
             BlockKind.EndLoop => "End loop",
+            BlockKind.Waveform => $"Waveform {Variable} over {t} s: {Text}",
             BlockKind.Ramp => $"Ramp {Variable} → {v} over {t} s",
             _ => Kind.ToString()
         };
@@ -291,7 +293,7 @@ public static class SequenceRunner
         { Evidence = evidence, Phases = phases.AsReadOnly(), TriggeredCaptures = triggered.AsReadOnly() };
     }
 
-    static bool UsesTime(BlockKind kind) => kind is BlockKind.Wait or BlockKind.WaitUntil or BlockKind.CheckWhile or BlockKind.Ramp;
+    static bool UsesTime(BlockKind kind) => kind is BlockKind.Wait or BlockKind.WaitUntil or BlockKind.CheckWhile or BlockKind.Ramp or BlockKind.Waveform;
 
     static ScenarioDefinition? ResolveScenario(IReadOnlyList<ScenarioDefinition> library, string name, out string? problem)
     {
@@ -334,7 +336,7 @@ public static class SequenceRunner
             if (string.IsNullOrWhiteSpace(block.Text)) return "Select a scenario.";
             if (library != null && ResolveScenario(library, block.Text, out var problem) == null) return problem;
         }
-        if (block.Kind is BlockKind.Write or BlockKind.Ramp or BlockKind.Check or BlockKind.WaitUntil or BlockKind.CheckWhile or BlockKind.If or BlockKind.Log)
+        if (block.Kind is BlockKind.Write or BlockKind.Ramp or BlockKind.Waveform or BlockKind.Check or BlockKind.WaitUntil or BlockKind.CheckWhile or BlockKind.If or BlockKind.Log)
         {
             if (string.IsNullOrWhiteSpace(block.Variable)) return "Select a variable.";
             if (block.Variable.StartsWith('$') && !AutomationVariableAliases.ValidName(block.Variable[1..]))
@@ -345,6 +347,12 @@ public static class SequenceRunner
                 string? path = AutomationVariableAliases.Resolve(block.Variable, aliases);
                 if (path is null) return $"Unmapped Automation alias '{block.Variable}'.";
                 if (!registry.TryGet(path, out variable!)) return $"Unknown variable '{path}' (reference '{block.Variable}').";
+            }
+            if (block.Kind == BlockKind.Waveform)
+            {
+                if (variable is { Writable: false }) return $"'{block.Variable}' is read-only.";
+                try { _ = AutomationWaveform.Parse(block.Text, block.Time, variable); }
+                catch (ArgumentException ex) { return ex.Message; }
             }
             if (block.Kind is BlockKind.Write or BlockKind.Ramp)
             {
@@ -464,6 +472,21 @@ public static class SequenceRunner
             }
             case BlockKind.Log:
                 return new(index, d, Verdict.Info, bench.Time, $"{b.Variable} = {Value(bench.Variables.Read(Path()))}");
+            case BlockKind.Waveform:
+            {
+                CheckTime(bench, b.Time);
+                var variable = bench.Variables[Path()];
+                var waveform = AutomationWaveform.Parse(b.Text, b.Time, variable);
+                // Commands apply before each integration interval. The endpoint applies after the last interval,
+                // so the next block reads it immediately without advancing virtual time.
+                for (long i = 0; i <= waveform.Steps; i++)
+                {
+                    bench.Variables.Write(Path(), waveform.Sample(i));
+                    if (i < waveform.Steps) bench.Step();
+                }
+                return new(index, d, Verdict.Info, bench.Time, FormattableString.Invariant(
+                    $"{waveform.Mode}; {waveform.Steps} × 20 ms; endpoint {variable.Read():G6} {variable.Unit}; target {variable.Path}"));
+            }
             case BlockKind.Ramp:
             {
                 CheckTime(bench, b.Time);

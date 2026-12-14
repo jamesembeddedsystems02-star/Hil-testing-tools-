@@ -4,7 +4,12 @@ using System.Text.Json.Serialization;
 namespace Hil.Core;
 
 /// <summary>Lead-vehicle maneuver segment: from Start, ramp the lead speed to TargetKph at Accel m/s² (0 = jump).</summary>
-public sealed record SpeedSegment(double Start, double TargetKph, double Accel);
+public sealed record SpeedSegment(double Start, double TargetKph, double Accel)
+{
+    /// <summary>Optional simulated lead gap threshold. Start is the earliest allowed release time.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? StartWhenGapAtMost { get; init; }
+}
 
 /// <summary>Scenario-driven fault window. Faults: RadarInvalid (sensor reports invalid) or RadarMessageLoss (radar CAN frame not sent).</summary>
 public sealed record FaultWindow(string Fault, double Start, double End);
@@ -33,9 +38,13 @@ public sealed class ScenarioDefinition
             throw new ArgumentException("Scenario is missing its lead profile, traffic, or fault list.");
         if (!double.IsFinite(Duration) || Duration <= 0 || Duration > 3600) throw new ArgumentOutOfRangeException(nameof(Duration));
         foreach (var s in LeadProfile)
+        {
             if (s is null || !double.IsFinite(s.Start) || s.Start < 0 || !double.IsFinite(s.TargetKph) || s.TargetKph < 0 || s.TargetKph > 216
                 || !double.IsFinite(s.Accel) || s.Accel < 0 || s.Accel > 15)
                 throw new ArgumentOutOfRangeException(nameof(LeadProfile), "Segments need start ≥ 0 s, target 0–216 km/h and accel 0–15 m/s².");
+            if (s.StartWhenGapAtMost is { } gap && (!double.IsFinite(gap) || gap < 0 || gap > 10000))
+                throw new ArgumentOutOfRangeException(nameof(LeadProfile), "A lead-gap threshold must be within 0–10000 m.");
+        }
         foreach (var f in Faults)
             if (f is null || f.Fault is not (RadarInvalid or RadarMessageLoss) || !double.IsFinite(f.Start) || !double.IsFinite(f.End) || f.Start < 0 || f.End <= f.Start)
                 throw new ArgumentOutOfRangeException(nameof(Faults), "Faults need a known type and 0 ≤ start < end.");
@@ -49,8 +58,16 @@ public sealed class ScenarioDefinition
         if (Traffic.Count > 50) throw new ArgumentException("At most 50 traffic objects.");
     }
 
-    /// <summary>The lead segment active at time t (the last one whose start has passed), or null for manual control.</summary>
-    public SpeedSegment? ActiveSegment(double t) => LeadProfile.Where(s => s.Start <= t + 1e-9).OrderBy(s => s.Start).LastOrDefault();
+    /// <summary>Most recent eligible segment. An open-loop preview has no measured gap and omits conditional rows.</summary>
+    public SpeedSegment? ActiveSegment(double t, Func<SpeedSegment, bool>? conditionMet = null)
+    {
+        SpeedSegment? result = null;
+        foreach (var segment in LeadProfile)
+            if (segment.Start <= t + 1e-9 && (result == null || segment.Start >= result.Start) &&
+                (segment.StartWhenGapAtMost == null || conditionMet?.Invoke(segment) == true))
+                result = segment;
+        return result;
+    }
 
     public bool FaultActive(string fault, double t) => Faults.Any(f => f.Fault == fault && t >= f.Start - 1e-9 && t < f.End - 1e-9);
 

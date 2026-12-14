@@ -1,0 +1,7 @@
+# LIN description preview (issue #24, limited scope)
+
+In **Bus Manager → Communication Matrix**, choose **Sample LIN**, or **Import LIN LDF** and select [SyntheticLamp.ldf](examples/SyntheticLamp.ldf). The LIN preview shows the bus speed and node names, frames with six-bit (unprotected) IDs, scalar signals with raw initial values and bit offsets, and nominal slot times in schedule order. A rejected import leaves the previous preview intact. CAN settings are not changed. The preview is session-only and is not saved in the project.
+
+Supported subset: LIN 2.0/2.1/2.2 header, then Nodes, Signals, Frames and Schedule_tables in that order; one master, one or more slaves, unsigned scalar signals (1–16 bits), unconditional frames (1–8 bytes, IDs 0–59), and schedules with explicit frame names and decimal millisecond delays in master time-base multiples up to 60 seconds per slot. Both line and block comments are accepted. The parser rejects unknown nodes/signals/frames, duplicate definitions, out-of-range defaults, overlapping/out-of-frame bit placements, and unsupported syntax with a line diagnostic.
+
+This is not a general-purpose validator. Vendor LDFs with diagnostic, event-triggered or sporadic definitions, node attributes, signal encodings, arrays or additional sections are rejected rather than silently discarded. Nominal slot offsets do not establish wire-time feasibility. No frame generation/playback, PID/checksum generation, physical I/O, AUTOSAR ARXML or end-to-end LIN restbus is included.

@@ -126,6 +126,7 @@ public sealed class VirtualCanBus
 
     public void Reset()
     {
+        StopReplay();
         ClearTrace(); nextDueMs.Clear(); lastReceived.Clear(); aliveCounters.Clear(); FrameCount = 0;
         activeTimeouts.Clear();
         lastMultiplexValues.Clear();
@@ -205,6 +206,26 @@ public sealed class VirtualCanBus
         }
     }
 
+    VirtualBusCapture.Entry[]? replay;
+    double replayOrigin;
+    int replayCursor;
+
+    public bool ReplayArmed => replay is not null;
+    public bool ReplayComplete => replay is not null && replayCursor == replay.Length;
+    public void ArmReplay(string nativeCapture, double time)
+    {
+        if (!Enabled || !double.IsFinite(time) || time < 0)
+            throw new InvalidOperationException("Replay requires an enabled virtual bus and a valid virtual clock.");
+        var frames = VirtualBusCapture.Read(nativeCapture);
+        replayOrigin = time;
+        lastReceived.Clear();
+        lastMultiplexValues.Clear();
+        activeTimeouts.Clear();
+        replay = frames;
+        replayCursor = 0;
+    }
+    public void StopReplay() { replay = null; replayCursor = 0; }
+
     /// <summary>
     /// Generates all frames due in [t,t+windowSeconds) with distinct bus timestamps.
     /// The model is fixed-step: each window holds the current model outputs, and receives
@@ -221,58 +242,88 @@ public sealed class VirtualCanBus
         const double epsilonMs = 1e-6;
         double startMs = t * 1000.0;
         double endMs = (t + windowSeconds) * 1000.0;
-        var schedule = new List<(long Due, int Index, DbcMessage Message)>();
-        for (int index = 0; index < Database.Messages.Count; index++)
-        {
-            var msg = Database.Messages[index];
-            if (!msg.HasCyclicSchedule) continue;
-            int cycle = msg.CycleTimeMs;
-            long delay = msg.StartDelayMs;
-            // Skip periods during a pause or clock jump. Disabled messages also advance
-            // their schedules rather than emit a backlog when subsequently re-enabled.
-            long first = delay + Math.Max(0, (long)Math.Ceiling((startMs - delay - epsilonMs) / cycle)) * cycle;
-            long due = Math.Max(nextDueMs.GetValueOrDefault(msg.Id), first);
-            bool emit = !DisabledMessages.Contains(msg.Name) && !(suppressed?.Contains(msg.Name) ?? false);
-            while (windowSeconds > 0 ? due < endMs - epsilonMs : due <= startMs + epsilonMs)
-            {
-                if (emit) schedule.Add((due, index, msg));
-                due += cycle;
-            }
-            nextDueMs[msg.Id] = due;
-        }
-
         var resolved = Mappings.Select(m => (Map: m, Signal: ResolveSignal(m.Signal)))
             .Where(x => x.Signal is not null).ToLookup(x => SignalKey(x.Signal!));
-        foreach (var entry in schedule.OrderBy(x => x.Due).ThenBy(x => x.Index))
+        if (replay is { } playback)
         {
-            var msg = entry.Message;
-            double sentAt = entry.Due / 1000.0;
-            var data = new byte[msg.Dlc];
-            void EncodeSignal(DbcSignal signal)
+            // This mode replaces virtual restbus traffic until explicitly stopped.
+            // No hardware adapter is involved; unmatched frames remain trace-only.
+            while (replayCursor < playback.Length)
             {
-                double value = 0;
-                if (TryGetOverride(signal, out var forced)) value = forced;
-                else if (UseBuiltInAliveCounter(signal))
-                {
-                    aliveCounters.TryGetValue(msg.Id, out int counter);
-                    value = counter;
-                    aliveCounters[msg.Id] = (counter + 1) % (1 << Math.Min(signal.Length, 16));
-                }
+                var entry = playback[replayCursor];
+                double due = replayOrigin + entry.Seconds;
+                if (windowSeconds > 0 ? due >= t + windowSeconds - 1e-9 : due > t + 1e-9) break;
+                replayCursor++;
+                if (due < t - 1e-9) continue; // never burst missed frames after a pause
+                var message = Database.Messages.FirstOrDefault(m => m.Id == entry.EncodedId && m.Dlc == entry.Data.Length);
+                var bytes = entry.Data.ToArray();
+                if (message is null)
+                    Add(new CanFrame(due, entry.EncodedId, "Unmapped replay", bytes, "Rx", ""));
                 else
                 {
-                    var (map, _) = resolved[SignalKey(signal)].FirstOrDefault(x => x.Map.Direction == MappingDirection.ModelToBus);
-                    if (map != null && variables.TryGet(map.Variable, out var v)) value = v.Read();
+                    ulong? selector = message.ReadMultiplexValue(bytes);
+                    Deliver(message, due, bytes, selector, message.ActiveSignals(selector), "Rx");
                 }
-                CanCodec.Encode(data, signal, value);
             }
-            // Encode first even when the selector was declared after its branches. Read
-            // the actual raw bits, rather than comparing the selector's physical value.
-            if (msg.Multiplexer is { } selector) EncodeSignal(selector);
-            ulong? selectorValue = msg.ReadMultiplexValue(data);
-            var activeSignals = msg.ActiveSignals(selectorValue).ToArray();
-            foreach (var signal in activeSignals)
-                if (!signal.IsMultiplexer) EncodeSignal(signal);
-            var frame = new CanFrame(sentAt, msg.Id, msg.Name, data, "Tx", Describe(msg, data));
+        }
+        else
+        {
+            var schedule = new List<(long Due, int Index, DbcMessage Message)>();
+            for (int index = 0; index < Database.Messages.Count; index++)
+            {
+                var msg = Database.Messages[index];
+                if (!msg.HasCyclicSchedule) continue;
+                int cycle = msg.CycleTimeMs;
+                long delay = msg.StartDelayMs;
+                // Skip periods during a pause or clock jump. Disabled messages also advance
+                // their schedules rather than emit a backlog when subsequently re-enabled.
+                long first = delay + Math.Max(0, (long)Math.Ceiling((startMs - delay - epsilonMs) / cycle)) * cycle;
+                long due = Math.Max(nextDueMs.GetValueOrDefault(msg.Id), first);
+                bool emit = !DisabledMessages.Contains(msg.Name) && !(suppressed?.Contains(msg.Name) ?? false);
+                while (windowSeconds > 0 ? due < endMs - epsilonMs : due <= startMs + epsilonMs)
+                {
+                    if (emit) schedule.Add((due, index, msg));
+                    due += cycle;
+                }
+                nextDueMs[msg.Id] = due;
+            }
+
+            foreach (var entry in schedule.OrderBy(x => x.Due).ThenBy(x => x.Index))
+            {
+                var msg = entry.Message;
+                double sentAt = entry.Due / 1000.0;
+                var data = new byte[msg.Dlc];
+                void EncodeSignal(DbcSignal signal)
+                {
+                    double value = 0;
+                    if (TryGetOverride(signal, out var forced)) value = forced;
+                    else if (UseBuiltInAliveCounter(signal))
+                    {
+                        aliveCounters.TryGetValue(msg.Id, out int counter);
+                        value = counter;
+                        aliveCounters[msg.Id] = (counter + 1) % (1 << Math.Min(signal.Length, 16));
+                    }
+                    else
+                    {
+                        var (map, _) = resolved[SignalKey(signal)].FirstOrDefault(x => x.Map.Direction == MappingDirection.ModelToBus);
+                        if (map != null && variables.TryGet(map.Variable, out var v)) value = v.Read();
+                    }
+                    CanCodec.Encode(data, signal, value);
+                }
+                // Encode first even when the selector was declared after its branches. Read
+                // the actual raw bits, rather than comparing the selector's physical value.
+                if (msg.Multiplexer is { } selector) EncodeSignal(selector);
+                ulong? selectorValue = msg.ReadMultiplexValue(data);
+                var activeSignals = msg.ActiveSignals(selectorValue).ToArray();
+                foreach (var signal in activeSignals)
+                    if (!signal.IsMultiplexer) EncodeSignal(signal);
+                Deliver(msg, sentAt, data, selectorValue, activeSignals, "Tx");
+            }
+        }
+
+        void Deliver(DbcMessage msg, double sentAt, byte[] data, ulong? selectorValue, IEnumerable<DbcSignal> activeSignals, string direction)
+        {
+            var frame = new CanFrame(sentAt, msg.Id, msg.Name, data, direction, Describe(msg, data));
             Add(frame);
             lastReceived[msg.Id] = sentAt;
             if (selectorValue is ulong raw)
@@ -335,7 +386,7 @@ public sealed class VirtualCanBus
         if (msg is not { HasCyclicSchedule: true }) return false;
         double timeout = 3.0 * msg.CycleTimeMs / 1000.0;
         return !lastReceived.TryGetValue(msg.Id, out var last)
-            ? t >= msg.StartDelayMs / 1000.0 + timeout - 1e-9 : t - last > timeout + 1e-9;
+            ? t >= (ReplayArmed ? replayOrigin : 0) + msg.StartDelayMs / 1000.0 + timeout - 1e-9 : t - last > timeout + 1e-9;
     }
 
     void Add(CanFrame frame)

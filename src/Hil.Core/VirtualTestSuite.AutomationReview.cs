@@ -29,6 +29,54 @@ public static partial class VirtualTestSuite
                 && legacy.Verdict == Verdict.Passed,
                 $"exact={exact.Verdict}; ambiguous={ambiguous.Verdict}; unique legacy case-fold={legacy.Verdict}");
         });
+        Test("AUT-019", "Offline Automation samples step, linear and sine waveforms at the 20 ms raster", () =>
+        {
+            (string Text, double[] Samples, double End)[] cases =
+            [
+                ("step: 0=40; 0.04=60; 0.08=50", [40, 40, 60, 60], 50),
+                ("linear: 0=40; 0.08=80", [40, 50, 60, 70], 80),
+                ("sine: 50; 10; 0.08", [50, 60, 50, 40], 50)
+            ];
+            var aliases = new Dictionary<string, string> { ["Demand"] = "ACC/SetSpeed" };
+            var observations = new List<string>();
+            foreach (var c in cases)
+            {
+                var recipe = new TestSequence
+                {
+                    Name = "Waveform raster",
+                    TriggeredCapture = new(["$Demand"], new("Plant/EgoSpeed", ">=", 0) { Mode = RecorderTriggerMode.Level }),
+                    Blocks =
+                    {
+                        new() { Kind = BlockKind.Waveform, Variable = "$Demand", Text = c.Text, Time = 0.08 },
+                        new() { Kind = BlockKind.Check, Variable = "$Demand", Value = c.End }
+                    }
+                };
+                var r = SequenceRunner.Run(SequenceRunner.FromJson(SequenceRunner.ToJson([recipe])).Single(), variableAliases: aliases);
+                var samples = r.TriggeredCaptures.Single().Data!.Values[0].Skip(1).ToArray();
+                observations.Add(string.Join("/", samples.Select(v => v.ToString("G6", CultureInfo.InvariantCulture))));
+                if (r.Verdict != Verdict.Passed || Math.Abs(r.VirtualDuration - 0.08) > 1e-9
+                    || samples.Length != c.Samples.Length || samples.Zip(c.Samples).Any(p => Math.Abs(p.First - p.Second) > 1e-9)
+                    || !SequenceRunner.HtmlReport([r]).Contains("endpoint"))
+                    return (false, r.Summary + " " + string.Join("; ", observations));
+            }
+            return (true, string.Join("; ", observations));
+        });
+
+        Test("AUT-020", "Malformed waveform and invalid target fail before any block executes", () =>
+        {
+            var cases = new[] { ("step: 0=40; .03=60; .08=50", "ACC/SetSpeed"),
+                ("linear: 0=40; 0=70; .08=80", "ACC/SetSpeed"), ("sine: 210; 10; .08", "ACC/SetSpeed"),
+                ("sine: 40; 10; .04", "ACC/SetSpeed"), ("step: 0=40; .06=60", "ACC/SetSpeed"),
+                ("linear: 0=40; .08=50", "Plant/EgoSpeed") };
+            var results = cases.Select(c => SequenceRunner.Run(new TestSequence { Blocks =
+            {
+                new() { Kind = BlockKind.Wait, Time = 1 },
+                new() { Kind = BlockKind.Waveform, Text = c.Item1, Variable = c.Item2, Time = 0.08 }
+            }})).ToArray();
+            return (results.All(r => r.Verdict == Verdict.Error && r.VirtualDuration == 0 && r.Blocks.Single().Index == 1),
+                string.Join("; ", results.Select(r => r.Blocks.Last().Evidence)));
+        });
+
         Test("AUT-017", "Triggered capture preserves default phase evidence and supports aliases", () =>
         {
             var alias = new Dictionary<string, string> { ["Demand"] = "ACC/SetSpeed" };

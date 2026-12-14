@@ -33,6 +33,10 @@ public sealed class BusManagerView : UserControl, ISelfCheck
     readonly CheckBox pause = new() { Content = "Pause monitor", Margin = new Thickness(6, 16, 6, 0) };
     readonly DataGridComboBoxColumn variableColumn = new() { Header = "Model variable", Width = new DataGridLength(1.6, DataGridLengthUnitType.Star) };
     readonly DataGridComboBoxColumn signalColumn = new() { Header = "Signal", Width = new DataGridLength(1.2, DataGridLengthUnitType.Star) };
+    readonly TextBox linPreview = new() { IsReadOnly = true, FontFamily = Ui.Mono,
+        VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+        Text = "Import an LDF or open the LIN example. Preview only; no virtual or physical frames are sent." };
+    readonly TabItem linTab = new() { Header = "LIN preview" };
     DbcSignal? selectedSignal;
     long lastTraceVersion = -1;
 
@@ -50,6 +54,8 @@ public sealed class BusManagerView : UserControl, ISelfCheck
             {
                 Ui.Group("Import",
                     Ui.Command("Import DBC", Glyph.Open, ImportDbc),
+                    Ui.Command("Import LIN LDF", Glyph.Open, ImportLdf),
+                    Ui.Command("Sample LIN", Glyph.Reset, () => ShowLdf(LdfPreview.Example, "Synthetic lamp example")),
                     Ui.Command("Sample matrix", Glyph.Reset, () => Load(DbcDatabase.Parse(DbcDatabase.SampleDbc), VirtualCanBus.DefaultMappings())))
             }),
             ("Mapping", new[]
@@ -105,6 +111,8 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         workspaceTabs.Items.Add(new TabItem { Header = "Signal mapping", Content = mappingPanel });
         workspaceTabs.Items.Add(new TabItem { Header = "Manipulation", Content = manipulationPanel });
 
+        linTab.Content = linPreview;
+        workspaceTabs.Items.Add(linTab);
         var right = new StackPanel();
         right.Children.Add(properties);
         right.Children.Add(busStatus);
@@ -276,6 +284,56 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         vm.Log($"Signal mapping applied: {list.Count} mappings.");
     }
 
+    void ImportLdf()
+    {
+        var d = new Microsoft.Win32.OpenFileDialog { Filter = "LIN description (*.ldf)|*.ldf" };
+        if (d.ShowDialog() != true) return;
+        try
+        {
+            using var reader = File.OpenText(d.FileName);
+            var buffer = new char[1_000_001];
+            ShowLdf(new string(buffer, 0, reader.ReadBlock(buffer, 0, buffer.Length)), Path.GetFileName(d.FileName));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or FormatException)
+        {
+            MessageBox.Show(e.Message, "LIN preview import failed", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    void ShowLdf(string source, string name)
+    {
+        var ldf = LdfPreview.Parse(source);
+        var output = new System.Text.StringBuilder();
+        void Line(FormattableString row) => output.AppendLine(FormattableString.Invariant(row));
+        Line($"LIN preview: {name} (read-only; no frames sent)");
+        Line($"Speed: {ldf.SpeedKbps} kbps | Master: {ldf.Master} | Slaves: {string.Join(", ", ldf.Slaves)}");
+        output.AppendLine();
+        var definitions = ldf.Signals.ToDictionary(s => s.Name);
+        foreach (var frame in ldf.Frames)
+        {
+            Line($"0x{frame.Id:X2}  {frame.Name}  [{frame.Bytes} byte(s)]   Publisher: {frame.Publisher}");
+            foreach (var location in frame.Signals)
+            {
+                var signal = definitions[location.Signal];
+                Line($"    {signal.Name}: bit {location.Offset}, width {signal.Width}, init {signal.Initial}, subscribers: {string.Join(", ", signal.Subscribers)}");
+            }
+        }
+        output.AppendLine();
+        foreach (var schedule in ldf.Schedules)
+        {
+            var elapsed = 0m;
+            Line($"Schedule: {schedule.Name}");
+            foreach (var slot in schedule.Slots)
+            {
+                Line($"    +{elapsed} ms  {slot.Frame}  (slot {slot.DelayMs} ms)");
+                elapsed += slot.DelayMs;
+            }
+            Line($"    Cycle: {elapsed} ms (nominal)");
+        }
+        linPreview.Text = output.ToString();
+        workspaceTabs.SelectedItem = linTab;
+    }
+
     void ImportDbc()
     {
         var d = new Microsoft.Win32.OpenFileDialog { Filter = "CAN database (*.dbc)|*.dbc" };
@@ -313,6 +371,19 @@ public sealed class BusManagerView : UserControl, ISelfCheck
     {
         if (vm is null) throw new InvalidOperationException("View not attached.");
         var bench = vm.Bench;
+        var priorTab = workspaceTabs.SelectedItem;
+        var priorPreview = linPreview.Text;
+        var priorCan = bench.Bus.Database;
+        try
+        {
+            ShowLdf(LdfPreview.Example, "Synthetic lamp example");
+            if (workspaceTabs.SelectedItem != linTab || !linPreview.Text.Contains("0x12  LampRequest") ||
+                !linPreview.Text.Contains("+10 ms  LampReply") || !linPreview.Text.Contains("Cycle: 25 ms") ||
+                !ReferenceEquals(priorCan, bench.Bus.Database))
+                throw new InvalidOperationException("LIN preview did not render the schedule or changed the CAN database.");
+        }
+        finally { linPreview.Text = priorPreview; workspaceTabs.SelectedItem = priorTab; }
+        yield return "LIN preview shows wire IDs, slot order and 25 ms cycle without changing CAN.";
         bench.Reset();
         bench.Run(1);
         RefreshLive();

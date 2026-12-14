@@ -1,0 +1,16 @@
+LIN_description_file;
+LIN_protocol_version = "2.1";
+LIN_language_version = "2.1";
+LIN_speed = 19.2 kbps;
+Nodes { Master: Tester, 5 ms, 0.1 ms; Slaves: DemoLamp; }
+Signals {
+    LampCommand: 1, 0, Tester, DemoLamp;
+    LampStatus: 8, 0x10, DemoLamp, Tester;
+}
+Frames {
+    LampRequest: 0x12, Tester, 1 { LampCommand, 0; }
+    LampReply: 0x13, DemoLamp, 1 { LampStatus, 0; }
+}
+Schedule_tables {
+    Normal { LampRequest delay 10 ms; LampReply delay 15 ms; }
+}

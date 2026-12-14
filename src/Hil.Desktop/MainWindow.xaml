@@ -8,6 +8,7 @@
     <CommandBinding Command="{x:Static NavigationCommands.GoToPage}" Executed="NavigateTool"/>
   </Window.CommandBindings>
   <Window.Resources>
+    <BooleanToVisibilityConverter x:Key="RecoveryVisibility"/>
     <Style TargetType="Button">
       <Setter Property="Padding" Value="8,4"/>
     </Style>
@@ -46,6 +47,19 @@
           <TextBlock FontWeight="SemiBold" Text="Global Scalar HIL Testing Setup" VerticalAlignment="Center"/>
           <TextBlock Foreground="#5B6775" Margin="10,0,0,0" VerticalAlignment="Center" Text="{Binding ProjectTitle}"/>
         </StackPanel>
+      </DockPanel>
+    </Border>
+
+    <Border x:Name="UiRecoveryBanner" DockPanel.Dock="Top" Background="#FFF1D3" Padding="8"
+            Visibility="{Binding RequiresUiRecovery, Converter={StaticResource RecoveryVisibility}}">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+          <Button Content="Save As…" Command="{Binding SaveProjectAs}" Margin="2,0"/>
+          <Button Content="Reset platform" Command="{Binding Reset}" Margin="2,0"/>
+          <Button Content="Open known-good project…" Command="{Binding OpenProject}" Margin="2,0"/>
+        </StackPanel>
+        <TextBlock TextWrapping="Wrap" VerticalAlignment="Center"
+                   Text="An unexpected UI error stopped the virtual platform. Review the Message Viewer. Save a separate copy if needed; the current state has not been verified."/>
       </DockPanel>
     </Border>
 

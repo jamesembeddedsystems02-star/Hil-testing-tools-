@@ -39,7 +39,7 @@ internal static class Program
         var app = new App();
         app.InitializeComponent();
         app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
-        app.DispatcherUnhandledException += (_, e) => { failures.Add("Unhandled UI exception: " + e.Exception); e.Handled = true; };
+        app.DispatcherUnhandledException += (_, e) => { if (!e.Handled) { failures.Add("Unhandled UI exception: " + e.Exception); e.Handled = true; } };
         try
         {
             var window = new MainWindow
@@ -52,6 +52,27 @@ internal static class Program
             Console.WriteLine($"Window actual size: {window.ActualWidth}x{window.ActualHeight}");
             var tabs = (TabControl)window.FindName("Workspaces");
             var vm = (WorkbenchViewModel)window.DataContext;
+
+            var recoveryBanner = (FrameworkElement)window.FindName("UiRecoveryBanner");
+            vm.StartRecording.Execute(null);
+            vm.Start.Execute(null);
+            _ = app.Dispatcher.BeginInvoke(new Action(() => throw new FormatException("uncaught dispatcher recovery fixture")));
+            Pump(300);
+            if (!vm.RequiresUiRecovery || vm.IsRunning || vm.Bench.Recorder.IsRecording ||
+                vm.Bench.Recorder.Last == null || recoveryBanner.Visibility != Visibility.Visible ||
+                !vm.Messages.Any(m => m.Contains("System.FormatException: uncaught dispatcher recovery fixture", StringComparison.Ordinal)))
+                failures.Add("Dispatcher recovery did not stop/finalize the platform and show the recovery banner.");
+            vm.Start.Execute(null);
+            if (vm.IsRunning || App.CanOfferRecovery(new OutOfMemoryException()) ||
+                App.CanOfferRecovery(new InvalidOperationException("unknown")) ||
+                App.CanOfferRecovery(new ArgumentException("wrapper", new AccessViolationException())))
+                failures.Add("Dispatcher recovery accepted an unknown/fatal error or allowed restart without recovery.");
+            vm.Reset.Execute(null);
+            Pump(100);
+            if (vm.RequiresUiRecovery || recoveryBanner.Visibility != Visibility.Collapsed ||
+                vm.ProjectPath != null)
+                failures.Add("Explicit reset did not exit recovery or recovery saved without user permission.");
+            else Console.WriteLine("[Dispatcher recovery] Uncaught exception stopped and finalized the platform; original error visible, reset required, nothing saved.");
 
             var runningProject = vm.Project;
             var brokenProject = new Hil.Core.HilProject { Name = "Broken imported project", Sequences = [null!] };

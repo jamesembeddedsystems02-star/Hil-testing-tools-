@@ -110,8 +110,7 @@ public sealed class Bench
         var sample = Model.Step();
         ObserverTasks.AdvancePlantStep();
         Diagnostics.Observe(sample);
-        Events.Append((long)Math.Round(Model.Current.Time / Simulation.StepSeconds), Model.Current.Time,
-            "Platform", "ModelStep", "Simulation/Time", Model.Current.Time);
+        Events.ObserveModelStep((long)Math.Round(Model.Current.Time / Simulation.StepSeconds), Model.Current.Time);
         Recorder.Capture();
         Stepped?.Invoke();
         return sample;

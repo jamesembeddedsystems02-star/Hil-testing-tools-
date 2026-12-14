@@ -64,7 +64,12 @@ internal static class Ui
     public static void Safe(Action action)
     {
         try { action(); }
-        catch (Exception ex) { ErrorSink?.Invoke("Error: " + ex.Message); }
+        catch (Exception ex) when (App.CanOfferRecovery(ex) ||
+            ((ex.GetType() == typeof(InvalidOperationException) || ex.GetType() == typeof(OverflowException)
+               || ex.GetType() == typeof(System.Text.Json.JsonException) || ex.GetType() == typeof(System.IO.InvalidDataException)
+               || ex.GetType() == typeof(KeyNotFoundException))
+              && (ex.InnerException is null || App.CanOfferRecovery(ex.InnerException))))
+        { ErrorSink?.Invoke("Error: " + ex.Message); }
     }
 
     /// <summary>A ribbon group: commands side by side with the group caption underneath.</summary>

@@ -84,10 +84,18 @@ public sealed record BlockResult(int Index, string Block, Verdict Verdict, doubl
     public int Phase { get; init; }
 }
 
+public sealed record OnlinePacingEvidence(long Steps, double ScheduledSeconds, double WallSeconds,
+    double MaximumLagMilliseconds, long OverrunSteps)
+{
+    public double FinalLagMilliseconds => Math.Max(0, (WallSeconds - ScheduledSeconds) * 1000);
+    public string Describe() => FormattableString.Invariant($"Best-effort virtual pacing: {ScheduledSeconds:F3} s scheduled, {WallSeconds:F3} s wall; maximum step lag {MaximumLagMilliseconds:F1} ms; final lag {FinalLagMilliseconds:F1} ms; {OverrunSteps}/{Steps} steps more than one raster late. No hard real-time guarantee.");
+}
+
 public sealed record SequenceResult(string Name, Verdict Verdict, IReadOnlyList<BlockResult> Blocks, double VirtualDuration,
     TimeSpan WallTime, RecordingData Capture)
 {
     public AutomationRunEvidence? Evidence { get; init; }
+    public OnlinePacingEvidence? Pacing { get; init; }
     public string ExecutionMode { get; init; } = "Offline (fast)";
     public double InitialPlatformTime { get; init; }
     public string ApplicationName { get; init; } = "Standalone offline (no loaded application)";
@@ -703,6 +711,8 @@ public static class SequenceRunner
             b.Append("<h2>").Append(E(r.Name)).Append(" — <span class=v style=\"background:").Append(Color(r.Verdict)).Append("\">").Append(r.Verdict).Append("</span></h2>");
             b.Append("<p>Execution mode: ").Append(E(r.ExecutionMode)).Append(" · Initial platform time: ").Append(r.InitialPlatformTime.ToString("F2", CultureInfo.InvariantCulture)).Append(" s<br>Execution application: ").Append(E(r.ApplicationName)).Append("<br>Application build SHA-256: <code>")
                 .Append(E(r.ApplicationBuildSha256 ?? "not applicable (standalone offline)")).Append("</code></p>");
+            if (r.Pacing is { } pacing)
+                b.Append("<p>Timing evidence: ").Append(E(pacing.Describe())).Append("</p>");
             if (r.Evidence is { } e)
                 b.Append("<p>Run ID: ").Append(e.RunId).Append(" · UTC start: ").Append(e.StartedUtc.ToString("O", CultureInfo.InvariantCulture))
                  .Append(" · Initial scenario: ").Append(E(e.InitialScenario)).Append("<br>Sequence SHA-256: <code>").Append(e.SequenceSha256)

@@ -73,6 +73,41 @@ internal static class Program
                 failures.Add("ConfigurationDesk build/load did not install the expected virtual CAN model input.");
             else Console.WriteLine("[Configuration build/load] Unbuilt start blocked; valid CAN input application loaded.");
 
+            // Exercise the actual paced UI path on Windows, not the unpaced self-check.
+            if (vm.IsApplicationCurrent)
+            {
+                var previousScenario = vm.Bench.Scenario.Clone();
+                var sequence = new Hil.Core.TestSequence { Name = "Review pacing 60 seconds", Blocks =
+                {
+                    new Hil.Core.TestBlock { Kind = Hil.Core.BlockKind.LoadScenario, Text = "Manual follow (default)" },
+                    new Hil.Core.TestBlock { Kind = Hil.Core.BlockKind.Wait, Time = 60 },
+                    new Hil.Core.TestBlock { Kind = Hil.Core.BlockKind.Check, Variable = "Simulation/Time", Operator = "==", Value = 60 }
+                }};
+                Task<Hil.Core.SequenceResult>? task = null;
+                Dispatcher.CurrentDispatcher.BeginInvoke(new Action(() => task = vm.RunLiveAutomationAsync(sequence, false)));
+                var pacingTestClock = Stopwatch.StartNew();
+                while ((task is null || !task.IsCompleted) && pacingTestClock.Elapsed.TotalSeconds < 90) Pump(10);
+                if (task is null || !task.IsCompleted)
+                {
+                    vm.AbortLiveAutomation();
+                    Pump(500);
+                    throw new InvalidOperationException("60-second paced online run did not finish within 90 seconds.");
+                }
+                var pacedRun = task.GetAwaiter().GetResult();
+                var timing = pacedRun.Pacing;
+                if (pacedRun.Verdict != Hil.Core.Verdict.Passed || timing is null || timing.Steps != 3000 ||
+                    Math.Abs(pacedRun.VirtualDuration - 60) > 1e-8 || timing.WallSeconds < 59.9 ||
+                    timing.MaximumLagMilliseconds < 0 || timing.OverrunSteps < 0 || timing.OverrunSteps > timing.Steps ||
+                    (timing.WallSeconds > 60.1 && timing.FinalLagMilliseconds <= 100) || vm.IsRunning ||
+                    !vm.OnlinePacingStatus.Contains("overruns"))
+                    failures.Add("Paced online timing, evidence or platform ownership failed.");
+                else Console.WriteLine("[ONLINE-PACE-60] " + timing.Describe());
+                string report = Hil.Core.SequenceRunner.HtmlReport([pacedRun], "Windows 60-second online pacing validation");
+                if (!report.Contains("Timing evidence:") || !report.Contains("maximum step lag")) failures.Add("Paced online report is missing timing evidence.");
+                File.WriteAllText(Path.Combine(outDir, "online-pacing-60s.html"), report);
+                vm.LoadScenario(previousScenario);
+            }
+
             // A property edit after build must make the installed application
             // stale, and it cannot be started again until another build/load.
             string oldApp = vm.Project.Configuration.ApplicationName;

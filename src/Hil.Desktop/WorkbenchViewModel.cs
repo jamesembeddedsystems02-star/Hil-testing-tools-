@@ -77,6 +77,8 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
     public bool Collision => Sim.Collided;
     public bool IsRunning => timer.IsEnabled || LiveAutomationActive;
     public string RunState => LiveAutomationActive ? "AUTOMATION" : timer.IsEnabled ? "RUNNING" : "STOPPED";
+    public string OnlinePacingStatus { get; private set; } = "Online pacing idle";
+    void SetOnlinePacingStatus(string value) { OnlinePacingStatus = value; Notify(nameof(OnlinePacingStatus)); }
     public string ScenarioName => Bench.Scenario.Name;
     public string ApplicationName => Bench.ApplicationName;
     // The application includes the immutable I/O configuration and bus mapping
@@ -519,7 +521,10 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         long steps = 0;
         var pacingClock = new Stopwatch();
         double maxLagMs = 0;
+        long overruns = 0;
+        OnlinePacingEvidence? completedPacing = null;
         bool startedMeasurement = false;
+        SetOnlinePacingStatus(paced ? "Online pacing: starting" : "Online execution: unpaced");
         Log($"Automation owns the shared virtual platform: {sequence.Name}.");
         RefreshAll();
         try
@@ -550,14 +555,28 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
                         await Task.Delay(TimeSpan.FromMilliseconds(remainingMs), cancellation.Token);
                     else if (scenarioLoaded || steps % 5 == 0)
                         await Task.Delay(1, cancellation.Token); // keep abort/UI responsive when behind
-                    maxLagMs = Math.Max(maxLagMs, pacingClock.Elapsed.TotalMilliseconds - deadlineMs);
+                    double lag = Math.Max(0, pacingClock.Elapsed.TotalMilliseconds - deadlineMs);
+                    if (!scenarioLoaded)
+                    {
+                        maxLagMs = Math.Max(maxLagMs, lag);
+                        if (lag > Simulation.StepMilliseconds) overruns++;
+                    }
+                    if (scenarioLoaded || steps % 5 == 0)
+                        SetOnlinePacingStatus($"Online lag {lag:F1} ms · overruns {overruns}/{steps}");
                 }
                 if (!IsApplicationCurrent)
                     throw new InvalidOperationException("Application configuration changed during the live run; evidence cannot continue.");
                 cancellation.Token.ThrowIfCancellationRequested();
             }
-            return await SequenceRunner.RunOnPlatformAsync(sequence, Bench, Project.Configuration, Project.Scenarios,
+            var result = await SequenceRunner.RunOnPlatformAsync(sequence, Bench, Project.Configuration, Project.Scenarios,
                 Project.AutomationAliases, Update, cancellation.Token);
+            if (paced && pacingClock.IsRunning)
+            {
+                pacingClock.Stop();
+                completedPacing = new(steps, steps * Simulation.StepSeconds, pacingClock.Elapsed.TotalSeconds, maxLagMs, overruns);
+                return result with { Pacing = completedPacing };
+            }
+            return result;
         }
         finally
         {
@@ -568,8 +587,12 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
             finally
             {
                 liveAutomationCancellation = null;
-                if (paced && pacingClock.IsRunning)
-                    Log($"Automation pacing: {steps * Simulation.StepMilliseconds / 1000d:F3} s simulated; {pacingClock.Elapsed.TotalSeconds:F3} s wall; maximum step lag {maxLagMs:F1} ms (virtual, best effort).");
+                if (completedPacing is { } timing)
+                {
+                    Log(timing.Describe());
+                    SetOnlinePacingStatus($"Last online lag {timing.FinalLagMilliseconds:F1} ms · overruns {timing.OverrunSteps}/{timing.Steps}");
+                }
+                else SetOnlinePacingStatus("Online pacing idle");
                 Log($"Automation released platform clock at t={VirtualTime:F2} s.");
                 RefreshAll();
                 Ticked?.Invoke();

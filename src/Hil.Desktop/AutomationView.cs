@@ -546,7 +546,8 @@ public sealed class AutomationView : UserControl, ISelfCheck
             liveSummary.Text = $"Running {sequence.Name} on the shared platform — use Abort or platform Stop.";
             resultTabs.SelectedIndex = 2;
             lastLiveResult = await vm.RunLiveAutomationAsync(sequence, liveCapture.IsChecked == true);
-            liveSummary.Text = $"{lastLiveResult.Summary} — {lastLiveResult.VirtualDuration:F2} s virtual (historical online evidence)";
+            liveSummary.Text = $"{lastLiveResult.Summary} — {lastLiveResult.VirtualDuration:F2} s virtual (historical online evidence)"
+                + (lastLiveResult.Pacing is { } timing ? " · " + timing.Describe() : "");
             liveResults.ItemsSource = lastLiveResult.Blocks;
             resultTabs.SelectedIndex = 2;
         }

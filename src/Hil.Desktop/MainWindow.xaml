@@ -80,6 +80,8 @@
       <StatusBarItem Content="{Binding RecorderState}"/>
       <Separator/>
       <StatusBarItem Content="{Binding BusState}"/>
+      <Separator/>
+      <StatusBarItem Content="{Binding OnlinePacingStatus}"/>
     </StatusBar>
 
     <Grid Margin="0">

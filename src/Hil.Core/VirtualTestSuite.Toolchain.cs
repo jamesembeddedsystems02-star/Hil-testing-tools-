@@ -232,6 +232,74 @@ public static partial class VirtualTestSuite
             return (path && op && finite && !b.Recorder.IsRecording,
                 $"path={path}; operator={op}; finite={finite}; running={b.Recorder.IsRecording}");
         });
+        Test("REC-013", "40 ms pulse triggers despite 1 s recording raster, and duration stops at exact step", () =>
+        {
+            var b = new Bench();
+            b.Recorder.Channels.Clear();
+            b.Recorder.Channels.Add("ACC/SetSpeed");
+            b.Recorder.Downsample = 50; // store ordinary samples only once per second
+            b.Recorder.Trigger = new RecorderTrigger("ACC/SetSpeed", ">", 150);
+            b.Recorder.StopAfter = 0.5;
+            b.Recorder.Start();
+            b.Run(1);
+            b.Variables.Write("ACC/SetSpeed", 180);
+            b.Run(0.04); // short event between 1 s acquisition ticks
+            b.Variables.Write("ACC/SetSpeed", 80);
+            b.Run(0.6);
+            var r = b.Recorder.Last;
+            bool passed = !b.Recorder.IsRecording && r is not null &&
+                Math.Abs(b.Recorder.TriggerTime.GetValueOrDefault(-1) - 1.02) < 1e-8 &&
+                r.Time.Any(t => Math.Abs(t - 1.02) < 1e-8) &&
+                Math.Abs(r.Time[^1] - 1.52) < 1e-8 &&
+                Math.Abs(r.Values[0][0] - 180) < 1e-6;
+            return (passed, $"trigger={F(b.Recorder.TriggerTime ?? -1)}; end={F(r?.Time.LastOrDefault() ?? -1)}; samples={r?.SampleCount}");
+        });
+        Test("REC-014", "40 ms stop-trigger pulse is detected and preserved between 1 s rasters", () =>
+        {
+            var b = new Bench();
+            b.Recorder.Channels.Clear();
+            b.Recorder.Channels.Add("ACC/SetSpeed");
+            b.Recorder.Downsample = 50;
+            b.Recorder.StopTrigger = new RecorderTrigger("ACC/SetSpeed", ">", 150);
+            b.Recorder.Start();
+            b.Run(1);
+            b.Variables.Write("ACC/SetSpeed", 180);
+            b.Run(0.04);
+            b.Variables.Write("ACC/SetSpeed", 80);
+            var r = b.Recorder.Last;
+            bool passed = !b.Recorder.IsRecording && r is not null &&
+                Math.Abs(b.Recorder.StopTriggerTime.GetValueOrDefault(-1) - 1.02) < 1e-8 &&
+                Math.Abs(r.Time[^1] - 1.02) < 1e-8 &&
+                Math.Abs(r.Values[0][^1] - 180) < 1e-6;
+            return (passed, $"stop={F(b.Recorder.StopTriggerTime ?? -1)}; last sample={F(r?.Time.LastOrDefault() ?? -1)}");
+        });
+        Test("AUT-021", "Automation capture uses per-step triggers even with downsampled storage and aliases", () =>
+        {
+            var b = new Bench();
+            var settings = new AutomationCapture(
+                ["$Speed"], new RecorderTrigger("$Speed", ">", 150),
+                Downsample: 50, PreTrigger: 0, StopAfter: 0.5);
+            var recorder = settings.MakeRecorder(b.Variables, () => b.Time,
+                new Dictionary<string, string> { ["Speed"] = "ACC/SetSpeed" });
+            recorder.Start();
+            void Advance(int steps)
+            {
+                for (int i = 0; i < steps; ++i) { b.Step(); recorder.Capture(); }
+            }
+            Advance(50);
+            b.Variables.Write("ACC/SetSpeed", 180);
+            Advance(2);
+            b.Variables.Write("ACC/SetSpeed", 80);
+            Advance(30);
+            var r = recorder.Last;
+            bool passed = r is not null && !recorder.IsRecording &&
+                Math.Abs(recorder.TriggerTime.GetValueOrDefault(-1) - 1.02) < 1e-8 &&
+                Math.Abs(r.Time[^1] - 1.52) < 1e-8 &&
+                r.Channels.Single().Path == "ACC/SetSpeed" &&
+                Math.Abs(r.Values.Single()[0] - 180) < 1e-6;
+            return (passed, $"alias capture start={F(recorder.TriggerTime ?? -1)}, end={F(r?.Time.LastOrDefault() ?? -1)}");
+        });
+
         Test("REC-002", "Recorder start trigger with pre-trigger and automatic stop", () =>
         {
             var b = new Bench();

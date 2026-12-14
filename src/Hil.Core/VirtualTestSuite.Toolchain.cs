@@ -645,6 +645,53 @@ public static partial class VirtualTestSuite
             return (invalid && run.Tasks[0].Jobs == 0 && run.LastCompletionUs == 0,
                 $"invalid={invalid}; excluded endpoint={run.Tasks[0].Jobs == 0}");
         });
+        Test("IO-LAB-001", "Compiled analog input scales virtual voltage and models faults and recovery", () =>
+        {
+            var b = new Bench(); var c = SignalChainProject.Default();
+            var built = b.LoadApplication(c);
+            b.Variables.Write("IO/AI1/Stimulus", 2.5);
+            b.Variables.Write("IO/AI1/Override", 1);
+            b.Step();
+            bool nominal = b.Variables.Read("ACC/SetSpeed") == 108 && b.Variables.Read("IO/AI1/Value") == 2.5;
+            b.Variables.Write("IO/AI1/Fault", 1); b.Step();
+            bool open = b.Variables.Read("ACC/SetSpeed") == 0;
+            b.Variables.Write("IO/AI1/Fault", 3); b.Step();
+            bool supply = b.Variables.Read("ACC/SetSpeed") == 216;
+            b.Variables.Write("IO/AI1/Fault", 0); b.Step();
+            bool recovery = b.Variables.Read("ACC/SetSpeed") == 108;
+            b.Reset();
+            bool reset = b.Variables.Read("IO/AI1/Override") == 0 && b.Variables.Read("IO/AI1/Fault") == 0;
+            return (built.Success && nominal && open && supply && recovery && reset,
+                $"nominal={nominal}; open={open}; supply={supply}; recovery={recovery}; reset={reset}");
+        });
+        Test("IO-LAB-002", "Digital output follows the model, fault stays on pin and rebuild disconnects", () =>
+        {
+            var b = new Bench(); var c = SignalChainProject.Default();
+            c.Ports.Single(p => p.Name == "AebActive_Out").Variable = "Environment/RadarSensorOk";
+            var built = b.LoadApplication(c); b.Step();
+            bool nominal = b.Variables.Read("IO/DO1/Connected") == 1 && b.Variables.Read("IO/DO1/Value") == 1;
+            b.Variables.Write("IO/DO1/Fault", 2); b.Step();
+            bool isolated = b.Variables.Read("IO/DO1/Value") == 0 && b.Variables.Read("Environment/RadarSensorOk") == 1;
+            c.Functions.Single(f => f.Resource == "DO 1").ModelPort = "";
+            b.Step();
+            bool snapshot = b.Variables.Read("IO/DO1/Connected") == 1;
+            bool rebuild = b.LoadApplication(c).Success && b.Variables.Read("IO/DO1/Connected") == 0;
+            b.UnloadApplication();
+            bool unload = b.Variables.Read("IO/AI1/Connected") == 0;
+            return (built.Success && nominal && isolated && snapshot && rebuild && unload,
+                $"nominal={nominal}; isolated={isolated}; snapshot={snapshot}; rebuild={rebuild}; unload={unload}");
+        });
+        Test("IO-LAB-003", "Virtual rack values share recorder timestamps and reject recursive routing", () =>
+        {
+            var b = new Bench(); var c = SignalChainProject.Default(); b.LoadApplication(c);
+            b.Recorder.Channels.Clear(); b.Recorder.Channels.AddRange(["IO/AI1/Value", "ACC/SetSpeed"]);
+            b.Recorder.Start(); b.Variables.Write("IO/AI1/Stimulus", 1.25); b.Variables.Write("IO/AI1/Override", 1); b.Step();
+            var captured = b.Recorder.Stop();
+            bool synchronous = captured.SampleCount == 2 && captured.Values[0][1] == 1.25 && captured.Values[1][1] == 54;
+            c.Ports.Single(p => p.Name == "SetSpeed_In").Variable = "IO/AI1/Stimulus";
+            bool rejected = !b.LoadApplication(c).Success;
+            return (synchronous && rejected, $"synchronous={synchronous}; invalid route rejected={rejected}");
+        });
         Test("CFG-005", "Failed build leaves loaded routing intact; project switch unloads prior application", () =>
         {
             var bench = new Bench();

@@ -111,3 +111,7 @@ To export the virtual model's variable descriptions, use **Measurement → Calib
 ## Learning Lab — virtual CPU timing
 
 In Configuration, open **Timing learning lab** and compare the nominal and overloaded examples. Edit task periods, offsets and simulated execution costs to analyze load, delay and deadline misses. This is independent of the live plant. See [the timing exercise](LEARNING_LAB_TIMING.md) for expected results and knowledge checks.
+
+## Learning Lab — virtual I/O rack
+
+Open Configuration → Virtual rack lab, build the default signal chain and follow [Lab 02](LEARNING_LAB_VIRTUAL_IO.md). IO/ variables are available in Measurement and Automation; the virtual pin override is opt-in. This is a software fault model, not a physical I/O driver.

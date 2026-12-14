@@ -35,6 +35,7 @@ public sealed class Bench
                 inputPorts.ContainsKey(f.ModelPort))
             .Select(f => inputPorts[f.ModelPort].Variable)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        IoRack.Compile(compiled, Variables);
         applicationCanInputs = connectedInputs;
         LoadObserverTasks(new VirtualTaskSchedule(compiled.ObserverTasks));
         ApplicationName = compiled.ApplicationName;
@@ -43,7 +44,7 @@ public sealed class Bench
     }
 
     /// <summary>Project changes invalidate the old loaded application.</summary>
-    public void UnloadApplication() => applicationCanInputs = null;
+    public void UnloadApplication() { applicationCanInputs = null; IoRack.Unload(); }
     public void LoadObserverTasks(VirtualTaskSchedule schedule)
     {
         ObserverTasks = schedule ?? throw new ArgumentNullException(nameof(schedule));
@@ -53,6 +54,7 @@ public sealed class Bench
     readonly HashSet<SpeedSegment> releasedLeadConditions = new(ReferenceEqualityComparer.Instance);
     public Simulation Model { get; } = new();
     public VehicleEcuSimulation VehicleEcus { get; } = new();
+    public VirtualIoRack IoRack { get; } = new();
     public VariableRegistry Variables { get; }
     public VirtualCanBus Bus { get; } = new();
     public Recorder Recorder { get; }
@@ -121,6 +123,7 @@ public sealed class Bench
         Bus.Reset();
         Events.Reset();
         Diagnostics.Reset();
+        IoRack.Reset();
     }
 
     public Sample Step()
@@ -147,8 +150,10 @@ public sealed class Bench
             Bus.Process(t, Variables, suppressed, Simulation.StepSeconds, applicationCanInputs);
         }
         if (radarMessages.Count == 0) Model.RadarValid = SensorValid;
+        IoRack.ApplyInputs();
         var sample = Model.Step();
         VehicleEcus.Advance(sample, Model.EgoTravel, Simulation.StepSeconds);
+        IoRack.SampleOutputs();
         ObserverTasks.AdvancePlantStep();
         Diagnostics.Observe(sample);
         Events.ObserveModelStep((long)Math.Round(Model.Current.Time / Simulation.StepSeconds), Model.Current.Time);
@@ -224,6 +229,7 @@ public sealed class Bench
         P("AebDecel", "m/s²", -12, 0, "AEB deceleration command", p => p.AebDecel, (p, v) => p with { AebDecel = v });
         P("SensorRange", "m", 10, 1000, "Radar detection range", p => p.SensorRange, (p, v) => p with { SensorRange = v });
         VehicleEcus.Register(r);
+        IoRack.Register(r);
         return r;
     }
 }

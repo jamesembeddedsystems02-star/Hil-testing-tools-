@@ -32,6 +32,10 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
     readonly ListBox taskSummary = new();
     readonly TextBox timingEditor = new() { AcceptsReturn = true, MinHeight = 55, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     readonly ListBox timingResults = new();
+    readonly TextBox rackVoltage = new() { Text = "2.5", Width = 65 };
+    readonly CheckBox rackOverride = new() { Content = "Drive AI1", IsChecked = true };
+    readonly ComboBox rackFault = new() { ItemsSource = Enum.GetValues<VirtualPinFault>(), SelectedIndex = 0 };
+    readonly TextBlock rackStatus = new() { TextWrapping = TextWrapping.Wrap };
     readonly TextBlock timingStatus = new() { TextWrapping = TextWrapping.Wrap };
     readonly Button taskBuild = new() { Content = "Build and load tasks" };
     readonly TextBlock fmuSummary = new() { TextWrapping = TextWrapping.Wrap };
@@ -147,6 +151,16 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         fmuPorts.Columns.Add(Ui.TextColumn("Unit", nameof(FmuPort.Unit), .7));
         fmuPanel.Children.Add(fmuPorts);
         bottom.Items.Add(new TabItem { Header = "FMU metadata", Content = fmuPanel });
+        var rackPanel = new StackPanel();
+        rackPanel.Children.Add(new TextBlock { Text = "Virtual rack lab: build the default signal chain, drive AI1 (0–5 V), inject a fault and run the platform. DO1 observes the brake lamp. Software only.", TextWrapping = TextWrapping.Wrap });
+        rackPanel.Children.Add(Ui.Form(("AI1 voltage (V)", rackVoltage), ("Input override", rackOverride), ("AI1 fault", rackFault)));
+        var rackButtons = new WrapPanel();
+        rackButtons.Children.Add(Ui.Small("Apply virtual stimulus", ApplyRackStimulus));
+        rackButtons.Children.Add(Ui.Small("Read rack", RefreshRackStatus));
+        rackPanel.Children.Add(rackButtons);
+        rackPanel.Children.Add(rackStatus);
+        rackPanel.Children.Add(new TextBlock { Text = "All rack channels are available in Measurement via the IO/ variable prefix. Use a Display or Slider for values and fault controls; fault codes: 0 none, 1 open, 2 ground, 3 supply.", TextWrapping = TextWrapping.Wrap });
+        bottom.Items.Add(new TabItem { Header = "Virtual rack lab", Content = new ScrollViewer { Content = rackPanel } });
 
         var diagramScroll = new ScrollViewer { Content = diagram, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var centre = Ui.Rows(Ui.Pane("Signal chain — global working view", diagramScroll, summary), Ui.Pane("Function blocks (model–function mapping, hardware resources)", functions), 230);
@@ -393,6 +407,30 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         timingResults.ItemsSource = run.Tasks.Select(t => $"{t.Name}: {t.Jobs} jobs; {t.DeadlineMisses} misses; delay {t.MaxStartDelayUs} µs; response {t.MaxResponseUs} µs; period deviation {t.MaxPeriodDeviationUs} µs").ToArray();
     }
 
+    void ApplyRackStimulus()
+    {
+        if (vm is null) return;
+        if (!vm.IsApplicationCurrent)
+            throw new InvalidOperationException("Build and load the application before using the rack.");
+        if (!double.TryParse(rackVoltage.Text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double voltage) ||
+            !double.IsFinite(voltage) || voltage < 0 || voltage > 5)
+            throw new ArgumentException("AI1 requires a voltage between 0 and 5 V.");
+        var v = vm.Bench.Variables;
+        if (v.Read("IO/AI1/Connected") == 0) throw new InvalidOperationException("AI1 is not connected in the loaded application.");
+        v.Write("IO/AI1/Stimulus", voltage);
+        v.Write("IO/AI1/Override", rackOverride.IsChecked == true ? 1 : 0);
+        v.Write("IO/AI1/Fault", (int)(rackFault.SelectedItem is VirtualPinFault fault ? fault : VirtualPinFault.None));
+        vm.Log("Virtual AI1 stimulus staged; applied on next 20 ms step.");
+        RefreshRackStatus();
+    }
+
+    void RefreshRackStatus()
+    {
+        if (vm is null) return;
+        var v = vm.Bench.Variables;
+        rackStatus.Text = FormattableString.Invariant($"t={vm.Bench.Time:F2} s · AI1 connected={v.Read("IO/AI1/Connected"):F0}, effective={v.Read("IO/AI1/Value"):F2} V · ACC set speed={v.Read("ACC/SetSpeed"):F1} km/h · DO1={v.Read("IO/DO1/Value"):F0}");
+    }
+
     void LoadTaskEditor()
     {
         taskEditor.Text = string.Join(Environment.NewLine, Chain.ObserverTasks.Select(task =>
@@ -505,6 +543,22 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         taskEditor.Text = priorTasks;
         Build();
         yield return "virtual observer editor built 100 releases and a 5 ms first release";
+        rackVoltage.Text = "2.5";
+        rackOverride.IsChecked = true;
+        rackFault.SelectedItem = VirtualPinFault.None;
+        ApplyRackStimulus(); vm.Bench.Step(); RefreshRackStatus();
+        if (vm.Bench.Variables.Read("ACC/SetSpeed") != 108 || !rackStatus.Text.Contains("108.0"))
+            throw new InvalidOperationException("Virtual rack stimulus did not drive compiled analog input.");
+        rackFault.SelectedItem = VirtualPinFault.OpenCircuit;
+        ApplyRackStimulus(); vm.Bench.Step();
+        if (vm.Bench.Variables.Read("ACC/SetSpeed") != 0)
+            throw new InvalidOperationException("Virtual rack open circuit did not affect model input.");
+        rackFault.SelectedItem = VirtualPinFault.None;
+        ApplyRackStimulus(); vm.Bench.Step();
+        if (vm.Bench.Variables.Read("ACC/SetSpeed") != 108)
+            throw new InvalidOperationException("Virtual rack did not recover.");
+        vm.Bench.Reset();
+        yield return "Virtual rack lab: analog stimulus, open circuit, recovery and reset verified.";
         string fmuFixture = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"hil-smoke-{Guid.NewGuid():N}.fmu");
         try
         {

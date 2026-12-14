@@ -29,6 +29,9 @@ public sealed class ScenarioView : UserControl, ISelfCheck
     readonly Slider leadSlider = new() { Minimum = 0, Maximum = 140, Width = 160, Margin = new Thickness(4, 14, 4, 0) };
     readonly TextBlock leadValue = new() { Width = 70, Margin = new Thickness(2, 16, 2, 0) };
     readonly CheckBox onlineRadar = new() { Content = "Radar OK", Margin = new Thickness(6, 16, 6, 0) };
+    readonly DataGrid sweepResults = Ui.Table();
+    readonly TextBox sweepLow = Ui.Field(), sweepHigh = Ui.Field(), sweepCount = Ui.Field();
+    readonly TextBlock sweepStatus = Ui.Label("", 11.5);
     bool updating;
 
     public ScenarioView()
@@ -89,6 +92,7 @@ public sealed class ScenarioView : UserControl, ISelfCheck
         tabs.Items.Add(new TabItem { Header = "Maneuver (lead vehicle)", Content = Editable(segments, () => { segmentRows.Add(new SegmentRow { Start = Last(segmentRows.Select(r => r.Start)) + 5, TargetKph = 50, Accel = 2 }); segments.Items.Refresh(); }, () => RemoveSelected(segments, segmentRows)) });
         tabs.Items.Add(new TabItem { Header = "Traffic (fellows)", Content = Editable(traffic, () => { trafficRows.Add(new TrafficRow { Name = $"Fellow {trafficRows.Count + 1}", Kind = "Car", Distance = 40, Lateral = -3.6, SpeedKph = 60 }); traffic.Items.Refresh(); }, () => RemoveSelected(traffic, trafficRows)) });
         tabs.Items.Add(new TabItem { Header = "Fault events", Content = Editable(faults, () => { faultRows.Add(new FaultRow { Fault = ScenarioDefinition.RadarInvalid, Start = 5, End = 8 }); faults.Items.Refresh(); }, () => RemoveSelected(faults, faultRows)) });
+        tabs.Items.Add(new TabItem { Header = "Parameter sweep", Content = SweepPanel() });
 
         var preview = new StackPanel();
         preview.Children.Add(Ui.Label("Lead speed profile and fault windows (red)", 11, color: Ui.Muted));
@@ -114,6 +118,48 @@ public sealed class ScenarioView : UserControl, ISelfCheck
     }
 
     static double Last(IEnumerable<double> values) => values.DefaultIfEmpty(0).Max();
+
+    FrameworkElement SweepPanel()
+    {
+        var panel = new DockPanel();
+        var controls = new WrapPanel();
+        foreach (var (field, label, value) in new[] { (sweepLow, "From (m/s²)", "2"), (sweepHigh, "To (m/s²)", "6"), (sweepCount, "Runs", "3") })
+        {
+            field.Text = value;
+            System.Windows.Automation.AutomationProperties.SetName(field, label);
+            controls.Children.Add(Ui.Label(label, 11.5));
+            controls.Children.Add(field);
+        }
+        var run = new Button { Content = "Run virtual sweep" };
+        run.Click += (_, _) => Ui.Safe(RunSweep);
+        controls.Children.Add(run);
+        var heading = new StackPanel();
+        heading.Children.Add(Ui.Label("First lead segment ramp rate. Uses editor values and a fresh default virtual bench per run; never changes the loaded project or platform.", 11.5));
+        heading.Children.Add(controls);
+        heading.Children.Add(sweepStatus);
+        DockPanel.SetDock(heading, Dock.Top);
+        panel.Children.Add(heading);
+        sweepResults.AutoGenerateColumns = false;
+        sweepResults.Columns.Add(Ui.TextColumn("Run", nameof(ScenarioSweepResult.Run), .5));
+        sweepResults.Columns.Add(Ui.TextColumn("Ramp rate [m/s²]", nameof(ScenarioSweepResult.RampRate), 1));
+        sweepResults.Columns.Add(Ui.TextColumn("Minimum gap [m]", nameof(ScenarioSweepResult.MinimumGap), 1));
+        sweepResults.Columns.Add(Ui.TextColumn("Final lead [km/h]", nameof(ScenarioSweepResult.FinalLeadKph), 1));
+        sweepResults.Columns.Add(Ui.TextColumn("Collision", nameof(ScenarioSweepResult.Collision), 1));
+        panel.Children.Add(sweepResults);
+        return panel;
+    }
+
+    void RunSweep()
+    {
+        sweepResults.ItemsSource = null;
+        sweepStatus.Text = "";
+        if (!Ui.TryParse(sweepLow.Text, out double low) || !Ui.TryParse(sweepHigh.Text, out double high) || !int.TryParse(sweepCount.Text, out int count))
+            throw new FormatException("Enter numeric range endpoints and a whole number of runs.");
+        var scenario = FromEditor();
+        var results = ScenarioSweep.Run(scenario, low, high, count);
+        sweepResults.ItemsSource = results;
+        sweepStatus.Text = $"{scenario.Name}: {results.Count} virtual runs, {results.Count(r => r.Collision)} with collision. Not a hardware test or a requirement verdict.";
+    }
 
     static void RemoveSelected<T>(DataGrid grid, List<T> rows)
     {
@@ -156,6 +202,7 @@ public sealed class ScenarioView : UserControl, ISelfCheck
     {
         var s = Selected;
         if (s is null) return;
+        sweepResults.ItemsSource = null; sweepStatus.Text = "";
         name.Text = s.Name; description.Text = s.Description;
         ego.Text = Ui.Num(s.Initial.EgoSpeed * 3.6, "0.#"); lead.Text = Ui.Num(s.Initial.LeadSpeed * 3.6, "0.#");
         gap.Text = Ui.Num(s.Initial.Gap); setSpeed.Text = Ui.Num(s.Initial.SetSpeed * 3.6, "0.#"); duration.Text = Ui.Num(s.Duration);

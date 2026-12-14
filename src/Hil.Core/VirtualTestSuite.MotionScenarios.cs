@@ -14,6 +14,24 @@ public static partial class VirtualTestSuite
             return (bench, samples);
         }
 
+        test("TC-SCN-07", "Sweep lead ramp rate independently without modifying the scenario", () =>
+        {
+            var scenario = ScenarioLibrary.BuiltIn().Single(s => s.Name == "Lead vehicle brakes");
+            scenario.Duration = 7;
+            var before = ScenarioDefinition.ToJson(scenario);
+            var result = ScenarioSweep.Run(scenario, 1, 5, 3);
+            var repeated = ScenarioSweep.Run(scenario, 1, 5, 3);
+            bool Reject(double low, double high, int count) {
+                try { ScenarioSweep.Run(scenario, low, high, count); return false; }
+                catch (ArgumentException) { return true; }
+            }
+            return (result.Select(x => x.RampRate).SequenceEqual(new[] { 1d, 3d, 5d })
+                && result[0].FinalLeadKph > result[1].FinalLeadKph && result[1].FinalLeadKph > result[2].FinalLeadKph
+                && result.SequenceEqual(repeated) && before == ScenarioDefinition.ToJson(scenario)
+                && Reject(double.NaN, 5, 3) && Reject(4, 2, 3) && Reject(1, 16, 3)
+                && Reject(1, 5, 26) && Reject(1, Math.BitIncrement(1), 3),
+                $"3 deterministic virtual runs; final lead speeds: {string.Join(", ", result.Select(x => F(x.FinalLeadKph)))} km/h");
+        });
         test("MOT-SCN-001", "Adjacent overtake stays outside the target path", () =>
         {
             var (bench, samples) = Run("Adjacent lane overtaking");

@@ -146,7 +146,13 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
             {
                 if (RequiresUiRecovery) throw new InvalidOperationException("Reset the virtual platform or reopen a known-good project before starting.");
                 if (!IsApplicationCurrent)
-                    throw new InvalidOperationException("Build and load the application first in ConfigurationDesk. Edited signal chains or bus mappings require another build.");
+                {
+                    // Missing/stale application is an expected operator mistake,
+                    // not a runtime exception. Log reliably for the Message Viewer.
+                    Log("Start blocked: Build and load the application first in ConfigurationDesk. Edited signal chains or bus mappings require another build.");
+                    RefreshAll();
+                    return;
+                }
                 if (Bench.Bus.RepairMessage is { } repair) throw new InvalidOperationException(repair);
                 if (Bench.Bus.Enabled)
                 {

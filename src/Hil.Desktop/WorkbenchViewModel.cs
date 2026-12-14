@@ -33,6 +33,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
     public HilProject Project { get; private set; } = new();
     public string? ProjectPath { get; private set; }
     string savedProjectState;
+    int recordingArchiveFailures;
     public bool RequiresUiRecovery { get; private set; }
 
     internal void ContainUiFailure(Exception error)
@@ -98,6 +99,9 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
     public WorkbenchViewModel()
     {
         Ui.ErrorSink = Log;
+        // Measurements must survive a reset, project change and ordinary app exit.
+        // Register before any project commands can start the virtual recorder.
+        Bench.Recorder.Finished += ArchiveFinishedRecording;
         Project.ApplyTo(Bench);
         savedProjectState = Project.CaptureLiveState(Bench).ToJson();
         Start = new ActionCommand(() =>
@@ -185,6 +189,45 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         while (Messages.Count > 500) Messages.RemoveAt(Messages.Count - 1);
     }
 
+    void ArchiveFinishedRecording(RecordingData data)
+    {
+        if (data.SampleCount == 0)
+        {
+            Log("Recorder finished without samples; no measurement file created.");
+            return;
+        }
+        string? temporary = null;
+        try
+        {
+            string? configured = Environment.GetEnvironmentVariable("GLOBALSCALAR_RECORDINGS_DIRECTORY");
+            string directory = string.IsNullOrWhiteSpace(configured)
+                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "GlobalScalarHIL", "Recordings")
+                : Path.GetFullPath(configured);
+            Directory.CreateDirectory(directory);
+            string fileName = $"measurement-{data.StartUtc:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.mf4";
+            string target = Path.Combine(directory, fileName);
+            temporary = target + ".tmp";
+            // Never claim evidence exists until a complete MF4 file is published.
+            File.WriteAllBytes(temporary, data.ToMf4());
+            File.Move(temporary, target);
+            Log($"Measurement archived automatically ({data.SampleCount} samples): {target}");
+        }
+        catch (Exception ex) when (ex is not (OutOfMemoryException or AccessViolationException))
+        {
+            recordingArchiveFailures++;
+            Log($"WARNING: Measurement archive failed; samples remain in the Measurement Data Pool until the workbench closes. Export manually before exiting. {ex.Message}");
+        }
+        finally
+        {
+            if (temporary != null)
+            {
+                try { if (File.Exists(temporary)) File.Delete(temporary); }
+                catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
+        }
+    }
+
     void ResetPlatform()
     {
         timer.Stop();
@@ -227,6 +270,10 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
     public void ApplyProject(HilProject project, string? path)
     {
         timer.Stop();
+        // Capture the outgoing project's completed measurement in its original
+        // data-pool session before ProjectLoaded switches the active project filter.
+        if (Bench.Recorder.IsRecording) Bench.Recorder.Stop();
+        Ticked?.Invoke();
         project.ApplyTo(Bench, allowLegacyBusRepair: true);
         Project = project;
         ProjectPath = path;
@@ -288,6 +335,23 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
 
     internal bool ConfirmProjectChange(bool closing = false)
     {
+        if (closing)
+        {
+            if (Bench.Recorder.IsRecording)
+            {
+                Bench.Recorder.Stop();
+                RefreshAll();
+                Ticked?.Invoke();
+            }
+            if (recordingArchiveFailures > 0)
+            {
+                var confirm = MessageBox.Show(
+                    $"{recordingArchiveFailures} recording(s) could not be archived automatically. Export them from Measurement Data Pool before closing.\n\nClose and risk losing unexported data?",
+                    "Unarchived measurement evidence", MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning, MessageBoxResult.No);
+                if (confirm != MessageBoxResult.Yes) return false;
+            }
+        }
         if (!HasUnsavedProjectChanges) return true;
         var choice = MessageBox.Show(
             $"Save changes to '{Project.Name}' before {(closing ? "closing the workbench" : "switching projects")}?\n\nYes: Save. No: Discard changes. Cancel: Keep this project.",
@@ -327,7 +391,12 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
             Notify(n);
     }
 
-    public void Dispose() => timer.Stop();
+    public void Dispose()
+    {
+        timer.Stop();
+        if (Bench.Recorder.IsRecording) Bench.Recorder.Stop();
+        Bench.Recorder.Finished -= ArchiveFinishedRecording;
+    }
 
     sealed class ActionCommand(Action action) : ICommand
     {

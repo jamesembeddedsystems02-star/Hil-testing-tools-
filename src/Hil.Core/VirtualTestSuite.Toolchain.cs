@@ -185,6 +185,35 @@ public static partial class VirtualTestSuite
             bool unknown = Throws<KeyNotFoundException>(() => b.Variables.Read("Nope/Nothing"));
             return (written && ro && range && unknown, $"{b.Variables.All.Count} variables; write={written}; readOnly={ro}; range={range}");
         });
+        Test("REC-015", "Reset, scenario download and project apply preserve finished recording evidence", () =>
+        {
+            var b = new Bench();
+            var events = new List<RecordingData>();
+            b.Recorder.Finished += events.Add;
+            b.Recorder.Start();
+            b.Run(0.2);
+            b.Reset();
+            bool resetKept = events.Count == 1 && !b.Recorder.IsRecording &&
+                b.Recorder.Last == events[0] && events[0].SampleCount == 11 &&
+                Math.Abs(events[0].Time[^1] - 0.2) < 1e-8;
+
+            b.Recorder.Start();
+            b.Run(0.14);
+            b.LoadScenario(ScenarioLibrary.BuiltIn()[0]);
+            bool downloadKept = events.Count == 2 && b.Recorder.Last == events[1] &&
+                events[1].SampleCount == 8 && events[0].SampleCount == 11;
+
+            b.Recorder.Start();
+            b.Run(0.08);
+            new HilProject().ApplyTo(b);
+            bool projectKept = events.Count == 3 && b.Recorder.Last == events[2] &&
+                events[2].SampleCount == 5 && events[1].SampleCount == 8;
+
+            b.Reset();
+            bool noDuplicate = events.Count == 3 && b.Recorder.Last == events[2];
+            return (resetKept && downloadKept && projectKept && noDuplicate,
+                $"reset={resetKept}; download={downloadKept}; apply={projectKept}; unique finish events={events.Count}");
+        });
         Test("REC-001", "Recorder raster and CSV export", () =>
         {
             var b = new Bench(); b.Recorder.Downsample = 5; b.Recorder.Start(); b.Run(1); var r = b.Recorder.Stop();

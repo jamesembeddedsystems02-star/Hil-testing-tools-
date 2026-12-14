@@ -52,6 +52,7 @@ public sealed class Bench
 
     readonly HashSet<SpeedSegment> releasedLeadConditions = new(ReferenceEqualityComparer.Instance);
     public Simulation Model { get; } = new();
+    public VehicleEcuSimulation VehicleEcus { get; } = new();
     public VariableRegistry Variables { get; }
     public VirtualCanBus Bus { get; } = new();
     public Recorder Recorder { get; }
@@ -109,6 +110,8 @@ public sealed class Bench
         var calibration = Model.Parameters;
         Model.Reset(Scenario.Initial);
         Model.Parameters = calibration;
+        VehicleEcus.Reset();
+        VehicleEcus.Advance(Model.Current, Model.EgoTravel, 0);
         releasedLeadConditions.Clear();
         Model.Traffic.Clear();
         Model.Traffic.AddRange(Scenario.Traffic);
@@ -145,6 +148,7 @@ public sealed class Bench
         }
         if (radarMessages.Count == 0) Model.RadarValid = SensorValid;
         var sample = Model.Step();
+        VehicleEcus.Advance(sample, Model.EgoTravel, Simulation.StepSeconds);
         ObserverTasks.AdvancePlantStep();
         Diagnostics.Observe(sample);
         Events.ObserveModelStep((long)Math.Round(Model.Current.Time / Simulation.StepSeconds), Model.Current.Time);
@@ -219,6 +223,7 @@ public sealed class Bench
         P("AebTtc", "s", 0, 5, "AEB TTC trigger threshold", p => p.AebTtc, (p, v) => p with { AebTtc = v });
         P("AebDecel", "m/s²", -12, 0, "AEB deceleration command", p => p.AebDecel, (p, v) => p with { AebDecel = v });
         P("SensorRange", "m", 10, 1000, "Radar detection range", p => p.SensorRange, (p, v) => p with { SensorRange = v });
+        VehicleEcus.Register(r);
         return r;
     }
 }

@@ -30,6 +30,9 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
     };
     readonly TextBox taskEditor = new() { AcceptsReturn = true, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     readonly ListBox taskSummary = new();
+    readonly TextBox timingEditor = new() { AcceptsReturn = true, MinHeight = 55, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    readonly ListBox timingResults = new();
+    readonly TextBlock timingStatus = new() { TextWrapping = TextWrapping.Wrap };
     readonly Button taskBuild = new() { Content = "Build and load tasks" };
     readonly TextBlock fmuSummary = new() { TextWrapping = TextWrapping.Wrap };
     readonly DataGrid fmuPorts = Ui.Table();
@@ -115,6 +118,21 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         taskPanel.Children.Add(taskControls);
         taskPanel.Children.Add(taskSummary);
         bottom.Items.Add(new TabItem { Header = "Virtual tasks", Content = taskPanel });
+        var timingPanel = new DockPanel();
+        var timingControls = new StackPanel();
+        timingControls.Children.Add(new TextBlock { Text = "Virtual CPU timing lab (1 s): name, period ms, offset ms, simulated execution µs. Not measured Windows timing or plant execution.", TextWrapping = TextWrapping.Wrap });
+        timingControls.Children.Add(timingEditor);
+        var timingButtons = new WrapPanel();
+        timingButtons.Children.Add(Ui.Small("Nominal example", () => LoadTimingExample(false)));
+        timingButtons.Children.Add(Ui.Small("Overloaded example", () => LoadTimingExample(true)));
+        timingButtons.Children.Add(Ui.Small("Analyze timing", AnalyzeTiming));
+        timingControls.Children.Add(timingButtons);
+        timingControls.Children.Add(timingStatus);
+        DockPanel.SetDock(timingControls, Dock.Top);
+        timingPanel.Children.Add(timingControls);
+        timingPanel.Children.Add(timingResults);
+        bottom.Items.Add(new TabItem { Header = "Timing learning lab", Content = timingPanel });
+        LoadTimingExample(false);
         var fmuPanel = new DockPanel();
         var fmuHeader = new StackPanel();
         fmuHeader.Children.Add(Ui.Small("Inspect FMU metadata…", BrowseFmu));
@@ -351,6 +369,30 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         vm.Log($"Model port '{candidate.Name}_Out' added for {candidate.Path}.");
     }
 
+    void LoadTimingExample(bool overload)
+    {
+        timingEditor.Text = string.Join(Environment.NewLine, VirtualTimingLab.Sample(overload).Select(t =>
+            FormattableString.Invariant($"{t.Name}, {t.PeriodMs}, {t.OffsetMs}, {t.ExecutionUs}")));
+        AnalyzeTiming();
+    }
+
+    void AnalyzeTiming()
+    {
+        if (timingEditor.Text.Length > 4096) throw new ArgumentException("Timing editor exceeds 4096 characters.");
+        var tasks = new List<TimingLabTask>();
+        foreach (var line in timingEditor.Text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var fields = line.Split(',', StringSplitOptions.TrimEntries);
+            if (fields.Length != 4 || !int.TryParse(fields[1], out int period) ||
+                !int.TryParse(fields[2], out int offset) || !int.TryParse(fields[3], out int cost))
+                throw new ArgumentException("Expected name, period ms, offset ms, execution µs.");
+            tasks.Add(new(fields[0], period, offset, cost));
+        }
+        var run = VirtualTimingLab.Run(tasks, 1000);
+        timingStatus.Text = $"Offered load {run.OfferedUtilization:P1} · deadline misses {run.Tasks.Sum(t => t.DeadlineMisses)} · simulated CPU only";
+        timingResults.ItemsSource = run.Tasks.Select(t => $"{t.Name}: {t.Jobs} jobs; {t.DeadlineMisses} misses; delay {t.MaxStartDelayUs} µs; response {t.MaxResponseUs} µs; period deviation {t.MaxPeriodDeviationUs} µs").ToArray();
+    }
+
     void LoadTaskEditor()
     {
         taskEditor.Text = string.Join(Environment.NewLine, Chain.ObserverTasks.Select(task =>
@@ -445,6 +487,14 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         if (vm is null) throw new InvalidOperationException("View not attached.");
         Build();
         yield return $"default build: {(buildLog.Items.Count > 0 ? buildLog.Items[buildLog.Items.Count - 1] : "no log")}";
+        LoadTimingExample(false);
+        if (!timingStatus.Text.Contains("deadline misses 0") || timingResults.Items.Count != 3)
+            throw new InvalidOperationException("Nominal timing lab did not show three schedulable tasks.");
+        LoadTimingExample(true);
+        if (timingStatus.Text.Contains("deadline misses 0"))
+            throw new InvalidOperationException("Overloaded timing lab did not show deadline misses.");
+        LoadTimingExample(false);
+        yield return "Timing learning lab: nominal and overloaded virtual CPU cases analyzed.";
         string priorTasks = taskEditor.Text;
         taskEditor.Text = "Monitor, 10, 0\nStaggered, 100, 5";
         bottom.SelectedIndex = 2;

@@ -188,6 +188,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
             vm = model;
             regression.ItemsSource = vm.Results;
             vm.ProjectLoaded += OnProjectLoaded;
+            vm.VariablesChanged += RefreshVerdicts;
             vm.ScenarioAdded += _ => { scenario.ItemsSource = vm.Project.Scenarios.Select(s => s.Name).ToList(); };
             RefreshAliasEditor();
             FillProject();
@@ -270,7 +271,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
     }
 
     string CurrentSetup() => !vm!.IsApplicationCurrent ? "application-not-current" : AutomationRunEvidence.SetupFingerprint(vm.Project.Scenarios,
-        vm.Bench.Model.Parameters, vm.Bench.Bus, vm.Bench.Scenario, includeLiveBusManipulations.IsChecked == true, vm.Project.AutomationAliases);
+        vm.Bench.Model.Parameters, vm.Bench.Bus, vm.Bench.Scenario, includeLiveBusManipulations.IsChecked == true, vm.Project.AutomationAliases, vm.Bench.CalculatedVariables);
 
     SequenceResult? CurrentResult(TestSequence sequence, string setup) =>
         results.TryGetValue(sequence, out var run) && run.Evidence?.Matches(sequence, setup) == true &&

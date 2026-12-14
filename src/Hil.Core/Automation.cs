@@ -182,7 +182,7 @@ public static class SequenceRunner
             }
         }
         var evidence = new AutomationRunEvidence(Guid.NewGuid(), DateTime.UtcNow, AutomationRunEvidence.SequenceFingerprint(sequence),
-            AutomationRunEvidence.SetupFingerprint(library, bench.Model.Parameters, projectBus ?? bench.Bus, initialScenario ?? bench.Scenario, includeLiveBusManipulations, aliases),
+            AutomationRunEvidence.SetupFingerprint(library, bench.Model.Parameters, projectBus ?? bench.Bus, initialScenario ?? bench.Scenario, includeLiveBusManipulations, aliases, live ? bench.CalculatedVariables : calculatedVariables),
             (initialScenario ?? bench.Scenario).Name) { BusManipulation = manipulation, VariableAliases = aliasSnapshot };
         string applicationName = application?.ApplicationName ?? "Standalone offline (no loaded application)";
         string? applicationSha = application is null ? null : ApplicationBuildFingerprint(application, projectBus ?? bench.Bus);
@@ -289,7 +289,7 @@ public static class SequenceRunner
                 {
                     case BlockKind.If:
                     {
-                        double actual = bench.Variables.Read(AutomationVariableAliases.Resolve(block.Variable, aliases)!);
+                        double actual = bench.Variables[AutomationVariableAliases.Resolve(block.Variable, aliases)!].ReadChecked();
                         bool condition = Compare(actual, block.Operator, block.Value, block.Tolerance);
                         results.Add(new(pc, block.Describe(), Verdict.Info, bench.Time, $"{block.Variable} = {Num(actual)} → {(condition ? "then" : "else")}{iteration}") { Phase = phases.Count + 1 });
                         pc = condition ? pc + 1 : match[pc] + 1;   // match[If] = Else or EndIf
@@ -516,7 +516,7 @@ public static class SequenceRunner
                 CheckTime(bench, b.Time);
                 var v = bench.Variables[Path()];
                 double end = bench.Time + b.Time;
-                while (!Compare(v.Read(), b.Operator, b.Value, b.Tolerance))
+                while (!Compare(v.ReadChecked(), b.Operator, b.Value, b.Tolerance))
                 {
                     if (bench.Time >= end - 1e-9)
                         return new(index, d, Verdict.Failed, bench.Time, $"Timeout: {b.Variable} = {Value(v.Read())}");
@@ -526,7 +526,7 @@ public static class SequenceRunner
             }
             case BlockKind.Check:
             {
-                double actual = bench.Variables.Read(Path());
+                double actual = bench.Variables[Path()].ReadChecked();
                 bool ok = Compare(actual, b.Operator, b.Value, b.Tolerance);
                 return new(index, d, ok ? Verdict.Passed : Verdict.Failed, bench.Time, $"{b.Variable} = {Value(actual)}");
             }
@@ -537,7 +537,7 @@ public static class SequenceRunner
                 double end = bench.Time + b.Time, min = double.MaxValue, max = double.MinValue;
                 while (true)
                 {
-                    double actual = v.Read();
+                    double actual = v.ReadChecked();
                     min = Math.Min(min, actual); max = Math.Max(max, actual);
                     if (!Compare(actual, b.Operator, b.Value, b.Tolerance))
                         return new(index, d, Verdict.Failed, bench.Time, FormattableString.Invariant($"Violated at t = {bench.Time:F2} s: {b.Variable} = {Value(actual)}"));
@@ -547,7 +547,7 @@ public static class SequenceRunner
                 return new(index, d, Verdict.Passed, bench.Time, $"Held for {Value(b.Time)} s (min {Value(min)}, max {Value(max)})");
             }
             case BlockKind.Log:
-                return new(index, d, Verdict.Info, bench.Time, $"{b.Variable} = {Value(bench.Variables.Read(Path()))}");
+                return new(index, d, Verdict.Info, bench.Time, $"{b.Variable} = {Value(bench.Variables[Path()].ReadChecked())}");
             case BlockKind.Waveform:
             {
                 CheckTime(bench, b.Time);

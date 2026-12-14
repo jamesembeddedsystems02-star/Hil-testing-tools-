@@ -24,9 +24,11 @@ public sealed record AutomationRunEvidence(Guid RunId, DateTime StartedUtc, stri
 
     public static string SetupFingerprint(IEnumerable<ScenarioDefinition> scenarios,
         ModelParameters calibration, VirtualCanBus bus, ScenarioDefinition initialScenario,
-        bool includeLiveBusManipulations = false, IReadOnlyDictionary<string, string>? variableAliases = null) => Hash(new
+        bool includeLiveBusManipulations = false, IReadOnlyDictionary<string, string>? variableAliases = null,
+        IReadOnlyList<CalculatedVariableDefinition>? calculatedVariables = null) => Hash(new
     {
-        Schema = 5,
+        Schema = 6,
+        CalculatedVariables = calculatedVariables?.ToArray() ?? Array.Empty<CalculatedVariableDefinition>(),
         VariableAliases = AutomationVariableAliases.Snapshot(variableAliases),
         Simulation.StepSeconds,
         Scenarios = scenarios.ToArray(),

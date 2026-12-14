@@ -68,15 +68,20 @@ public sealed class VirtualPlotBuffer
         bool fired = false;
         if (trigger is not null)
         {
-            bool condition = SequenceRunner.Compare(triggerVariable!.Read(), trigger.Operator, trigger.Level);
-            fired = trigger.Mode switch
+            double value = triggerVariable!.ReadForEvidence();
+            if (!double.IsFinite(value)) previous = null;
+            else
             {
-                RecorderTriggerMode.Rising => previous == false && condition,
-                RecorderTriggerMode.Falling => previous == true && !condition,
-                RecorderTriggerMode.Level => condition,
-                _ => false
-            };
-            previous = condition;
+                bool condition = SequenceRunner.Compare(value, trigger.Operator, trigger.Level);
+                fired = trigger.Mode switch
+                {
+                    RecorderTriggerMode.Rising => previous == false && condition,
+                    RecorderTriggerMode.Falling => previous == true && !condition,
+                    RecorderTriggerMode.Level => condition,
+                    _ => false
+                };
+                previous = condition;
+            }
         }
         bool begin = fired && !acquiring && (!TriggerTime.HasValue || trigger!.Repeat);
         bool end = acquiring && time >= SweepEnd!.Value - 1e-9;

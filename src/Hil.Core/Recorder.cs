@@ -95,7 +95,9 @@ public sealed class Recorder
         bool? previous;
         public bool Sample()
         {
-            var current = SequenceRunner.Compare(variable.Read(), condition.Operator, condition.Value);
+            double value = variable.ReadForEvidence();
+            if (!double.IsFinite(value)) { previous = null; return false; }
+            var current = SequenceRunner.Compare(value, condition.Operator, condition.Value);
             bool fired = condition.Mode switch
             {
                 RecorderTriggerMode.Rising => previous == false && current,
@@ -130,7 +132,12 @@ public sealed class Recorder
         if (IsRecording) throw new InvalidOperationException("Recorder is already running.");
         var pendingStart = CreateObserver(Trigger, nameof(Trigger));
         var pendingStop = CreateObserver(StopTrigger, nameof(StopTrigger));
-        active = Channels.Distinct(StringComparer.OrdinalIgnoreCase).Select(p => variables[p]).ToArray();
+        // Include a quality channel automatically for each selected calculated variable.
+        // The original numeric sample retains its legacy zero fallback; validity distinguishes it from a real zero.
+        var requested = Channels.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var quality = requested.Where(p => p.StartsWith(CalculatedVariableDefinition.Prefix, StringComparison.OrdinalIgnoreCase))
+            .Select(p => CalculatedVariableDefinition.ValidityPrefix + p[CalculatedVariableDefinition.Prefix.Length..]);
+        active = requested.Concat(quality).Distinct(StringComparer.OrdinalIgnoreCase).Select(p => variables[p]).ToArray();
         if (active.Length + 1 > maxValues) throw new InvalidOperationException("Selected channels exceed the recording capacity.");
         startObserver = pendingStart;
         stopObserver = pendingStop;

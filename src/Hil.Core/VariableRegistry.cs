@@ -9,7 +9,7 @@ public enum VariableKind { Measurement, Input, Parameter }
 /// accessed through an ASAM XIL MAPort (read/write by path).
 /// </summary>
 public sealed class Variable(string path, string unit, VariableKind kind, double min, double max, string description,
-    Func<double> read, Action<double>? write = null)
+    Func<double> read, Action<double>? write = null, Func<double>? evidenceRead = null)
 {
     public string Path { get; } = path;
     public string Name => Path[(Path.LastIndexOf('/') + 1)..];
@@ -21,6 +21,14 @@ public sealed class Variable(string path, string unit, VariableKind kind, double
     public string Description { get; } = description;
     public bool Writable => write != null;
     public double Read() => read();
+    // Calculated variables preserve the legacy numeric display fallback but expose raw validity for evidence.
+    public double ReadForEvidence() => evidenceRead is null ? read() : evidenceRead();
+    public double ReadChecked()
+    {
+        double value = ReadForEvidence();
+        if (!double.IsFinite(value)) throw new InvalidOperationException($"Invalid calculated or non-finite value: {Path}. Guard the expression or test its validity explicitly.");
+        return value;
+    }
 
     public void Write(double value)
     {

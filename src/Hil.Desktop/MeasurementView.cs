@@ -1002,7 +1002,8 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
         public event PropertyChangedEventHandler? PropertyChanged;
         public void Update()
         {
-            string text = v.Path == "ACC/Mode" ? VariableRegistry.ModeName(v.Read()) : Ui.Num(v.Read(), "0.###");
+            double raw = v.ReadForEvidence();
+            string text = !double.IsFinite(raw) ? "Invalid" : v.Path == "ACC/Mode" ? VariableRegistry.ModeName(raw) : Ui.Num(raw, "0.###");
             if (text == Value) return;
             Value = text;
             PropertyChanged?.Invoke(this, new(nameof(Value)));

@@ -33,6 +33,27 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
     public HilProject Project { get; private set; } = new();
     public string? ProjectPath { get; private set; }
     string savedProjectState;
+    public bool RequiresUiRecovery { get; private set; }
+
+    internal void ContainUiFailure(Exception error)
+    {
+        timer.Stop();
+        runClock.Stop();
+        RequiresUiRecovery = true;
+        Log("Unhandled UI error; platform stopped. " + error);
+        if (Bench.Recorder.IsRecording) Bench.Recorder.Stop();
+        Notify(nameof(RunState));
+        Notify(nameof(IsRunning));
+        Notify(nameof(RecorderState));
+        Notify(nameof(RequiresUiRecovery));
+    }
+
+    void CompleteUiRecovery()
+    {
+        if (!RequiresUiRecovery) return;
+        RequiresUiRecovery = false;
+        Notify(nameof(RequiresUiRecovery));
+    }
     public bool HasUnsavedProjectChanges => Project.CaptureLiveState(Bench).ToJson() != savedProjectState;
     public ObservableCollection<string> Messages { get; } = new();
     public ObservableCollection<TestResult> Results { get; } = new();
@@ -83,6 +104,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         {
             if (!timer.IsEnabled)
             {
+                if (RequiresUiRecovery) throw new InvalidOperationException("Reset the virtual platform or reopen a known-good project before starting.");
                 if (Bench.Bus.RepairMessage is { } repair) throw new InvalidOperationException(repair);
                 if (Bench.Bus.Enabled)
                 {
@@ -171,6 +193,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         RefreshAll();
         PlatformReset?.Invoke();
         Ticked?.Invoke();
+        CompleteUiRecovery();
     }
 
     public void RegisterScenario(ScenarioDefinition scenario)
@@ -222,6 +245,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         ProjectLoaded?.Invoke();
         PlatformReset?.Invoke();
         Ticked?.Invoke();
+        CompleteUiRecovery();
     }
 
     /// <summary>Copies live bus settings back into the project and writes it.</summary>

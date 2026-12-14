@@ -18,7 +18,7 @@ dotnet run --project tests/Hil.SmokeTests/Hil.SmokeTests.csproj -- results.csv
 dotnet run --project tests/Hil.UiSmoke/Hil.UiSmoke.csproj -- screenshots
 ```
 
-`Hil.Core` and the 48 regression tests also build and run on Linux and macOS.
+`Hil.Core` and the virtual regression suite also build and run on Linux and macOS.
 
 ## Workspaces
 
@@ -37,7 +37,7 @@ Everything is saved in one project file (`.gshil`). Each workspace has a ribbon 
 
 - [User guide](docs/USER_GUIDE.md) — installation, workflow, workspaces, troubleshooting.
 - [Developer guide](docs/DEVELOPER_GUIDE.md) — architecture, file inventory, signal dictionary, model equations.
-- [Test catalog](docs/TEST_CATALOG.md) — 48 automated tests and the Windows GUI smoke test.
+- [Test catalog](docs/TEST_CATALOG.md) — curated test examples, how to generate the complete CSV, and the Windows GUI smoke test.
 - [Gap review against dSPACE](docs/DSPACE_GAP_REVIEW.md) — what matches the real toolchain and what is still missing.
 - [Hardware roadmap](docs/HARDWARE_ROADMAP.md) — proposed architecture and safety/acceptance gates.
 - [dSPACE interface reference](docs/DSPACE_UI_REFERENCE.md), [integrated workspaces](docs/INTEGRATED_WORKSPACES.md), [Motion workspace](docs/MOTION_VIEW.md), [software parity acceptance](docs/SOFTWARE_PARITY_ACCEPTANCE.md).

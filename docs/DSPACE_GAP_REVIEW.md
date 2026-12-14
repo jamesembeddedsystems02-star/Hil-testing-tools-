@@ -54,6 +54,6 @@ Status legend: **Done** = implemented and covered by automated tests or the Wind
 
 ## 5. Validation
 
-- The [regression test catalog](TEST_CATALOG.md#model-and-toolchain-tests) explains how to run the model/toolchain suite. For the exact test list and outcomes on a commit, use `results.csv` from that commit's `virtual-test-results` [CI artifact](https://github.com/jamesembeddedsystems02-star/Hil-testing-tools-/actions/workflows/ci.yml).
+- The [regression test catalog](TEST_CATALOG.md#complete-model-and-toolchain-results) explains how to run the model/toolchain suite. For the exact test list and outcomes on a commit, use `results.csv` from that commit's `virtual-test-results` [CI artifact](https://github.com/jamesembeddedsystems02-star/Hil-testing-tools-/actions/workflows/ci.yml).
 - MF4 output checked with asammdf (version 4.10, units, timestamps, values match the CSV export).
 - Windows GUI smoke test (`tests/Hil.UiSmoke`) opens the real application on GitHub Actions, runs every workspace's self-check (build, calibration, recording, scenario download, sequence execution, bus manipulation and timeout) and fails on exceptions or WPF binding errors. Screenshots are uploaded as the `ui-screenshots` artifact.

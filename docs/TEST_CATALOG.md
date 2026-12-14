@@ -2,7 +2,7 @@
 
 These tests validate the simplified in-process model and the toolchain layer around it. They do not establish ISO 26262 compliance, OEM requirements coverage, sensor performance or hardware readiness.
 
-## Model and toolchain tests
+## Complete model and toolchain results
 
 Run on any OS with the .NET 10 SDK:
 
@@ -10,9 +10,13 @@ Run on any OS with the .NET 10 SDK:
 dotnet run --project tests/Hil.SmokeTests/Hil.SmokeTests.csproj -c Release -- results.csv
 ```
 
-Exit code 0 means every test passed. CSV fields: id, name, result (PASS/FAIL), evidence. Exceptions inside a test are captured as failed evidence. CI runs the suite on every push and uploads `results.csv` in the `virtual-test-results` artifact. Use that artifact for the tested commit as the authoritative list, count and verdicts. The entries below are examples from an earlier run, not the complete current suite.
+Exit code 0 means every test passed. CSV fields: id, name, result (PASS/FAIL), evidence. Exceptions inside a test are captured as failed evidence. For a GitHub run, open [Build and virtual tests](https://github.com/jamesembeddedsystems02-star/Hil-testing-tools-/actions/workflows/ci.yml), select the run for the exact commit, and download `virtual-test-results` → `results.csv`. The generated CSV is authoritative for the case list, count and verdicts for that commit.
 
-| ID | Test | Evidence from the last verified run |
+## Curated examples
+
+This illustrative subset helps readers learn what to look for in a CSV. The example evidence is historical, not a claim about the latest run.
+
+| ID | Test | Example evidence |
 |---|---|---|
 | SIM-001 | Fixed virtual time | time=10.000000 s |
 | ACC-001 | Following response | speed=13.919 m/s; gap=23.883 m |
@@ -33,7 +37,7 @@ Exit code 0 means every test passed. CSV fields: id, name, result (PASS/FAIL), e
 | TRF-001 | Pedestrian crossing triggers AEB without contact | AEB=True on 'Pedestrian'; collision=False |
 | TRF-002 | Object outside the ego path is ignored by the radar | target=Lead vehicle; mode=ACC |
 | SCN-001 | Lead maneuver ramps at the configured deceleration | lead 100.008 → 85.608 km/h in 1 s |
-| SCN-002 | All built-in scenarios survive JSON round trip and validation | 8 scenarios |
+| SCN-002 | All built-in scenarios survive JSON round trip and validation | Built-in scenarios deserialize and validate |
 | SCN-003 | Invalid scenario rejected | negative accel rejected |
 | VAR-001 | Variable access: calibration write, read-only and range protection | 28 variables; write=True; readOnly=True; range=True |
 | REC-001 | Recorder raster and CSV export | samples=11; channels=8 |

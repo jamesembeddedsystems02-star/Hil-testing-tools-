@@ -730,6 +730,16 @@ public static partial class VirtualTestSuite
             return (invalid && run.Tasks[0].Jobs == 0 && run.LastCompletionUs == 0,
                 $"invalid={invalid}; excluded endpoint={run.Tasks[0].Jobs == 0}");
         });
+        Test("PLOT-QUALITY-001", "Display raster keeps invalid samples distinct from genuine zero and recovery", () =>
+        {
+            var b = new Bench(); b.ApplyCalculatedVariables([new("VoltageRatio","1/([Vehicle/Input/SupplyVoltage]-7)")]);
+            var plot = new VirtualPlotBuffer(b.Variables, ["Calculated/VoltageRatio"]);
+            plot.Sample(0); b.Variables.Write("Vehicle/Input/SupplyVoltage",7); b.Step(); plot.Sample(b.Time);
+            b.Variables.Write("Vehicle/Input/SupplyVoltage",8); b.Step(); plot.Sample(b.Time);
+            var points = plot.Points;
+            bool ok = points.Count == 3 && double.IsFinite(points[0].V[0]) && double.IsNaN(points[1].V[0]) && points[2].V[0] == 1;
+            return (ok, $"samples={points.Count}; invalid gap retained={ok}");
+        });
         Test("PLOT-TRIG-001", "Display captures a 40 ms pulse, one second pre-trigger, single-shot hold independent of recorder", () =>
         {
             var b = new Bench();

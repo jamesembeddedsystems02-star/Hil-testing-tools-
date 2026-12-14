@@ -12,6 +12,38 @@ public sealed class Bench
 {
     public const string RadarValidityInput = "ACC/RadarValidIn";
     public VirtualTaskSchedule ObserverTasks { get; private set; } = new([]);
+    // Null denotes a standalone test bench without an installed application. A
+    // loaded desktop application restricts CAN writes to its connected input ports.
+    HashSet<string>? applicationCanInputs;
+    public bool HasLoadedApplication => applicationCanInputs != null;
+    public IReadOnlyCollection<string> LoadedCanInputs =>
+        applicationCanInputs?.ToArray() ?? Array.Empty<string>();
+
+    /// <summary>Validate, snapshot and load the virtual signal-chain application.</summary>
+    public BuildResult LoadApplication(SignalChainProject configuration)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+        var result = configuration.Build(Variables);
+        if (!result.Success) return result;
+        // Snapshot the editor; later property changes must never silently alter
+        // what the running model receives until the next explicit build/load.
+        var compiled = SignalChainProject.FromJson(configuration.ToJson());
+        var inputPorts = compiled.Ports.Where(p => p.Direction == "In")
+            .ToDictionary(p => p.Name, StringComparer.Ordinal);
+        var connectedInputs = compiled.Functions
+            .Where(f => f.Direction == "In" && f.Type == "CAN" &&
+                inputPorts.ContainsKey(f.ModelPort))
+            .Select(f => inputPorts[f.ModelPort].Variable)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        applicationCanInputs = connectedInputs;
+        LoadObserverTasks(new VirtualTaskSchedule(compiled.ObserverTasks));
+        ApplicationName = compiled.ApplicationName;
+        Reset();
+        return result;
+    }
+
+    /// <summary>Project changes invalidate the old loaded application.</summary>
+    public void UnloadApplication() => applicationCanInputs = null;
     public void LoadObserverTasks(VirtualTaskSchedule schedule)
     {
         ObserverTasks = schedule ?? throw new ArgumentNullException(nameof(schedule));
@@ -51,7 +83,10 @@ public sealed class Bench
 
     public IReadOnlyList<string> RadarReceiveMessages => Bus.Mappings
         .Where(m => m is not null && m.Direction == MappingDirection.BusToModel &&
-            string.Equals(m.Variable, RadarValidityInput, StringComparison.OrdinalIgnoreCase))
+            string.Equals(m.Variable, RadarValidityInput, StringComparison.OrdinalIgnoreCase) &&
+            // An absent CAN input function is not connected to the application,
+            // even if a communication matrix contains a bus-to-model mapping.
+            (applicationCanInputs is null || applicationCanInputs.Contains(m.Variable)))
         .Select(m => Bus.ResolveSignal(m.Signal)?.Message)
         .OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
 
@@ -106,7 +141,7 @@ public sealed class Bench
         {
             HashSet<string>? suppressed = Scenario.FaultActive(ScenarioDefinition.RadarMessageLoss, t)
                 ? new HashSet<string>(radarMessages, StringComparer.Ordinal) : null;
-            Bus.Process(t, Variables, suppressed, Simulation.StepSeconds);
+            Bus.Process(t, Variables, suppressed, Simulation.StepSeconds, applicationCanInputs);
         }
         if (radarMessages.Count == 0) Model.RadarValid = SensorValid;
         var sample = Model.Step();

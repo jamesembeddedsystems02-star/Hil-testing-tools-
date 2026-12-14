@@ -31,7 +31,10 @@
     <Border DockPanel.Dock="Top" Background="#FFFFFF" BorderBrush="#C5CFDA" BorderThickness="0,0,0,1" Padding="6,2">
       <DockPanel>
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-          <TextBlock Foreground="#5B6775" Margin="8,0" Text="{Binding ApplicationName, StringFormat='Application: {0}.rta'}"/>
+          <TextBlock Foreground="#5B6775" Margin="8,0" Text="{Binding ApplicationName, StringFormat='Application: {0}'}"/>
+          <Border Background="#FFF1D3" CornerRadius="3" Padding="7,2" Margin="4,0">
+            <TextBlock Foreground="#694D12" FontWeight="SemiBold" ToolTip="Build &amp; Load in Configuration before starting. Rebuild after editing signal chains or CAN mappings." Text="{Binding ApplicationState, StringFormat='Virtual target: {0}'}"/>
+          </Border>
           <TextBlock Foreground="#5B6775" Margin="8,0" Text="{Binding ScenarioName, StringFormat='Scenario: {0}'}"/>
           <Border Background="#0B5CAD" CornerRadius="2" Padding="8,1" Margin="6,0"><TextBlock Foreground="White" FontWeight="SemiBold" Text="{Binding RunState}"/></Border>
         </StackPanel>

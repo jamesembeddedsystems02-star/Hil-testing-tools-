@@ -287,7 +287,8 @@ public sealed class VirtualCanBus
     /// The model is fixed-step: each window holds the current model outputs, and receives
     /// the latest bus input before its next integration step. A zero window processes t only.
     /// </summary>
-    public void Process(double t, VariableRegistry variables, ISet<string>? suppressed = null, double windowSeconds = 0)
+    public void Process(double t, VariableRegistry variables, ISet<string>? suppressed = null, double windowSeconds = 0,
+        IReadOnlySet<string>? loadedCanInputs = null)
     {
         MappingFault = null;
         if (!Enabled) return;
@@ -299,7 +300,13 @@ public sealed class VirtualCanBus
         double startMs = t * 1000.0;
         double endMs = (t + windowSeconds) * 1000.0;
         var resolved = Mappings.Select(m => (Map: m, Signal: ResolveSignal(m.Signal)))
-            .Where(x => x.Signal is not null).ToLookup(x => SignalKey(x.Signal!));
+            // A loaded ConfigurationDesk-style application determines which CAN
+            // input model ports are connected. Standalone core-test benches pass
+            // null and retain direct mapping behavior for protocol unit tests.
+            .Where(x => x.Signal is not null &&
+                (x.Map.Direction != MappingDirection.BusToModel ||
+                 loadedCanInputs is null || loadedCanInputs.Contains(x.Map.Variable)))
+            .ToLookup(x => SignalKey(x.Signal!));
         if (replay is { } playback)
         {
             // This mode replaces virtual restbus traffic until explicitly stopped.

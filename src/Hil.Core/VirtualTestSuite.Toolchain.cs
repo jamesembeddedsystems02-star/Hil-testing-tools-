@@ -521,6 +521,53 @@ public static partial class VirtualTestSuite
             var conflicts = chain.Validate(b.Variables); var build = chain.Build(b.Variables);
             return (!conflicts.Any(c => c.Severity is "Error" or "Warning") && build.Success, $"{conflicts.Count} info; {build.ApplicationFile}");
         });
+        Test("CFG-004", "Virtual application CAN model inputs obey compiled signal-chain connectivity", () =>
+        {
+            var config = SignalChainProject.Default();
+            var live = new Bench();
+            var loaded = live.LoadApplication(config);
+            bool connected = loaded.Success && live.HasLoadedApplication &&
+                live.LoadedCanInputs.Contains(Bench.RadarValidityInput) &&
+                live.ApplicationName == config.ApplicationName;
+            // Editing the user-facing project must not hot-patch a loaded application.
+            config.Functions[0].ModelPort = "";
+            live.Bus.Overrides["RDR_Object/RDR_ObjValid"] = 0;
+            live.Run(0.04);
+            bool immutableRuntime = live.Model.RadarValid == false &&
+                live.Bus.Trace.Any(f => f.Name == "RDR_Object");
+            // An unconnected CAN function must NOT drive the ECU even if the
+            // bus DBC and BusToModel mapping still contain that variable.
+            var disconnected = SignalChainProject.Default();
+            disconnected.Functions[0].ModelPort = "";
+            var separate = new Bench();
+            var buildDisconnected = separate.LoadApplication(disconnected);
+            separate.Bus.Overrides["RDR_Object/RDR_ObjValid"] = 0;
+            separate.Run(0.04);
+            bool isolated = buildDisconnected.Success && separate.HasLoadedApplication &&
+                separate.LoadedCanInputs.Count == 0 && separate.Model.RadarValid &&
+                separate.Bus.Trace.Any(f => f.Name == "RDR_Object");
+            return (connected && immutableRuntime && isolated,
+                $"loaded={connected}; snapshot={immutableRuntime}; disconnected={isolated}; inputPaths={separate.LoadedCanInputs.Count}");
+        });
+        Test("CFG-005", "Failed build leaves loaded routing intact; project switch unloads prior application", () =>
+        {
+            var bench = new Bench();
+            var project = new HilProject();
+            project.ApplyTo(bench);
+            bool notInitiallyLoaded = !bench.HasLoadedApplication;
+            var good = bench.LoadApplication(project.Configuration);
+            var compiled = bench.LoadedCanInputs.ToArray();
+            var broken = SignalChainProject.Default();
+            broken.Functions[2].Resource = "DO 1";
+            var bad = bench.LoadApplication(broken);
+            bool failedSafely = good.Success && !bad.Success && bench.HasLoadedApplication &&
+                bench.LoadedCanInputs.SequenceEqual(compiled) &&
+                bench.ApplicationName == project.Configuration.ApplicationName;
+            new HilProject { Name = "Changed configuration" }.ApplyTo(bench);
+            bool resetOnProject = !bench.HasLoadedApplication;
+            return (notInitiallyLoaded && failedSafely && resetOnProject,
+                $"initialUnloaded={notInitiallyLoaded}; failurePreservesOld={failedSafely}; switchInvalidates={resetOnProject}");
+        });
         Test("CFG-003", "Conflicts block the build (resource clash, direction mismatch)", () =>
         {
             var chain = SignalChainProject.Default();

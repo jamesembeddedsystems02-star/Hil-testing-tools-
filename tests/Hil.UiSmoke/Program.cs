@@ -59,6 +59,56 @@ internal static class Program
             var tabs = (TabControl)window.FindName("Workspaces");
             var vm = (WorkbenchViewModel)window.DataContext;
 
+            // An imported project is not a built virtual target application.
+            // Start must be rejected until ConfigurationDesk Build & Load succeeds.
+            if (vm.IsApplicationCurrent || vm.ApplicationState != "Not built")
+                failures.Add("Fresh workbench incorrectly reports a compiled/loaded application.");
+            vm.Start.Execute(null);
+            if (vm.IsRunning ||
+                !vm.Messages.Any(m => m.Contains("Build and load the application first", StringComparison.Ordinal)))
+                failures.Add("Platform started without ConfigurationDesk build/load.");
+            var built = vm.BuildAndLoadApplication(vm.Project.Configuration);
+            if (!built.Success || !vm.IsApplicationCurrent || vm.ApplicationState != "Loaded" ||
+                !vm.Bench.LoadedCanInputs.Contains(Hil.Core.Bench.RadarValidityInput))
+                failures.Add("ConfigurationDesk build/load did not install the expected virtual CAN model input.");
+            else Console.WriteLine("[Configuration build/load] Unbuilt start blocked; valid CAN input application loaded.");
+
+            // A property edit after build must make the installed application
+            // stale, and it cannot be started again until another build/load.
+            string oldApp = vm.Project.Configuration.ApplicationName;
+            vm.Project.Configuration.ApplicationName = oldApp + "_edited";
+            vm.Start.Execute(null);
+            bool staleRejected = !vm.IsRunning && vm.ApplicationState == "Out of date";
+            vm.Project.Configuration.ApplicationName = oldApp;
+            if (!staleRejected || !vm.IsApplicationCurrent)
+                failures.Add("Editing a built application did not block stale platform start.");
+            else Console.WriteLine("[Configuration build/load] Changed configuration invalidated start until restored.");
+
+            // Failed build must not silently leave a run-ready application.
+            string oldResource = vm.Project.Configuration.Functions[2].Resource;
+            vm.Project.Configuration.Functions[2].Resource = "DO 1";
+            var rejectedBuild = vm.BuildAndLoadApplication(vm.Project.Configuration);
+            bool blockedBuild = !rejectedBuild.Success && !vm.IsApplicationCurrent;
+            vm.Project.Configuration.Functions[2].Resource = oldResource;
+            var rebuilt = vm.BuildAndLoadApplication(vm.Project.Configuration);
+            if (!blockedBuild || !rebuilt.Success || !vm.IsApplicationCurrent)
+                failures.Add("Invalid resource collision was not blocked or could not be recovered by rebuilding.");
+            else Console.WriteLine("[Configuration build/load] Invalid resource blocked; repaired application rebuilt.");
+
+            // An editor change during a running virtual HIL session must stop the
+            // old application rather than silently hot-patch the model routes.
+            vm.Start.Execute(null);
+            string oldPort = vm.Project.Configuration.Functions[0].ModelPort;
+            vm.Project.Configuration.Functions[0].ModelPort = "";
+            Pump(300);
+            bool stoppedOnEdit = !vm.IsRunning && vm.ApplicationState == "Out of date" &&
+                vm.Messages.Any(m => m.Contains("Loaded application is out of date", StringComparison.Ordinal));
+            vm.Project.Configuration.Functions[0].ModelPort = oldPort;
+            var reloaded = vm.BuildAndLoadApplication(vm.Project.Configuration);
+            if (!stoppedOnEdit || !reloaded.Success || !vm.IsApplicationCurrent)
+                failures.Add("Running application did not stop on edited CAN function or recover after rebuild.");
+            else Console.WriteLine("[Configuration build/load] Running platform stopped on changed routing; rebuild restored application.");
+
             var recoveryBanner = (FrameworkElement)window.FindName("UiRecoveryBanner");
             vm.StartRecording.Execute(null);
             vm.Start.Execute(null);

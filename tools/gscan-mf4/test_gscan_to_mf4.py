@@ -21,7 +21,7 @@ class VirtualMdfTest(unittest.TestCase):
             ]}))
             dbc.write_text('VERSION ""\nNS_ :\nBS_:\nBU_: ECU\nBO_ 801 Demo: 8 ECU\n'
                            ' SG_ Speed : 0|16@1+ (0.1,0) [0|600] "km/h" ECU\n')
-            command = [sys.executable, str(Path(__file__).with_name("gscan_to_mf4.py")), str(capture), str(output)]
+            command = [sys.executable, str(Path(__file__).with_name("gscan_to_mf4.py")), "--assume-classic-can", str(capture), str(output)]
             subprocess.run(command, check=True, capture_output=True)
             with MDF(output) as mdf:
                 raw = mdf.get("CAN_DataFrame")

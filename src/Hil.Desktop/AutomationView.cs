@@ -548,16 +548,23 @@ public sealed class AutomationView : UserControl, ISelfCheck
             liveResults.ItemsSource = null;
             liveSummary.Text = $"Running {sequence.Name} on the shared platform — use Abort or platform Stop.";
             resultTabs.SelectedIndex = 2;
-            lastLiveResult = await vm.RunLiveAutomationAsync(sequence, liveCapture.IsChecked == true);
-            liveSummary.Text = $"{lastLiveResult.Summary} — {lastLiveResult.VirtualDuration:F2} s virtual (historical online evidence)"
-                + (lastLiveResult.Pacing is { } timing ? " · " + timing.Describe() : "");
-            liveResults.ItemsSource = lastLiveResult.Blocks;
-            resultTabs.SelectedIndex = 2;
+            var run = await vm.RunLiveAutomationAsync(sequence, liveCapture.IsChecked == true);
+            await Dispatcher.InvokeAsync(() =>
+            {
+                lastLiveResult = run;
+                liveSummary.Text = $"{run.Summary} — {run.VirtualDuration:F2} s virtual (historical online evidence)"
+                    + (run.Pacing is { } timing ? " · " + timing.Describe() : "");
+                liveResults.ItemsSource = run.Blocks;
+                resultTabs.SelectedIndex = 2;
+            });
         }
         catch (Exception ex) when (ex is not (OutOfMemoryException or AccessViolationException))
         {
-            liveSummary.Text = "Online run error: " + ex.Message;
-            vm.Log(liveSummary.Text);
+            await Dispatcher.InvokeAsync(() =>
+            {
+                liveSummary.Text = "Online run error: " + ex.Message;
+                vm.Log(liveSummary.Text);
+            });
         }
     }
 

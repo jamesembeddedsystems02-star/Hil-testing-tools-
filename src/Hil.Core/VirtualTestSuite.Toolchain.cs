@@ -567,6 +567,57 @@ public static partial class VirtualTestSuite
             return (connected && immutableRuntime && isolated,
                 $"loaded={connected}; snapshot={immutableRuntime}; disconnected={isolated}; inputPaths={separate.LoadedCanInputs.Count}");
         });
+        Test("AUT-LIVE-001", "Online and offline radar timeout verdicts agree; shared measurement captures transitions", () =>
+        {
+            var b = new Bench(); var config = SignalChainProject.Default();
+            b.LoadApplication(config); b.Run(0.06);
+            var seq = SequenceRunner.BuiltIn().Single(s => s.Name == "TC_BUS_RadarTimeout");
+            var offline = SequenceRunner.Run(seq, application: config);
+            int resetCount = 0, steps = 0;
+            var live = SequenceRunner.RunOnPlatformAsync(seq, b, config, ScenarioLibrary.BuiltIn(), update: loaded =>
+            {
+                if (loaded)
+                {
+                    resetCount++;
+                    b.Recorder.Channels.Clear(); b.Recorder.Channels.Add("ACC/Mode");
+                    b.Recorder.Downsample = 1; b.Recorder.Start();
+                }
+                else steps++;
+                return Task.CompletedTask;
+            }).GetAwaiter().GetResult();
+            var measurement = b.Recorder.Stop();
+            var modeIndex = live.Capture.Channels.ToList().FindIndex(x => x.Path == "ACC/Mode");
+            bool same = live.Verdict == Verdict.Passed && offline.Verdict == live.Verdict &&
+                Math.Abs(offline.VirtualDuration - live.VirtualDuration) < 1e-8 &&
+                live.Blocks.Select(x => (x.Index, x.Verdict, x.Time)).SequenceEqual(offline.Blocks.Select(x => (x.Index, x.Verdict, x.Time)));
+            bool visible = modeIndex >= 0 && measurement.SampleCount == steps + 1 &&
+                live.Capture.Time.SequenceEqual(measurement.Time) &&
+                live.Capture.Values[modeIndex].SequenceEqual(measurement.Values[0]) &&
+                measurement.Values[0].Contains(3) && measurement.Values[0][^1] != 3;
+            return (same && visible && resetCount == 1 && live.InitialPlatformTime == .06,
+                $"same verdict/times={same}; shared samples={measurement.SampleCount}; reset count={resetCount}; same capture={visible}");
+        });
+        Test("AUT-LIVE-002", "Aborted online run retains evidence and stops advancing virtual time", () =>
+        {
+            var b = new Bench(); var config = SignalChainProject.Default(); b.LoadApplication(config);
+            using var cancel = new CancellationTokenSource();
+            var seq = SequenceRunner.BuiltIn().Single(s => s.Name == "TC_BUS_RadarTimeout");
+            var result = SequenceRunner.RunOnPlatformAsync(seq, b, config, ScenarioLibrary.BuiltIn(),
+                update: loaded => { if (!loaded && b.Time >= .1 - 1e-9) cancel.Cancel(); return Task.CompletedTask; },
+                cancellationToken: cancel.Token).GetAwaiter().GetResult();
+            bool pass = result.Verdict == Verdict.Aborted && Math.Abs(b.Time - .1) < 1e-8 &&
+                result.Capture.SampleCount == 6 && result.Blocks.Last().Evidence.Contains("aborted") &&
+                SequenceRunner.HtmlReport([result]).Contains("Aborted");
+            return (pass, $"verdict={result.Verdict}; t={b.Time:F2}; samples={result.Capture.SampleCount}");
+        });
+        Test("AUT-LIVE-003", "Online run requires explicit scenario download before altering the shared platform", () =>
+        {
+            var b = new Bench(); var config = SignalChainProject.Default(); b.LoadApplication(config); b.Run(.04);
+            var seq = new TestSequence { Name = "Invalid live sequence", Blocks = { new() { Kind = BlockKind.Wait, Time = 1 } } };
+            var r = SequenceRunner.RunOnPlatformAsync(seq, b, config, ScenarioLibrary.BuiltIn()).GetAwaiter().GetResult();
+            return (r.Verdict == Verdict.Error && Math.Abs(b.Time - .04) < 1e-8 && r.Capture.SampleCount == 0,
+                $"verdict={r.Verdict}; original time={b.Time:F2}");
+        });
         Test("AUT-LOADED-001", "Automation verdict and evidence match the compiled application", () =>
         {
             var connected = SignalChainProject.Default();

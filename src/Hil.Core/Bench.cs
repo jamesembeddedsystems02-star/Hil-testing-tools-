@@ -83,7 +83,10 @@ public sealed class Bench
 
     public IReadOnlyList<string> RadarReceiveMessages => Bus.Mappings
         .Where(m => m is not null && m.Direction == MappingDirection.BusToModel &&
-            string.Equals(m.Variable, RadarValidityInput, StringComparison.OrdinalIgnoreCase))
+            string.Equals(m.Variable, RadarValidityInput, StringComparison.OrdinalIgnoreCase) &&
+            // An absent CAN input function is not connected to the application,
+            // even if a communication matrix contains a bus-to-model mapping.
+            (applicationCanInputs is null || applicationCanInputs.Contains(m.Variable)))
         .Select(m => Bus.ResolveSignal(m.Signal)?.Message)
         .OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
 

@@ -251,11 +251,12 @@ public sealed class AutomationView : UserControl, ISelfCheck
         vm.Log($"Applied {aliases.Count} project Automation variable aliases.");
     }
 
-    string CurrentSetup() => AutomationRunEvidence.SetupFingerprint(vm!.Project.Scenarios,
+    string CurrentSetup() => !vm!.IsApplicationCurrent ? "application-not-current" : AutomationRunEvidence.SetupFingerprint(vm.Project.Scenarios,
         vm.Bench.Model.Parameters, vm.Bench.Bus, vm.Bench.Scenario, includeLiveBusManipulations.IsChecked == true, vm.Project.AutomationAliases);
 
     SequenceResult? CurrentResult(TestSequence sequence, string setup) =>
-        results.TryGetValue(sequence, out var run) && run.Evidence?.Matches(sequence, setup) == true ? run : null;
+        results.TryGetValue(sequence, out var run) && run.Evidence?.Matches(sequence, setup) == true &&
+        run.ApplicationBuildSha256 == vm!.LoadedApplicationBuildSha256 ? run : null;
 
     void SetTreeVerdict(TreeViewItem item, TestSequence sequence, string setup)
     {
@@ -507,7 +508,8 @@ public sealed class AutomationView : UserControl, ISelfCheck
     SequenceResult Execute(TestSequence s)
     {
         RequireHealthyWorkbench();
-        var r = SequenceRunner.Run(s, vm!.Project.Scenarios, vm.Bench.Model.Parameters, vm.Bench.Bus, vm.Bench.Scenario, includeLiveBusManipulations.IsChecked == true, vm.Project.AutomationAliases);
+        if (!vm!.IsApplicationCurrent) throw new InvalidOperationException("Build and load the application first in ConfigurationDesk. Edited signal chains or bus mappings require another build.");
+        var r = SequenceRunner.Run(s, vm.Project.Scenarios, vm.Bench.Model.Parameters, vm.Bench.Bus, vm.Bench.Scenario, includeLiveBusManipulations.IsChecked == true, vm.Project.AutomationAliases, vm.Project.Configuration);
         results[s] = r;
         vm.Log($"{r.Summary} — {r.VirtualDuration:F1} s virtual in {r.WallTime.TotalMilliseconds:F0} ms. {r.Evidence?.BusManipulation.Describe()}");
         return r;
@@ -600,6 +602,20 @@ public sealed class AutomationView : UserControl, ISelfCheck
         }
         finally { vm.Reset.Execute(null); }
         yield return "Automation run and report are blocked until workbench recovery completes.";
+        vm.Bench.UnloadApplication();
+        bool blocked = false;
+        try { Execute(vm.Project.Sequences.First()); }
+        catch (InvalidOperationException ex) { blocked = ex.Message.Contains("Build and load"); }
+        if (!blocked || !vm.BuildAndLoadApplication(vm.Project.Configuration).Success)
+            throw new InvalidOperationException("Automation did not require a loaded application.");
+        var oldName = vm.Project.Configuration.ApplicationName;
+        vm.Project.Configuration.ApplicationName = oldName + "_edited";
+        blocked = false;
+        try { Execute(vm.Project.Sequences.First()); }
+        catch (InvalidOperationException ex) { blocked = ex.Message.Contains("Build and load"); }
+        finally { vm.Project.Configuration.ApplicationName = oldName; }
+        if (!blocked) throw new InvalidOperationException("Automation accepted stale application.");
+        yield return "Automation refuses missing or stale application.";
         RunAll();
         yield return resultSummary.Text;
         var failed = results.Values.Where(r => r.Verdict != Verdict.Passed).Select(r => r.Name).ToList();

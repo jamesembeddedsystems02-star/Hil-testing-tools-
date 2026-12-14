@@ -66,7 +66,8 @@ internal static class Ui
         try { action(); }
         catch (Exception ex) when (App.CanOfferRecovery(ex) ||
             ((ex.GetType() == typeof(InvalidOperationException) || ex.GetType() == typeof(OverflowException)
-               || ex.GetType() == typeof(System.Text.Json.JsonException) || ex.GetType() == typeof(KeyNotFoundException))
+               || ex.GetType() == typeof(System.Text.Json.JsonException) || ex.GetType() == typeof(System.IO.InvalidDataException)
+               || ex.GetType() == typeof(KeyNotFoundException))
               && (ex.InnerException is null || App.CanOfferRecovery(ex.InnerException))))
         { ErrorSink?.Invoke("Error: " + ex.Message); }
     }

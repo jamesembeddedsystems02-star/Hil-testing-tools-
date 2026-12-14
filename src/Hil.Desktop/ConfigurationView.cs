@@ -31,6 +31,8 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
     readonly TextBox taskEditor = new() { AcceptsReturn = true, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     readonly ListBox taskSummary = new();
     readonly Button taskBuild = new() { Content = "Build and load tasks" };
+    readonly TextBlock fmuSummary = new() { TextWrapping = TextWrapping.Wrap };
+    readonly DataGrid fmuPorts = Ui.Table();
     readonly TabControl bottom = new();
     readonly StackPanel propertyPanel = new() { Margin = new Thickness(4) };
     readonly TextBox propName = Ui.Field(width: 160);
@@ -113,6 +115,20 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         taskPanel.Children.Add(taskControls);
         taskPanel.Children.Add(taskSummary);
         bottom.Items.Add(new TabItem { Header = "Virtual tasks", Content = taskPanel });
+        var fmuPanel = new DockPanel();
+        var fmuHeader = new StackPanel();
+        fmuHeader.Children.Add(Ui.Small("Inspect FMU metadata…", BrowseFmu));
+        fmuHeader.Children.Add(Ui.Label("Read-only metadata preview. No model import, binary loading, or co-simulation.", 11.5));
+        fmuHeader.Children.Add(fmuSummary);
+        DockPanel.SetDock(fmuHeader, Dock.Top);
+        fmuPanel.Children.Add(fmuHeader);
+        fmuPorts.Columns.Add(Ui.TextColumn("Name", nameof(FmuPort.Name), 1.7));
+        fmuPorts.Columns.Add(Ui.TextColumn("Direction", nameof(FmuPort.Causality), .9));
+        fmuPorts.Columns.Add(Ui.TextColumn("FMI type", nameof(FmuPort.Type), 1));
+        fmuPorts.Columns.Add(Ui.TextColumn("Value reference", nameof(FmuPort.ValueReference), 1));
+        fmuPorts.Columns.Add(Ui.TextColumn("Unit", nameof(FmuPort.Unit), .7));
+        fmuPanel.Children.Add(fmuPorts);
+        bottom.Items.Add(new TabItem { Header = "FMU metadata", Content = fmuPanel });
 
         var diagramScroll = new ScrollViewer { Content = diagram, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var centre = Ui.Rows(Ui.Pane("Signal chain — global working view", diagramScroll, summary), Ui.Pane("Function blocks (model–function mapping, hardware resources)", functions), 230);
@@ -402,6 +418,22 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         else vm.Log("Build failed — see the conflicts viewer.");
     }
 
+    void BrowseFmu()
+    {
+        var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "Functional Mock-up Unit (*.fmu)|*.fmu", CheckFileExists = true };
+        if (dialog.ShowDialog() == true) InspectFmu(dialog.FileName);
+    }
+
+    void InspectFmu(string path)
+    {
+        fmuPorts.ItemsSource = null;
+        fmuSummary.Text = "";
+        using var file = System.IO.File.OpenRead(path);
+        var metadata = FmuMetadataReader.Read(file);
+        fmuSummary.Text = $"FMI {metadata.FmiVersion} · {metadata.ModelName} · {metadata.Ports.Count} I/O ports. Declared interfaces: {metadata.Interfaces}.";
+        fmuPorts.ItemsSource = metadata.Ports;
+    }
+
     void SaveDescription()
     {
         var d = new Microsoft.Win32.SaveFileDialog { Filter = "Application description (*.txt)|*.txt", FileName = Chain.ApplicationName + ".rta.txt" };
@@ -425,6 +457,26 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         taskEditor.Text = priorTasks;
         Build();
         yield return "virtual observer editor built 100 releases and a 5 ms first release";
+        string fmuFixture = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"hil-smoke-{Guid.NewGuid():N}.fmu");
+        try
+        {
+            using (var archive = System.IO.Compression.ZipFile.Open(fmuFixture, System.IO.Compression.ZipArchiveMode.Create))
+            using (var output = new System.IO.StreamWriter(archive.CreateEntry("modelDescription.xml").Open()))
+                output.Write("""<fmiModelDescription fmiVersion="3.0" modelName="Fixture"><CoSimulation modelIdentifier="Fixture"/><ModelVariables><Float64 name="Speed" causality="input" valueReference="9" unit="m/s"/></ModelVariables></fmiModelDescription>""");
+            string before = vm.Project.ToJson();
+            InspectFmu(fmuFixture);
+            if (!fmuSummary.Text.Contains("FMI 3.0") || fmuPorts.Items.Count != 1 ||
+                fmuPorts.Items[0] is not FmuPort { Name: "Speed", ValueReference: 9, Unit: "m/s" } ||
+                vm.Project.ToJson() != before)
+                throw new InvalidOperationException("The FMU preview did not show the named, typed port without changing the project.");
+        }
+        finally
+        {
+            fmuPorts.ItemsSource = null;
+            fmuSummary.Text = "";
+            System.IO.File.Delete(fmuFixture);
+        }
+        yield return "FMU metadata preview displayed the typed fixture port without project changes";
         Chain.Functions[2].Resource = "DO 1";
         Validate();
         int errors = ((List<Conflict>)conflicts.ItemsSource).Count(c => c.Severity == "Error");

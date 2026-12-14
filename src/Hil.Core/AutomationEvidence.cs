@@ -26,7 +26,7 @@ public sealed record AutomationRunEvidence(Guid RunId, DateTime StartedUtc, stri
         ModelParameters calibration, VirtualCanBus bus, ScenarioDefinition initialScenario,
         bool includeLiveBusManipulations = false, IReadOnlyDictionary<string, string>? variableAliases = null) => Hash(new
     {
-        Schema = 4,
+        Schema = 5,
         VariableAliases = AutomationVariableAliases.Snapshot(variableAliases),
         Simulation.StepSeconds,
         Scenarios = scenarios.ToArray(),
@@ -35,6 +35,7 @@ public sealed record AutomationRunEvidence(Guid RunId, DateTime StartedUtc, stri
         Dbc = bus.Database.SourceText,
         bus.Enabled,
         Mappings = bus.Mappings.ToArray(),
+        AliveCounters = bus.ConfiguredAliveCounters()?.OrderBy(c => c.Signal, StringComparer.Ordinal).ToArray(),
         PendingMappings = bus.PendingMappings.ToArray(),
         IncludeLiveBusManipulations = includeLiveBusManipulations,
         Overrides = includeLiveBusManipulations && bus.Enabled ? bus.Overrides.OrderBy(x => x.Key, StringComparer.Ordinal).ToArray()

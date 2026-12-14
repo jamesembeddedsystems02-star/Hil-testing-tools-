@@ -8,8 +8,8 @@ public static class ScenarioSweep
     public static IReadOnlyList<ScenarioSweepResult> Run(ScenarioDefinition scenario, double low, double high, int count)
     {
         scenario.Validate();
-        if (!double.IsFinite(low) || !double.IsFinite(high) || low < 0 || high > 15 || low >= high || count is < 2 or > 25)
-            throw new ArgumentException("Enter an ascending range within 0–15 m/s² and 2–25 runs.");
+        if (!double.IsFinite(low) || !double.IsFinite(high) || low <= 0 || high > 15 || low >= high || count is < 2 or > 25)
+            throw new ArgumentException("Enter an ascending ramp range above 0 and up to 15 m/s², with 2–25 runs. Zero means an instant speed step, not a ramp.");
         if (scenario.Duration > 120)
             throw new ArgumentException("Virtual sweeps support scenario durations up to 120 s.");
         int steps = (int)Math.Floor(scenario.Duration / Simulation.StepSeconds + 1e-9);

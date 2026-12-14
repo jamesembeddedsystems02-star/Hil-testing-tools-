@@ -135,7 +135,15 @@ public sealed class ScenarioView : UserControl, ISelfCheck
             controls.Children.Add(Ui.Label(label, 11.5));
             controls.Children.Add(field);
         }
-        sweepRun.Click += (_, _) => Ui.Safe(RunSweep);
+        sweepRun.Click += (_, _) => Ui.Safe(() =>
+        {
+            try { RunSweep(); }
+            catch (Exception ex) when (ex is ArgumentException or FormatException)
+            {
+                sweepStatus.Text = ex.Message;
+                sweepStatus.Foreground = Ui.Fail;
+            }
+        });
         controls.Children.Add(sweepRun);
         var heading = new StackPanel();
         heading.Children.Add(sweepSetup);
@@ -157,6 +165,7 @@ public sealed class ScenarioView : UserControl, ISelfCheck
     {
         sweepResults.ItemsSource = null;
         sweepStatus.Text = "";
+        sweepStatus.Foreground = Ui.Muted;
         if (!Ui.TryParse(sweepLow.Text, out double low) || !Ui.TryParse(sweepHigh.Text, out double high) || !int.TryParse(sweepCount.Text, out int count))
             throw new FormatException("Enter numeric range endpoints and a whole number of runs.");
         var scenario = FromEditor();
@@ -419,6 +428,12 @@ public sealed class ScenarioView : UserControl, ISelfCheck
         var benchBefore = (vm.Bench.Time, vm.Bench.Model.Current, vm.Bench.Model.Parameters,
             ScenarioDefinition.ToJson(vm.Bench.Scenario), vm.Bench.Bus.Database, vm.Bench.Bus.Enabled);
         var mappingsBefore = vm.Bench.Bus.Mappings.ToArray();
+        sweepLow.Text = "0";
+        sweepRun.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, sweepRun));
+        if (sweepResults.ItemsSource is not null || !sweepStatus.Text.Contains("Zero means an instant speed step"))
+            throw new InvalidOperationException("A zero rate was accepted or not explained in the parameter sweep.");
+        yield return "Scenario sweep rejects zero because zero means an instant step.";
+        sweepLow.Text = "1";
         sweepRun.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, sweepRun));
         if (sweepResults.ItemsSource is not IReadOnlyList<ScenarioSweepResult> results || sweepResults.Items.Count != 3
             || !results.Select(result => result.RampRate).SequenceEqual(new[] { 1d, 3d, 5d })

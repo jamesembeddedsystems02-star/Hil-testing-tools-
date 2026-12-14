@@ -37,6 +37,10 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
         Text = "Import an LDF or open the LIN example. Preview only; no virtual or physical frames are sent." };
     readonly TabItem linTab = new() { Header = "LIN preview" };
+    readonly TabItem counterTab = new() { Header = "Alive counters" };
+    readonly ComboBox counterSignal = new() { MinWidth = 220, Margin = new Thickness(6) };
+    readonly TextBox counterWidth = new() { Width = 64, Margin = new Thickness(6), HorizontalAlignment = HorizontalAlignment.Left };
+    readonly TextBlock counterSummary = new() { Margin = new Thickness(6), TextWrapping = TextWrapping.Wrap };
     DbcSignal? selectedSignal;
     long lastTraceVersion = -1;
 
@@ -116,6 +120,19 @@ public sealed class BusManagerView : UserControl, ISelfCheck
 
         linTab.Content = linPreview;
         workspaceTabs.Items.Add(linTab);
+        var counters = new StackPanel { Margin = new Thickness(8) };
+        counters.Children.Add(Ui.Label("Virtual transmit alive counters (no CRC, E2E or security)", 14));
+        counters.Children.Add(Ui.Label("Select Message/Signal and confirm its exact DBC width (1–16 bits).", 12));
+        counters.Children.Add(counterSignal);
+        counters.Children.Add(counterWidth);
+        counters.Children.Add(Ui.Command("Apply counter", Glyph.Check, () => ApplyCounterSelection(false)));
+        counters.Children.Add(Ui.Command("Remove selected message counter", Glyph.Delete, () => ApplyCounterSelection(true)));
+        counters.Children.Add(counterSummary);
+        counterSignal.SelectionChanged += (_, _) =>
+            counterWidth.Text = vm?.Bench.Bus.ResolveSignal(counterSignal.SelectedItem as string)?.Length.ToString() ?? "";
+        counterTab.Content = new ScrollViewer { Content = counters };
+        workspaceTabs.Items.Add(counterTab);
+
         var right = new StackPanel();
         right.Children.Add(properties);
         right.Children.Add(busStatus);
@@ -137,10 +154,10 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         RefreshLive();
     }
 
-    void Load(DbcDatabase db, IEnumerable<SignalMapping> map)
+    void Load(DbcDatabase db, IEnumerable<SignalMapping> map, IEnumerable<PendingBusMapping>? pending = null)
     {
         if (vm!.Bench.Bus.RepairMessage is { } repair) throw new InvalidOperationException(repair);
-        vm.Bench.Bus.Load(db, map);
+        vm.Bench.Bus.Load(db, map, pending);
         traceRows.Clear();
         Rebuild();
         foreach (var w in db.Warnings) vm.Log("DBC: " + w);
@@ -183,14 +200,41 @@ public sealed class BusManagerView : UserControl, ISelfCheck
             });
         }
         mappingRepair.Text = bus.RepairMessage is null ? "" :
-            "Repair mode: choose a qualified signal for each marked row in the Signal column, then use Mapping → Apply mapping. Run and automation are blocked until all are resolved.";
+            "Repair mode: select a qualified signal for ambiguous rows. Explicitly remove quarantined rows, then Apply mapping. Run and automation are blocked until repaired.";
         mappingRepair.Visibility = bus.RepairMessage is null ? Visibility.Collapsed : Visibility.Visible;
         if (bus.RepairMessage is not null) workspaceTabs.SelectedIndex = 1;
         manipulationRows.Clear();
         foreach (var s in bus.Database.AllSignals) manipulationRows.Add(new ManipulationRow(s, bus));
         messageRows.Clear();
         foreach (var m in bus.Database.Messages) messageRows.Add(new MessageRow(m, bus));
+        counterSignal.ItemsSource = bus.Database.Messages.SelectMany(m => m.Signals
+            .Where(s => VirtualCanBus.IsAliveCounterCandidate(m, s))).Select(VirtualCanBus.SignalKey).ToList();
+        ShowCounters();
         foreach (var problem in bus.ValidateMappings(vm.Bench.Variables)) vm.Log("Bus mapping: " + problem);
+    }
+
+    void ShowCounters()
+    {
+        var configured = vm!.Bench.Bus.ConfiguredAliveCounters();
+        counterSummary.Text = configured is null ? "No configured counters. The built-in training DBC keeps its legacy default."
+            : configured.Count == 0 ? "No configured counters."
+            : string.Join(Environment.NewLine, configured.Select(c => $"{c.Signal}: {c.Width} bits, generated per emitted frame"));
+    }
+
+    void ApplyCounterSelection(bool remove)
+    {
+        if (vm is null || vm.Bench.Bus.ResolveSignal(counterSignal.SelectedItem as string) is not { } signal)
+            throw new InvalidOperationException("Select a qualified DBC counter signal.");
+        var bus = vm.Bench.Bus;
+        var configured = bus.ConfiguredAliveCounters() ?? [];
+        configured.RemoveAll(c => bus.ResolveSignal(c.Signal)?.Message == signal.Message);
+        if (!remove)
+        {
+            if (!int.TryParse(counterWidth.Text, out var width)) throw new InvalidOperationException("Enter the exact DBC bit width.");
+            configured.Add(new(VirtualCanBus.SignalKey(signal), width));
+        }
+        bus.ConfigureAliveCounters(configured);
+        ShowCounters();
     }
 
     void RefreshLive()
@@ -264,7 +308,7 @@ public sealed class BusManagerView : UserControl, ISelfCheck
     void RemoveMapping()
     {
         if (mappings.SelectedItem is not MappingRow row) return;
-        if (row.Pending is not null)
+        if (row.Pending is { Quarantined: false })
             throw new InvalidOperationException("Resolve this legacy row rather than discarding it. Choose a candidate in the Signal column.");
         mappingRows.Remove(row);
     }
@@ -277,14 +321,17 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         foreach (var row in mappingRows.Where(r => r.Pending is not null))
         {
             var pending = row.Pending!;
+            if (pending.Quarantined)
+                throw new InvalidOperationException($"Remove the quarantined '{pending.Mapping.Signal}' mapping before applying.");
             if (!pending.Candidates.Contains(row.Signal, StringComparer.Ordinal) || row.Direction != pending.Mapping.Direction ||
                 row.Variable != pending.Mapping.Variable || !row.TimeoutSubstitute.Equals(pending.Mapping.TimeoutSubstitute))
                 throw new InvalidOperationException($"For legacy '{pending.Mapping.Signal}', change only Signal to one of: {string.Join(", ", pending.Candidates)}.");
         }
         bool repairing = bus.RepairMessage is not null;
-        bus.ApplyRepairedMappings(list, vm.Bench.Variables);
+        var removed = bus.PendingMappings.Where(p => p.Quarantined).Select(p => p.Index).ToHashSet();
+        bus.ApplyRepairedMappings(list, vm.Bench.Variables, removed);
         vm.Project.BusMappings = list;
-        if (repairing) { Rebuild(); vm.Log("Legacy bus mapping repair complete; save the project to keep the replacements."); }
+        if (repairing) { Rebuild(); vm.Log("Bus mapping repair complete; save the project to keep the replacements."); }
         vm.Log($"Signal mapping applied: {list.Count} mappings.");
     }
 
@@ -345,14 +392,17 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         var db = DbcDatabase.Parse(File.ReadAllText(d.FileName));
         var bus = vm!.Bench.Bus;
         var keep = new List<SignalMapping>();
+        var pending = new List<PendingBusMapping>();
         foreach (var mapping in bus.Mappings)
         {
             if (bus.ResolveSignal(mapping.Signal) is not { } signal) continue;
             string key = VirtualCanBus.SignalKey(signal);
-            if (DbcCompatibility.CanCarryMapping(bus.Database, signal, db)) keep.Add(mapping with { Signal = key });
+            if (db.IsQuarantinedSignal(key))
+                pending.Add(new PendingBusMapping(keep.Count + pending.Count, mapping with { Signal = key }, [], Quarantined: true));
+            else if (DbcCompatibility.CanCarryMapping(bus.Database, signal, db)) keep.Add(mapping with { Signal = key });
         }
-        int dropped = bus.Mappings.Count - keep.Count;
-        Load(db, keep);
+        int dropped = bus.Mappings.Count - keep.Count - pending.Count;
+        Load(db, keep, pending);
         if (dropped > 0) vm.Log($"DBC changed or removed {dropped} mapped signal(s). Review and reapply those mappings before testing.");
         vm.Project.DbcText = db.SourceText;
         vm.Log($"DBC imported: {d.FileName} ({keep.Count} existing mappings kept).");
@@ -409,6 +459,25 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         }
         finally { linPreview.Text = priorPreview; workspaceTabs.SelectedItem = priorTab; }
         yield return "LIN preview shows wire IDs, slot order and 25 ms cycle without changing CAN.";
+        var previousCounters = bench.Bus.ConfiguredAliveCounters();
+        const string sampleCounter = "RDR_Object/RDR_AliveCounter";
+        if (counterSignal.Items.Contains(sampleCounter))
+        {
+            var previousTab = workspaceTabs.SelectedItem;
+            try
+            {
+                workspaceTabs.SelectedItem = counterTab;
+                counterSignal.SelectedItem = sampleCounter;
+                ApplyCounterSelection(false);
+                if (!counterSummary.Text.Contains(sampleCounter) || bench.Bus.ConfiguredAliveCounters()?.Count < 1)
+                    throw new InvalidOperationException("Alive counter selection did not update the workspace.");
+                ApplyCounterSelection(true);
+                if (bench.Bus.ConfiguredAliveCounters()?.Any(c => c.Signal == sampleCounter) != false)
+                    throw new InvalidOperationException("Alive counter removal did not update the workspace.");
+            }
+            finally { bench.Bus.ConfigureAliveCounters(previousCounters); ShowCounters(); counterSignal.SelectedItem = null; workspaceTabs.SelectedItem = previousTab; }
+            yield return "Alive counter selector, configure and remove passed.";
+        }
         bench.Reset();
         bench.Run(1);
         RefreshLive();
@@ -551,7 +620,8 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         public string Signal { get; set; } = "";
         public PendingBusMapping? Pending { get; init; }
         public string RepairDetail => Pending is { } pending
-            ? $"{pending.Mapping.Signal}: {string.Join(", ", pending.Candidates)}" : "";
+            ? pending.Quarantined ? $"{pending.Mapping.Signal}: Quarantined — explicitly remove row." :
+                $"{pending.Mapping.Signal}: {string.Join(", ", pending.Candidates)}" : "";
         public MappingDirection Direction { get; set; }
         public string Variable { get; set; } = "";
         public double TimeoutSubstitute { get; set; }

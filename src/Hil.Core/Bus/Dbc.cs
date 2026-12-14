@@ -44,7 +44,7 @@ public sealed record DbcMessage(uint Id, string Name, int Dlc, string Sender, IR
 /// Parsed DBC file. Supports the subset needed for restbus simulation: BU_, BO_, SG_ (Intel/Motorola,
 /// signed/unsigned, factor/offset, range, unit, receivers), cyclic timing, and start delay.
 /// SIG_VALTYPE_ supports IEEE single and double precision. Simple single-selector multiplexing is supported;
-/// nested or extended multiplex definitions are rejected. Value tables are not interpreted.
+/// unsupported multiplexed messages are quarantined. Value tables are not interpreted.
 /// </summary>
 public sealed class DbcDatabase
 {
@@ -53,15 +53,25 @@ public sealed class DbcDatabase
     public IReadOnlyList<string> Warnings { get; }
     public string SourceText { get; }
 
+    readonly HashSet<string> skippedKeys = new(StringComparer.Ordinal);
+    readonly HashSet<string> skippedNames = new(StringComparer.Ordinal);
+
+    public bool IsQuarantinedSignal(string key) => key.Contains('/') ? skippedKeys.Contains(key) : skippedNames.Contains(key);
+
     readonly Dictionary<string, DbcSignal> signalsByKey = new(StringComparer.Ordinal);
     readonly Dictionary<string, DbcSignal?> signalsByBareName = new(StringComparer.Ordinal);
 
-    DbcDatabase(IReadOnlyList<string> nodes, IReadOnlyList<DbcMessage> messages, List<string> warnings, string text)
+    DbcDatabase(IReadOnlyList<string> nodes, IReadOnlyList<DbcMessage> messages, List<string> warnings, string text, IEnumerable<DbcSignal> skipped)
     {
         Nodes = nodes;
         Messages = messages;
         Warnings = warnings;
         SourceText = text;
+        foreach (var signal in skipped)
+        {
+            skippedKeys.Add(signal.Key);
+            skippedNames.Add(signal.Name);
+        }
         foreach (var signal in AllSignals)
         {
             signalsByKey.Add(signal.Key, signal);
@@ -79,7 +89,7 @@ public sealed class DbcDatabase
 
     /// <summary>Resolves Message/Signal or an unambiguous legacy bare name. Ambiguous bare names never bind.</summary>
     public DbcSignal? FindSignal(string name) => name.Contains('/')
-        ? signalsByKey.GetValueOrDefault(name) : signalsByBareName.GetValueOrDefault(name);
+        ? signalsByKey.GetValueOrDefault(name) : IsQuarantinedSignal(name) ? null : signalsByBareName.GetValueOrDefault(name);
 
     static readonly Regex MessageLine = new(@"^BO_\s+(\d+)\s+(\w+)\s*:\s*(\d+)\s+(\w+)$", RegexOptions.Compiled);
     static readonly Regex SignalLine = new(
@@ -94,6 +104,7 @@ public sealed class DbcDatabase
     static readonly Regex SendTypeEnumLine = new(
         """^BA_DEF_\s+BO_\s+"GenMsgSendType"\s+ENUM\s+(.+);\s*$""", RegexOptions.Compiled);
 
+    static readonly Regex ExtendedMuxLine = new(@"^SG_MUL_VAL_\s+(\d+)\s+(\w+)\s+(\w+)\s+[-+]?\d+\s*-\s*[-+]?\d+(?:\s*,\s*[-+]?\d+\s*-\s*[-+]?\d+)*\s*;\s*$", RegexOptions.Compiled);
     static readonly Regex ValueTypeLine = new(@"^SIG_VALTYPE_\s+(\d+)\s+(\w+)\s*:\s*(\d+)\s*;\s*$", RegexOptions.Compiled);
     public static DbcDatabase Parse(string text)
     {
@@ -108,6 +119,10 @@ public sealed class DbcDatabase
         var defaults = new Dictionary<string, (string Value, int Line)>(StringComparer.Ordinal);
         string[] sendTypeEnum = Array.Empty<string>();
         var valueTypes = new Dictionary<(uint Id, string Signal), (DbcValueType Type, int Line)>();
+        var nested = new HashSet<uint>();
+        var extendedMux = new List<(uint Id, string Signal, string Selector, int Line)>();
+        var skipped = new List<DbcSignal>();
+        var quarantined = new HashSet<uint>();
         bool skipIndependentSignals = false;
         int lineNo = 0;
         foreach (var raw in text.Split('\n'))
@@ -148,7 +163,13 @@ public sealed class DbcDatabase
                 continue;
             }
             if (line.Length > 11 && line.StartsWith("SG_MUL_VAL_", StringComparison.Ordinal) && char.IsWhiteSpace(line[11]))
-                throw new InvalidDataException($"Line {lineNo}: extended multiplexing (SG_MUL_VAL_) is not supported. Use one M selector and simple mN branches.");
+            {
+                var mux = ExtendedMuxLine.Match(line);
+                if (!mux.Success || !uint.TryParse(mux.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out uint id))
+                    throw new InvalidDataException($"Line {lineNo}: invalid SG_MUL_VAL_ declaration.");
+                extendedMux.Add((id, mux.Groups[2].Value, mux.Groups[3].Value, lineNo));
+                continue;
+            }
             if (line == "SG_" || (line.Length > 3 && line.StartsWith("SG_", StringComparison.Ordinal) && char.IsWhiteSpace(line[3])))
             {
                 if (skipIndependentSignals) continue;
@@ -159,9 +180,11 @@ public sealed class DbcDatabase
                 ulong? multiplexValue = null;
                 if (marker.Length > 0 && marker != "M")
                 {
-                    if (marker[0] != 'm' || !ulong.TryParse(marker.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out ulong value))
+                    bool isNested = marker.StartsWith('m') && marker.EndsWith('M');
+                    if (marker[0] != 'm' || !ulong.TryParse(marker.AsSpan(1, marker.Length - (isNested ? 2 : 1)), NumberStyles.None, CultureInfo.InvariantCulture, out ulong value))
                         throw new InvalidDataException($"Line {lineNo}: unsupported multiplex marker '{marker}'; expected M or mN (a nonnegative integer).");
                     multiplexValue = value;
+                    if (isNested) nested.Add(messages[^1].Id);
                 }
                 var msg = messages[^1];
                 var signal = new DbcSignal(s.Groups[1].Value,
@@ -217,6 +240,17 @@ public sealed class DbcDatabase
                     .Select(x => x.Groups[1].Value).ToArray();
         }
         if (messages.Count == 0) throw new InvalidDataException("No BO_ message definitions found.");
+        var signalsById = messages.ToDictionary(m => m.Id, m => m.Signals.ToDictionary(s => s.Name));
+        var gatesById = new Dictionary<uint, HashSet<string>>();
+        foreach (var gate in extendedMux)
+        {
+            if (gate.Id == 0xC0000000u) continue;
+            if (!signalsById.TryGetValue(gate.Id, out var names) || !names.ContainsKey(gate.Signal) ||
+                !names.ContainsKey(gate.Selector) || gate.Signal == gate.Selector)
+                throw new InvalidDataException($"Line {gate.Line}: SG_MUL_VAL_ references an absent signal or message, or gates itself.");
+            if (!gatesById.TryGetValue(gate.Id, out var gates)) gatesById[gate.Id] = gates = new(StringComparer.Ordinal);
+            gates.Add(gate.Signal);
+        }
         foreach (var message in messages)
         {
             for (int i = 0; i < message.Signals.Count; i++)
@@ -228,7 +262,21 @@ public sealed class DbcDatabase
                     throw new InvalidDataException($"Line {type.Line}: {type.Type} does not match signal {message.Name}.{signal.Name} width {signal.Length}.");
                 message.Signals[i] = signal with { ValueType = type.Type };
             }
-            ValidateMultiplexing(message.Name, message.Signals);
+            gatesById.TryGetValue(message.Id, out var extendedGates);
+            bool complex = nested.Contains(message.Id) || extendedGates is not null;
+            if (complex)
+                ValidateCommonLayouts(message.Name, message.Signals.Where(s => !s.MultiplexValue.HasValue &&
+                    extendedGates?.Contains(s.Name) != true));
+            else
+                ValidateMultiplexing(message.Name, message.Signals);
+            bool signed = message.Signals.Any(s => s.IsMultiplexer && s.Signed);
+            if (complex || signed)
+            {
+                quarantined.Add(message.Id);
+                skipped.AddRange(message.Signals);
+                var reason = complex ? "nested or extended multiplexing" : "signed multiplex selector";
+                warnings.Add($"Message '{message.Name}' skipped ({reason}); no transmission or reception. Skipped signals: {string.Join(", ", message.Signals.Select(s => s.Name))}.");
+            }
         }
         foreach (var (key, type) in valueTypes)
             warnings.Add($"Line {type.Line}: SIG_VALTYPE_ for absent or skipped signal {key.Id}.{key.Signal} ignored.");
@@ -260,8 +308,8 @@ public sealed class DbcDatabase
                 StartDelayMs = TimeMs(x.Id, "GenMsgStartDelayTime"),
                 SendType = sendType,
             };
-        }).ToList();
-        return new DbcDatabase(nodes, result, warnings, text);
+        }).Where(m => !quarantined.Contains(m.Id)).ToList();
+        return new DbcDatabase(nodes, result, warnings, text, skipped);
     }
 
     static void ValidateMultiplexing(string message, List<DbcSignal> signals)
@@ -272,16 +320,11 @@ public sealed class DbcDatabase
         if (selectors.Length != 1)
             throw new InvalidDataException($"Message '{message}': simple multiplexing requires exactly one M selector.");
         var selector = selectors[0];
-        if (selector.Signed || selector.ValueType != DbcValueType.Integer)
+        if (selector.ValueType != DbcValueType.Integer)
             throw new InvalidDataException($"Message '{message}': the M selector must be an unsigned integer.");
         ulong max = selector.Length == 64 ? ulong.MaxValue : (1UL << selector.Length) - 1;
-        var common = new HashSet<int>();
+        var common = ValidateCommonLayouts(message, signals.Where(s => !s.MultiplexValue.HasValue));
         var branches = new Dictionary<ulong, HashSet<int>>();
-        // Mutually exclusive branches may reuse a field; co-active signals may not.
-        foreach (var signal in signals.Where(s => !s.MultiplexValue.HasValue))
-            foreach (int bit in CanCodec.BitPositions(signal))
-                if (!common.Add(bit))
-                    throw new InvalidDataException($"Message '{message}': common signal '{signal.Name}' overlaps another always-active signal.");
         foreach (var signal in signals.Where(s => s.MultiplexValue.HasValue))
         {
             ulong raw = signal.MultiplexValue!.Value;
@@ -292,6 +335,16 @@ public sealed class DbcDatabase
                 if (common.Contains(bit) || !used.Add(bit))
                     throw new InvalidDataException($"Message '{message}': branch signal '{signal.Name}' overlaps a signal active for m{raw}.");
         }
+    }
+
+    static HashSet<int> ValidateCommonLayouts(string message, IEnumerable<DbcSignal> signals)
+    {
+        var common = new HashSet<int>();
+        foreach (var signal in signals)
+            foreach (int bit in CanCodec.BitPositions(signal))
+                if (!common.Add(bit))
+                    throw new InvalidDataException($"Message '{message}': common signal '{signal.Name}' overlaps another always-active signal.");
+        return common;
     }
 
     static double Num(string text, int line) =>

@@ -138,7 +138,7 @@ public static class SequenceRunner
             }
         }
         var evidence = new AutomationRunEvidence(Guid.NewGuid(), DateTime.UtcNow, AutomationRunEvidence.SequenceFingerprint(sequence),
-            AutomationRunEvidence.SetupFingerprint(library, bench.Model.Parameters, bench.Bus, initialScenario ?? bench.Scenario, includeLiveBusManipulations, aliases),
+            AutomationRunEvidence.SetupFingerprint(library, bench.Model.Parameters, projectBus ?? bench.Bus, initialScenario ?? bench.Scenario, includeLiveBusManipulations, aliases),
             (initialScenario ?? bench.Scenario).Name) { BusManipulation = manipulation, VariableAliases = aliasSnapshot };
         var results = new List<BlockResult>();
         var phases = new List<AutomationPhase>();
@@ -167,6 +167,7 @@ public static class SequenceRunner
         try
         {
             calibration?.Validate();
+            if (projectBus is not null) bench.Bus.ConfigureAliveCounters(projectBus.ConfiguredAliveCounters());
             if (AutomationVariableAliases.Validate(aliases, bench.Variables) is { } aliasProblem)
                 throw new InvalidOperationException(aliasProblem);
             if (bench.Bus.RepairMessage is { } repair) throw new InvalidOperationException(repair);

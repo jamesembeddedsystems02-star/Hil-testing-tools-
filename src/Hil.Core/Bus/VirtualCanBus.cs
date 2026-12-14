@@ -8,6 +8,8 @@ public enum MappingDirection { ModelToBus, BusToModel }
 /// <summary>Connects a DBC signal to a model variable (Bus Manager "signal mapping").</summary>
 public sealed record SignalMapping(string Signal, string Variable, MappingDirection Direction, double TimeoutSubstitute = 0);
 
+public sealed record AliveCounterConfig(string Signal, int Width);
+
 public sealed record CanFrame(double Time, uint Id, string Name, byte[] Data, string Direction, string Decoded)
 {
     public bool Extended => (Id & 0x80000000u) != 0;
@@ -16,7 +18,7 @@ public sealed record CanFrame(double Time, uint Id, string Name, byte[] Data, st
 }
 
 /// <summary>A legacy row retained unbound pending an explicit choice.</summary>
-public sealed record PendingBusMapping(int Index, SignalMapping Mapping, IReadOnlyList<string> Candidates);
+public sealed record PendingBusMapping(int Index, SignalMapping Mapping, IReadOnlyList<string> Candidates, bool Quarantined = false);
 
 /// <summary>
 /// Virtual CAN channel with restbus simulation. Every cyclic message is packed from mapped model variables
@@ -37,6 +39,38 @@ public sealed class VirtualCanBus
     readonly Dictionary<uint, int> aliveCounters = new();
     readonly HashSet<(string Signal, string Path)> activeTimeouts = new();
     bool useSampleAliveCounter;
+    Dictionary<string, AliveCounterConfig>? counters;
+    public List<AliveCounterConfig>? ConfiguredAliveCounters() => counters?.Values.ToList();
+
+    public static bool IsAliveCounterCandidate(DbcMessage message, DbcSignal signal) =>
+        message.HasCyclicSchedule && !signal.IsMultiplexer && signal.MultiplexValue is null &&
+        !signal.Signed && signal.ValueType == DbcValueType.Integer && signal.Factor == 1 && signal.Offset == 0 &&
+        signal.Length is >= 1 and <= 16;
+
+    public void ConfigureAliveCounters(IEnumerable<AliveCounterConfig>? settings)
+    {
+        var next = settings is null ? null : new Dictionary<string, AliveCounterConfig>(StringComparer.Ordinal);
+        if (settings is not null)
+            foreach (var config in settings)
+            {
+                var signal = config is null ? null : ResolveSignal(config.Signal);
+                if (signal is null || config!.Signal != SignalKey(signal) ||
+                    Database.FindMessage(signal.Message) is not { } message || !IsAliveCounterCandidate(message, signal) ||
+                    config.Width != signal.Length || ((signal.Min != 0 || signal.Max != 0) &&
+                    (signal.Min > 0 || signal.Max < (1 << config.Width) - 1)))
+                    throw new InvalidDataException("Alive counter needs a qualified cyclic, unconditional, unsigned, unscaled DBC signal with matching width (1–16) and full raw range.");
+                if (!next!.TryAdd(signal.Message, config))
+                    throw new InvalidDataException($"Only one alive counter may be configured for {signal.Message}.");
+                if (Mappings.Any(m => m?.Direction == MappingDirection.ModelToBus && ResolveSignal(m.Signal) == signal))
+                    throw new InvalidDataException($"Remove the ModelToBus mapping on {config.Signal} before configuring its counter.");
+            }
+        foreach (var message in Database.Messages)
+            if (counters?.GetValueOrDefault(message.Name) != next?.GetValueOrDefault(message.Name) ||
+                (counters is null) != (next is null))
+                aliveCounters.Remove(message.Id);
+        counters = next;
+    }
+
     static readonly string NormalizedSampleDbc = NormalizeLineEnds(DbcDatabase.SampleDbc);
     static string NormalizeLineEnds(string text) => text.ReplaceLineEndings("\n").TrimEnd('\n');
 
@@ -54,11 +88,14 @@ public sealed class VirtualCanBus
         return configured;
     }
 
-    public void ApplyRepairedMappings(IEnumerable<SignalMapping> mappings, VariableRegistry variables)
+    public void ApplyRepairedMappings(IEnumerable<SignalMapping> mappings, VariableRegistry variables, IReadOnlySet<int>? removedQuarantined = null)
     {
         var repaired = mappings.ToList();
         // Every unresolved row must be explicitly resolved, including rows with identical old values.
-        foreach (var group in pendingMappings.GroupBy(p => p.Mapping))
+        foreach (var skipped in pendingMappings.Where(p => p.Quarantined))
+            if (removedQuarantined?.Contains(skipped.Index) != true)
+                throw new InvalidOperationException($"Explicitly remove quarantined mapping '{skipped.Mapping.Signal}' before applying.");
+        foreach (var group in pendingMappings.Where(p => !p.Quarantined).GroupBy(p => p.Mapping))
         {
             var original = group.Key;
             var candidates = group.First().Candidates;
@@ -67,7 +104,9 @@ public sealed class VirtualCanBus
             if (repaired.Count(Matches) < Mappings.Count(Matches) + group.Count())
                 throw new InvalidOperationException($"Resolve each '{original.Signal}' row to a listed Message/Signal before applying.");
         }
-        var errors = new VirtualCanBus(Database, repaired).ValidateMappings(variables).ToArray();
+        var candidate = new VirtualCanBus(Database, repaired);
+        candidate.ConfigureAliveCounters(ConfiguredAliveCounters());
+        var errors = candidate.ValidateMappings(variables).ToArray();
         if (errors.Length > 0) throw new InvalidOperationException(string.Join(" ", errors));
         Mappings.Clear();
         Mappings.AddRange(repaired);
@@ -75,7 +114,7 @@ public sealed class VirtualCanBus
     }
 
     public string? RepairMessage => pendingMappings.Count == 0 ? null
-        : $"Bus mapping repair required: {pendingMappings.Count} ambiguous legacy row(s). Open Bus Manager → Signal mapping.";
+        : $"Bus mapping repair required: {pendingMappings.Count} unresolved row(s). Open Bus Manager → Signal mapping.";
     /// <summary>Qualified DBC signal key, or unambiguous legacy name, to forced physical value.</summary>
     public Dictionary<string, double> Overrides { get; } = new();
     /// <summary>Messages (by name) whose transmission is switched off by the user.</summary>
@@ -119,6 +158,7 @@ public sealed class VirtualCanBus
         if (pending is not null) pendingMappings.AddRange(pending);
         Mappings.Clear();
         Mappings.AddRange(mappings);
+        counters = null;
         Overrides.Clear();
         DisabledMessages.Clear();
         Reset();
@@ -179,7 +219,9 @@ public sealed class VirtualCanBus
             {
                 yield return string.IsNullOrWhiteSpace(mapping.Signal)
                     ? $"Mapping #{row} has no signal."
-                    : $"Mapping #{row}: signal '{mapping.Signal}' is missing or ambiguous; use Message/Signal.";
+                    : Database.IsQuarantinedSignal(mapping.Signal)
+                        ? $"Mapping #{row}: signal '{mapping.Signal}' may refer to a quarantined DBC message. Explicit repair is required."
+                        : $"Mapping #{row}: signal '{mapping.Signal}' is missing or ambiguous; use Message/Signal.";
                 continue;
             }
             if (string.IsNullOrWhiteSpace(mapping.Variable) || !variables.TryGet(mapping.Variable, out var variable))
@@ -193,6 +235,8 @@ public sealed class VirtualCanBus
             {
                 // Normalize a unique legacy name to its canonical message/signal key.
                 var key = SignalKey(signal);
+                if (counters?.GetValueOrDefault(signal.Message)?.Signal == key)
+                    yield return $"Mapping #{row} conflicts with generated alive counter {key}.";
                 if (!transmitRows.TryAdd(key, row))
                     yield return $"Mappings #{transmitRows[key]} and #{row} both supply CAN signal '{key}'. Keep one ModelToBus source.";
                 continue;
@@ -296,6 +340,13 @@ public sealed class VirtualCanBus
                 void EncodeSignal(DbcSignal signal)
                 {
                     double value = 0;
+                    if (counters?.GetValueOrDefault(msg.Name) is { } config && config.Signal == SignalKey(signal))
+                    {
+                        int next = aliveCounters.GetValueOrDefault(msg.Id);
+                        CanCodec.InsertRaw(data, signal, (ulong)next);
+                        aliveCounters[msg.Id] = (next + 1) % (1 << config.Width);
+                        return;
+                    }
                     if (TryGetOverride(signal, out var forced)) value = forced;
                     else if (UseBuiltInAliveCounter(signal))
                     {
@@ -378,7 +429,7 @@ public sealed class VirtualCanBus
     // The canned demonstration has a counter on one known signal only.
     // Arbitrary imported matrices do not get a counter merely because of their names.
     bool UseBuiltInAliveCounter(DbcSignal signal) =>
-        useSampleAliveCounter && SignalKey(signal) == "RDR_Object/RDR_AliveCounter";
+        counters is null && useSampleAliveCounter && SignalKey(signal) == "RDR_Object/RDR_AliveCounter";
 
     public bool IsTimedOut(string messageName, double t)
     {

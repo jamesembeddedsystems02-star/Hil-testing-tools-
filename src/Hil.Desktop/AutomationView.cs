@@ -94,6 +94,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
         builderHeader.Children.Add(sequenceTitle);
         builderHeader.Children.Add(Ui.Form(("Name", sequenceName), ("Description", sequenceDescription)));
         builderHeader.Children.Add(Ui.Small("Apply name/description", ApplySequenceHeader));
+        builderHeader.Children.Add(Ui.Small("Triggered capture…", EditTriggeredCapture));
         builderHeader.Children.Add(includeLiveBusManipulations);
         includeLiveBusManipulations.Checked += (_, _) => { if (vm is not null) RefreshVerdicts(); };
         includeLiveBusManipulations.Unchecked += (_, _) => { if (vm is not null) RefreshVerdicts(); };
@@ -394,6 +395,64 @@ public sealed class AutomationView : UserControl, ISelfCheck
         RefreshVerdicts();
     }
 
+    bool ApplyTriggeredCapture(AutomationCapture? settings)
+    {
+        if (current is null || vm is null) return false;
+        settings?.MakeRecorder(vm.Bench.Variables, () => 0, vm.Project.AutomationAliases);
+        current.TriggeredCapture = settings;
+        RefreshVerdicts();
+        return true;
+    }
+
+    void EditTriggeredCapture()
+    {
+        if (current is null || vm is null) return;
+        var settings = current.TriggeredCapture;
+        var enabled = new CheckBox { IsChecked = settings is not null, Content = "Arm starting at each offline scenario phase" };
+        var channels = new TextBox { Text = string.Join(", ", settings?.Channels ?? new[] { "Plant/EgoSpeed" }), MinWidth = 345 };
+        var start = new TextBox { Text = FormatTrigger(settings?.Start) };
+        var stop = new TextBox { Text = FormatTrigger(settings?.Stop) };
+        var raster = new TextBox { Text = (settings?.Downsample ?? 1).ToString(System.Globalization.CultureInfo.InvariantCulture) };
+        var pre = new TextBox { Text = Invariant(settings?.PreTrigger ?? 0) };
+        var duration = new TextBox { Text = Invariant(settings?.StopAfter ?? 0) };
+        var error = Ui.Label("", 12, color: Brushes.Firebrick);
+        var panel = new StackPanel { Margin = new Thickness(12) };
+        panel.Children.Add(enabled);
+        panel.Children.Add(Ui.Label("Condition format: variable operator value mode (Rising, Falling or Level). Use $Alias or a full path; use a decimal point.", 11));
+        panel.Children.Add(Ui.Form(("Channels (comma-separated)", channels), ("Start condition", start), ("Stop condition (optional)", stop),
+            ("Raster in 20 ms steps", raster), ("Pre-trigger [s]", pre), ("Stop after [s] (0 = off)", duration)));
+        panel.Children.Add(error);
+        var dialog = new Window { Title = "Automation · Triggered capture", Content = panel, Width = 660,
+            SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+        if (Window.GetWindow(this) is { } owner) dialog.Owner = owner;
+        panel.Children.Add(Ui.Small("Apply capture settings", () =>
+        {
+            try
+            {
+                if (ApplyTriggeredCapture(enabled.IsChecked == true ? new AutomationCapture(
+                    channels.Text.Split(',', StringSplitOptions.TrimEntries), ParseTrigger(start.Text),
+                    string.IsNullOrWhiteSpace(stop.Text) ? null : ParseTrigger(stop.Text),
+                    int.Parse(raster.Text, System.Globalization.CultureInfo.InvariantCulture),
+                    ParseNumber(pre.Text), ParseNumber(duration.Text)) : null))
+                    dialog.DialogResult = true;
+            }
+            catch (Exception ex) when (ex is ArgumentException or FormatException or OverflowException)
+            { error.Text = ex.Message; }
+        }));
+        dialog.ShowDialog();
+    }
+
+    static string Invariant(double v) => v.ToString("G17", System.Globalization.CultureInfo.InvariantCulture);
+    static double ParseNumber(string s) => double.Parse(s, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture);
+    static string FormatTrigger(RecorderTrigger? t) => t is null ? "" : $"{t.Variable} {t.Operator} {Invariant(t.Value)} {t.Mode}";
+    static RecorderTrigger ParseTrigger(string text)
+    {
+        var p = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (p.Length != 4 || !Enum.GetNames<RecorderTriggerMode>().Contains(p[3], StringComparer.OrdinalIgnoreCase))
+            throw new FormatException("Enter a variable, operator, numeric threshold and Rising, Falling or Level.");
+        return new(p[0], p[1], ParseNumber(p[2])) { Mode = Enum.Parse<RecorderTriggerMode>(p[3], true) };
+    }
+
     void ApplySequenceHeader()
     {
         if (current is null) return;
@@ -627,6 +686,26 @@ public sealed class AutomationView : UserControl, ISelfCheck
         }
         yield return "project alias authored and remapped through Automation; unchanged recipe changed verdict without stale evidence";
         // Leave the control-flow example open so its nesting is visible.
+        NewSequence();
+        try
+        {
+            var captured = current!;
+            captured.Blocks.Add(new() { Kind = BlockKind.Wait, Time = 0.10 });
+            ApplyTriggeredCapture(new(new[] { "Plant/EgoSpeed" },
+                ParseTrigger("Plant/EgoSpeed >= 0 Level"), StopAfter: 0.04));
+            var run = Execute(captured);
+            var sample = run.TriggeredCaptures.Last();
+            string captureReport = Ui.TempFile("selfcheck-triggered-capture.html");
+            WriteReport(captureReport);
+            if (sample.Data?.SampleCount != 3 || sample.Status != "Duration elapsed"
+                || !File.ReadAllText(captureReport).Contains("Triggered capture (separate from default evidence)", StringComparison.Ordinal))
+                throw new InvalidOperationException("Triggered capture did not reach the Acceptance report independently.");
+            ApplyTriggeredCapture(null);
+            if (ReportableRuns().Contains(run))
+                throw new InvalidOperationException("Changing the capture settings left stale evidence current.");
+        }
+        finally { DeleteSequence(); }
+        yield return "Automation triggered capture: configured and reported separately; edits invalidate old evidence.";
         var keep = vm.Project.Sequences.FirstOrDefault(s => s.Name == "TC_ACC_LeadSpeedSweep") ?? vm.Project.Sequences.FirstOrDefault();
         if (keep != null) { FillProject(keep); Open(keep); }
         vm.RefreshAll();

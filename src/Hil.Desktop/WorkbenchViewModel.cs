@@ -33,6 +33,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
     public HilProject Project { get; private set; } = new();
     public string? ProjectPath { get; private set; }
     string savedProjectState;
+    string? loadedBuildFingerprint;
     int recordingArchiveFailures;
     public bool RequiresUiRecovery { get; private set; }
 
@@ -71,6 +72,41 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
     public string RunState => timer.IsEnabled ? "RUNNING" : "STOPPED";
     public string ScenarioName => Bench.Scenario.Name;
     public string ApplicationName => Bench.ApplicationName;
+    // The application includes the immutable I/O configuration and bus mapping
+    // that was present at the last successful ConfigurationDesk-style build/load.
+    string BuildFingerprint => string.Concat(Project.Configuration.ToJson(), "\n",
+        Bench.Bus.Database.SourceText, "\n",
+        System.Text.Json.JsonSerializer.Serialize(Bench.Bus.ConfiguredMappings()), "\n",
+        System.Text.Json.JsonSerializer.Serialize(Bench.Bus.ConfiguredAliveCounters()));
+    public string ApplicationState => !Bench.HasLoadedApplication || loadedBuildFingerprint is null
+        ? "Not built"
+        : loadedBuildFingerprint == BuildFingerprint ? (IsRunning ? "Running" : "Loaded") : "Out of date";
+    public bool IsApplicationCurrent =>
+        Bench.HasLoadedApplication && loadedBuildFingerprint is not null &&
+        loadedBuildFingerprint == BuildFingerprint;
+
+    /// <summary>Build and load the selected signal chain into the virtual runtime.</summary>
+    public BuildResult BuildAndLoadApplication(SignalChainProject chain)
+    {
+        ArgumentNullException.ThrowIfNull(chain);
+        timer.Stop();
+        runClock.Stop();
+        var result = Bench.LoadApplication(chain);
+        if (result.Success)
+        {
+            loadedBuildFingerprint = BuildFingerprint;
+            Log($"Build succeeded: {result.ApplicationFile} loaded on virtual platform; {Bench.LoadedCanInputs.Count} connected CAN input path(s).");
+            PlatformReset?.Invoke();
+            Ticked?.Invoke();
+        }
+        else
+        {
+            loadedBuildFingerprint = null;
+            Log("Build failed; platform start requires a successful build and load.");
+        }
+        RefreshAll();
+        return result;
+    }
     public string ProjectTitle => Project.Name + (ProjectPath is null ? " (unsaved)" : $" — {Path.GetFileName(ProjectPath)}");
     public string RecorderState => Bench.Recorder.IsRecording ? $"● REC {Bench.Recorder.Duration:F1} s" : "Recorder idle";
     public string BusState => Bench.Bus.Enabled ? $"Restbus on · {Bench.Bus.FrameCount} frames" : "Restbus off";
@@ -109,6 +145,8 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
             if (!timer.IsEnabled)
             {
                 if (RequiresUiRecovery) throw new InvalidOperationException("Reset the virtual platform or reopen a known-good project before starting.");
+                if (!IsApplicationCurrent)
+                    throw new InvalidOperationException("Build and load the application first in ConfigurationDesk. Edited signal chains or bus mappings require another build.");
                 if (Bench.Bus.RepairMessage is { } repair) throw new InvalidOperationException(repair);
                 if (Bench.Bus.Enabled)
                 {
@@ -180,7 +218,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
             }
         };
         Log("Workbench started. Virtual platform only — no physical I/O.");
-        Log($"Application {Bench.ApplicationName} loaded; scenario '{Bench.Scenario.Name}'.");
+        Log($"Application {Bench.ApplicationName} is not built yet. Open ConfigurationDesk-style workspace and Build & Load before running.");
     }
 
     public void Log(string text)
@@ -276,6 +314,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         Ticked?.Invoke();
         project.ApplyTo(Bench, allowLegacyBusRepair: true);
         Project = project;
+        loadedBuildFingerprint = null;
         ProjectPath = path;
         savedProjectState = Project.CaptureLiveState(Bench).ToJson();
         Results.Clear();
@@ -386,7 +425,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
     public void RefreshAll()
     {
         foreach (var n in new[] { nameof(EgoKph), nameof(Gap), nameof(Accel), nameof(Mode), nameof(VirtualTime), nameof(EgoTravel), nameof(RunState),
-            nameof(IsRunning), nameof(ScenarioName), nameof(ApplicationName), nameof(RecorderState), nameof(BusState), nameof(LeadKph), nameof(RadarValid),
+            nameof(IsRunning), nameof(ScenarioName), nameof(ApplicationName), nameof(ApplicationState), nameof(RecorderState), nameof(BusState), nameof(LeadKph), nameof(RadarValid),
             nameof(Collision), nameof(LeadControl), nameof(ProjectTitle) })
             Notify(n);
     }

@@ -121,6 +121,11 @@ public sealed class VirtualCanBus
     public HashSet<string> DisabledMessages { get; } = new();
     public bool Enabled { get; set; } = true;
     public long FrameCount { get; private set; }
+    /// <summary>Number of frames evicted from the bounded monitor since trace clear/reset.</summary>
+    public long TraceDroppedCount { get; private set; }
+    /// <summary>Wall-clock time the monitor first observed a virtual frame.</summary>
+    public DateTime? TraceStartUtc { get; private set; }
+    public bool TraceIsPartial => TraceDroppedCount > 0;
     public long TraceVersion { get; private set; }
     public string? MappingFault { get; private set; }
     public IReadOnlyCollection<CanFrame> Trace => trace;
@@ -173,7 +178,14 @@ public sealed class VirtualCanBus
         MappingFault = null;
     }
 
-    public void ClearTrace() { trace.Clear(); latest.Clear(); TraceVersion++; }
+    public void ClearTrace()
+    {
+        trace.Clear();
+        latest.Clear();
+        TraceDroppedCount = 0;
+        TraceStartUtc = null;
+        TraceVersion++;
+    }
 
     public static string SignalKey(DbcSignal signal) => $"{signal.Message}/{signal.Name}";
     public DbcSignal? ResolveSignal(string? key) => string.IsNullOrWhiteSpace(key) ? null : Database.FindSignal(key);
@@ -442,6 +454,7 @@ public sealed class VirtualCanBus
 
     void Add(CanFrame frame)
     {
+        TraceStartUtc ??= DateTime.UtcNow;
         FrameCount++;
         TraceVersion++;
         trace.AddLast(frame);
@@ -450,6 +463,7 @@ public sealed class VirtualCanBus
         {
             var removed = trace.First!.Value;
             trace.RemoveFirst();
+            TraceDroppedCount++;
             if (ReferenceEquals(latest.GetValueOrDefault(removed.Name), removed)) latest.Remove(removed.Name);
         }
         FrameTransmitted?.Invoke(frame);
@@ -467,6 +481,19 @@ public sealed class VirtualCanBus
         b.Append("base hex  timestamps absolute\n");
         b.Append("internal events logged\n");
         b.Append("// version 13.0.0\n");
+        if (TraceIsPartial && trace.Count > 0)
+        {
+            b.Append("// PARTIAL VIRTUAL CAN TRACE: older frames evicted from bounded 5000-frame monitor; ")
+                .Append(TraceDroppedCount.ToString(CultureInfo.InvariantCulture))
+                .Append(" frames missing.\n");
+            b.Append("// Retained virtual interval [s]: ")
+                .Append(trace.First!.Value.Time.ToString("0.000000", CultureInfo.InvariantCulture))
+                .Append(" .. ")
+                .Append(trace.Last!.Value.Time.ToString("0.000000", CultureInfo.InvariantCulture))
+                .Append("; monitor frames since clear: ")
+                .Append((TraceDroppedCount + trace.Count).ToString(CultureInfo.InvariantCulture))
+                .Append(". This is NOT a complete recording.\n");
+        }
         b.Append("Begin Triggerblock ").Append(stamp).Append('\n');
         b.Append("   0.000000 Start of measurement\n");
         foreach (var f in trace)

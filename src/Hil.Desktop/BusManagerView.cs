@@ -286,6 +286,7 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         var maps = bus.Mappings.Where(m => bus.ResolveSignal(m.Signal) == s).Select(m => $"{(m.Direction == MappingDirection.ModelToBus ? "from" : "to")} {m.Variable}");
         properties.Text = $"{s.Name}\nMessage: {s.Message}\nLayout: start bit {s.StartBit}, length {s.Length}, {s.Order}, {(s.Signed ? "signed" : "unsigned")}\n" +
             $"Scaling: phys = raw × {Ui.Num(s.Factor, "G6")} + {Ui.Num(s.Offset, "G6")}\nRange: {Ui.Num(s.Min, "G6")} … {Ui.Num(s.Max, "G6")} {s.Unit}\n" +
+            $"Initial value (unmapped): {(s.StartPhysical is double initial ? Ui.Num(initial, "G6") + " " + s.Unit + $" (raw 0x{s.StartRawBits:X})" : "legacy physical zero")}\n" +
             $"Receivers: {string.Join(", ", s.Receivers)}\nMapping: {string.Join("; ", maps.DefaultIfEmpty("none"))}\n" +
             $"Forced: {(bus.TryGetOverride(s, out var f) ? Ui.Num(f) : "no")}\nLast value on bus: {live}";
     }

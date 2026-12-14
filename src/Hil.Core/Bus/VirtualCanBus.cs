@@ -42,6 +42,30 @@ public sealed class VirtualCanBus
     Dictionary<string, AliveCounterConfig>? counters;
     public List<AliveCounterConfig>? ConfiguredAliveCounters() => counters?.Values.ToList();
 
+    /// <summary>Compare configuration only, not runtime trace, overrides or switch states.</summary>
+    internal bool ConfigurationEquals(VirtualCanBus other)
+    {
+        // SourceText is immutable: normal ticks share the same string reference.
+        if (Database.SourceText != other.Database.SourceText || Mappings.Count != other.Mappings.Count ||
+            pendingMappings.Count != other.pendingMappings.Count || (counters is null) != (other.counters is null))
+            return false;
+        for (int i = 0; i < Mappings.Count; i++) if (Mappings[i] != other.Mappings[i]) return false;
+        for (int i = 0; i < pendingMappings.Count; i++)
+        {
+            var a = pendingMappings[i]; var b = other.pendingMappings[i];
+            if (a.Index != b.Index || a.Mapping != b.Mapping || a.Quarantined != b.Quarantined ||
+                a.Candidates.Count != b.Candidates.Count) return false;
+            for (int j = 0; j < a.Candidates.Count; j++) if (a.Candidates[j] != b.Candidates[j]) return false;
+        }
+        if (counters is not null)
+        {
+            if (counters.Count != other.counters!.Count) return false;
+            foreach (var pair in counters)
+                if (!other.counters.TryGetValue(pair.Key, out var value) || pair.Value != value) return false;
+        }
+        return true;
+    }
+
     public static bool IsAliveCounterCandidate(DbcMessage message, DbcSignal signal) =>
         message.HasCyclicSchedule && !signal.IsMultiplexer && signal.MultiplexValue is null &&
         !signal.Signed && signal.ValueType == DbcValueType.Integer && signal.Factor == 1 && signal.Offset == 0 &&

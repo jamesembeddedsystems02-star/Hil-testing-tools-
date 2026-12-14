@@ -820,6 +820,38 @@ public sealed class AutomationView : UserControl, ISelfCheck
         }
         finally { DeleteSequence(); }
         yield return "Automation waveform: built in the editor, verified endpoint and Acceptance report.";
+        var priorScenario = vm.Bench.Scenario.Clone();
+        var measurement = vm.Bench.Recorder;
+        var channels = measurement.Channels.ToArray();
+        var previousDownsample = measurement.Downsample;
+        var previousTrigger = measurement.Trigger;
+        var previousStopTrigger = measurement.StopTrigger;
+        var previousStopAfter = measurement.StopAfter;
+        try
+        {
+            if (measurement.IsRecording) measurement.Stop();
+            measurement.Channels.Clear(); measurement.Channels.Add("ACC/Mode");
+            measurement.Downsample = 1;
+            measurement.Trigger = null; measurement.StopTrigger = null; measurement.StopAfter = 0;
+            var online = vm.Project.Sequences.Single(s => s.Name == "TC_BUS_RadarTimeout");
+            var run = vm.RunLiveAutomationAsync(online, recordMeasurement: true, paced: false).GetAwaiter().GetResult();
+            if (run.Verdict != Verdict.Passed || vm.LiveAutomationActive || vm.IsRunning || measurement.IsRecording ||
+                measurement.Last is not { } data || data.SampleCount < 100 || !data.Values[0].Contains(3) ||
+                data.Values[0][^1] == 3)
+                throw new InvalidOperationException("Online execution did not update the shared bench and independent Measurement recorder.");
+            lastLiveResult = run;
+            liveResults.ItemsSource = run.Blocks;
+            liveSummary.Text = run.Summary + " — historical online evidence";
+            yield return "Online Automation radar timeout: shared bench, independent Measurement capture and stopped clock verified.";
+        }
+        finally
+        {
+            if (measurement.IsRecording) measurement.Stop();
+            measurement.Channels.Clear(); measurement.Channels.AddRange(channels);
+            measurement.Downsample = previousDownsample; measurement.Trigger = previousTrigger;
+            measurement.StopTrigger = previousStopTrigger; measurement.StopAfter = previousStopAfter;
+            vm.LoadScenario(priorScenario);
+        }
         var keep = vm.Project.Sequences.FirstOrDefault(s => s.Name == "TC_ACC_LeadSpeedSweep") ?? vm.Project.Sequences.FirstOrDefault();
         if (keep != null) { FillProject(keep); Open(keep); }
         vm.RefreshAll();

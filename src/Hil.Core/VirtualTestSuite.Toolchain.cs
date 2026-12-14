@@ -452,6 +452,21 @@ public static partial class VirtualTestSuite
                 && reset.FirstFailure is null && reset.RadarResponse(0x09).SequenceEqual(empty);
             return (ok, FormattableString.Invariant($"healthy {healthy.RadarStatus:X2}, fail {failed.RadarStatus:X2} at {failed.FirstFailure:F2}s, recovered {recovered.RadarStatus:X2}, reset {reset.RadarStatus:X2}"));
         });
+        Test("DIA-VOLT-003", "Local diagnostic service subset: voltage debounce, recovery, clear and negative responses", () =>
+        {
+            var b = new Bench(); var d = b.Diagnostics;
+            b.Variables.Write("Vehicle/Input/SupplyVoltage",7); b.Run(.08);
+            bool debounce = d.UnderVoltageStatus==0; b.Step();
+            bool under = d.Request([0x19,2,1]).SequenceEqual(new byte[] {0x59,2,9,0x12,0x34,0x57,9}) && b.Variables.Read("Diagnostics/Supply/UnderVoltageStatus")==9;
+            bool did = d.Request([0x22,0xF2,0]).SequenceEqual(new byte[] {0x62,0xF2,0,2,188});
+            b.Variables.Write("Vehicle/Input/SupplyVoltage",17); b.Run(.1);
+            bool over = d.UnderVoltageStatus==8 && d.OverVoltageStatus==9 && d.Request([0x19,2,9]).SequenceEqual(new byte[] {0x59,2,9,0x12,0x34,0x57,8,0x12,0x34,0x58,9});
+            bool clear = d.Request([0x14,0xFF,0xFF,0xFF]).SequenceEqual(new byte[] {0x54}) && d.OverVoltageStatus==0;
+            b.Run(.1); bool requalified = d.OverVoltageStatus==9;
+            b.Variables.Write("Vehicle/Input/SupplyVoltage",13.5); b.Step(); bool recovered = d.OverVoltageStatus==8;
+            bool nrc = d.Request([0x22]).SequenceEqual(new byte[] {0x7F,0x22,0x13}) && d.Request([0x22,0,0]).SequenceEqual(new byte[] {0x7F,0x22,0x31}) && d.Request([0x27,1]).SequenceEqual(new byte[] {0x7F,0x27,0x11});
+            return (debounce && under && did && over && clear && requalified && recovered && nrc, $"debounce={debounce}; under={under}; over={over}; DID={did}; clear={clear}; requalified={requalified}; recovered={recovered}; NRC={nrc}");
+        });
         Test("RBS-003", "Bus manipulation of RDR_ObjValid reaches the ACC", () =>
         {
             var b = new Bench(); b.Run(1); b.Bus.Overrides["RDR_ObjValid"] = 0; b.Run(0.2);

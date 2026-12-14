@@ -9,6 +9,20 @@ on:
         type: boolean
         default: false
 jobs:
+  linux-core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet run --project tests/Hil.SmokeTests/Hil.SmokeTests.csproj -c Release -- results-linux.csv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-virtual-test-results
+          path: results-linux.csv
+
   windows:
     runs-on: windows-latest
     steps:

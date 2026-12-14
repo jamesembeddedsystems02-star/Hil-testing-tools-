@@ -161,7 +161,7 @@ public sealed class Bench
         VehicleEcus.Advance(sample, Model.EgoTravel, Simulation.StepSeconds);
         IoRack.SampleOutputs();
         ObserverTasks.AdvancePlantStep();
-        Diagnostics.Observe(sample);
+        Diagnostics.Observe(sample, Variables.Read("Vehicle/Input/SupplyVoltage"));
         Events.ObserveModelStep((long)Math.Round(Model.Current.Time / Simulation.StepSeconds), Model.Current.Time);
         Recorder.Capture();
         Stepped?.Invoke();
@@ -236,6 +236,9 @@ public sealed class Bench
         P("SensorRange", "m", 10, 1000, "Radar detection range", p => p.SensorRange, (p, v) => p with { SensorRange = v });
         RegisterCalibrationTables(r);
         VehicleEcus.Register(r);
+        r.Add(new Variable("Diagnostics/Radar/Status", "-", VariableKind.Measurement, 0, 9, "Synthetic radar DTC status mask", () => Diagnostics.RadarStatus));
+        r.Add(new Variable("Diagnostics/Supply/UnderVoltageStatus", "-", VariableKind.Measurement, 0, 9, "Synthetic undervoltage DTC status mask", () => Diagnostics.UnderVoltageStatus));
+        r.Add(new Variable("Diagnostics/Supply/OverVoltageStatus", "-", VariableKind.Measurement, 0, 9, "Synthetic overvoltage DTC status mask", () => Diagnostics.OverVoltageStatus));
         IoRack.Register(r);
         return r;
     }

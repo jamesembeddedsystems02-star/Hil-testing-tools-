@@ -231,6 +231,9 @@ public sealed class HilProject
         candidateBus.ConfigureAliveCounters(BusAliveCounters);
         var problems = candidateBus.ValidateMappings(bench.Variables).ToArray();
         if (problems.Length > 0) throw new InvalidDataException(string.Join(" ", problems));
+        // The previous project's application must not remain runnable after a
+        // different signal chain and communication matrix are applied.
+        bench.UnloadApplication();
         bench.Bus.Load(database, active, pending);
         bench.Bus.ConfigureAliveCounters(BusAliveCounters);
         bench.Bus.Enabled = RestbusEnabled;

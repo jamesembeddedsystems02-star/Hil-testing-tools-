@@ -490,8 +490,8 @@ public sealed class VirtualCanBus
                 .Append(trace.First!.Value.Time.ToString("0.000000", CultureInfo.InvariantCulture))
                 .Append(" .. ")
                 .Append(trace.Last!.Value.Time.ToString("0.000000", CultureInfo.InvariantCulture))
-                .Append("; total generated frames since clear: ")
-                .Append(FrameCount.ToString(CultureInfo.InvariantCulture))
+                .Append("; monitor frames since clear: ")
+                .Append((TraceDroppedCount + trace.Count).ToString(CultureInfo.InvariantCulture))
                 .Append(". This is NOT a complete recording.\n");
         }
         b.Append("Begin Triggerblock ").Append(stamp).Append('\n');

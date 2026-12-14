@@ -65,3 +65,7 @@ Effort is an engineering estimate (S: 1–3, M: 4–10, L: 11–25, XL: >25 engi
 ## Release discipline
 
 Use a branch and PR for each bounded vertical slice; update issue criteria and docs; require virtual tests and Windows UI smoke checks before merge; only close issues when their full acceptance scope is met. Publish a new build marker only after validated merge and verify downloadable asset/hash. Do not label planned features as implemented.
+
+### LL-02 / LL-09 implementation slice
+
+The virtual rack now has compiled non-CAN routes, bounded analog/digital/PWM values, opt-in input stimulus and modeled open/short faults. See [Lab 02](LEARNING_LAB_VIRTUAL_IO.md). Full load dynamics, encoder/FPGA, custom conditioning and shared live automation remain outstanding. Evidence: IO-LAB-001..003 and Configuration UI smoke.

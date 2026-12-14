@@ -618,6 +618,33 @@ public static partial class VirtualTestSuite
             return (same && allocated == 0 && mapping && function && task && counter && transient && matrix,
                 $"1,000 checks: {allocated} allocated bytes; mapping={mapping}; function={function}; task={task}; counter={counter}; matrix={matrix}; transient excluded={transient}");
         });
+        Test("TIMING-LAB-001", "Nominal multi-rate CPU releases and deadline analysis", () =>
+        {
+            var a = VirtualTimingLab.Run(VirtualTimingLab.Sample(), 1000);
+            var b = VirtualTimingLab.Run(VirtualTimingLab.Sample(), 1000);
+            bool pass = a.Tasks.Select(t => t.Jobs).SequenceEqual(new[] { 1000, 100, 50 }) &&
+                a.Tasks.All(t => t.DeadlineMisses == 0) && a.Tasks.SequenceEqual(b.Tasks) &&
+                Math.Abs(a.OfferedUtilization - .135) < 1e-12;
+            return (pass, $"jobs={string.Join(",", a.Tasks.Select(t => t.Jobs))}; load={a.OfferedUtilization:P1}; deterministic={pass}");
+        });
+        Test("TIMING-LAB-002", "Overload and non-preemptive blocking produce measurable virtual deadline misses", () =>
+        {
+            var overloaded = VirtualTimingLab.Run(VirtualTimingLab.Sample(true), 1000);
+            var blocking = VirtualTimingLab.Run([new("Fast", 1, 1-1, 100), new("Slow", 20, 0, 2200)], 5);
+            var fast = blocking.Tasks[0];
+            bool pass = overloaded.OfferedUtilization > 1 && overloaded.Tasks.Sum(t => t.DeadlineMisses) > 0 &&
+                fast.DeadlineMisses > 0 && fast.MaxStartDelayUs == 1300 && fast.MaxResponseUs == 1400;
+            return (pass, $"overloaded misses={overloaded.Tasks.Sum(t => t.DeadlineMisses)}; blocking delay={fast.MaxStartDelayUs}; response={fast.MaxResponseUs}");
+        });
+        Test("TIMING-LAB-003", "Timing lab rejects invalid task declarations and uses half-open horizon", () =>
+        {
+            bool invalid = false;
+            try { VirtualTimingLab.Run([new("Bad", 10, 10, 100)], 100); }
+            catch (ArgumentException) { invalid = true; }
+            var run = VirtualTimingLab.Run([new("Offset", 10, 5, 100)], 5);
+            return (invalid && run.Tasks[0].Jobs == 0 && run.LastCompletionUs == 0,
+                $"invalid={invalid}; excluded endpoint={run.Tasks[0].Jobs == 0}");
+        });
         Test("CFG-005", "Failed build leaves loaded routing intact; project switch unloads prior application", () =>
         {
             var bench = new Bench();

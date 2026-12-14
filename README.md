@@ -49,6 +49,10 @@ Start the built virtual application, bind `ECU/<domain>/<signal>` to the plotter
 
 All signals are simulated, not acquired from hardware. ICE and EV observers run side by side for training, not as a single physically coherent vehicle configuration. Driver inputs and ECU requests do not control the original ADAS plant. Online/FaultActive are synthetic flags, not real UDS DTCs. The default DBC is unchanged; custom DBC mapping is possible through the existing variable registry, but per-ECU CAN traffic, ECU-specific diagnostics, calibration and hardware validation are not supplied by this extension.
 
+## Learning Lab
+
+The [14-gap roadmap](docs/HIL_LEARNING_LAB_ROADMAP.md) maps transferable dSPACE training objectives to independent virtual features, tests and acceptance gates. Start with [Lab 01: Virtual CPU timing](docs/LEARNING_LAB_TIMING.md) in Configuration → Timing learning lab. It analyzes simulated execution costs; the existing plant remains fixed at 20 ms.
+
 ## Documentation
 
 - [User guide](docs/USER_GUIDE.md) — installation, workflow, workspaces, troubleshooting.

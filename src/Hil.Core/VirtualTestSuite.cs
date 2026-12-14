@@ -78,6 +78,53 @@ public static partial class VirtualTestSuite
             var reset=SceneMotion.Position(0,-20,0,0,0,0,5,1,2);
             try { SceneMotion.Position(0,0,0,0,1,0,-1,0,0); return (false,"Negative duration accepted"); }
             catch(ArgumentOutOfRangeException){return (reset==(0d,-20d),"Reset pose restored; invalid duration rejected");} });
+        Test("ECU-001", "All ECU domains expose bounded live signals and fault controls", () =>
+        {
+            var b = new Bench();
+            b.Run(1);
+            var vars = b.Variables;
+            bool initial = VehicleEcuSimulation.Domains.All(d => vars.Read("ECU/"+d+"/Online")==1);
+            vars.Write("ECU/ABS/InjectFault",1);
+            b.Step();
+            bool isolation = vars.Read("ECU/ABS/FaultActive")==1 && vars.Read("ECU/ABS/Online")==0 &&
+                vars.Read("ECU/ABS/BrakePressure")==0 && vars.Read("ECU/ECM/Online")==1;
+            vars.Write("Vehicle/Input/SupplyVoltage",7);
+            b.Step();
+            bool underVoltage = VehicleEcuSimulation.Domains.All(d => vars.Read("ECU/"+d+"/FaultActive")==1 &&
+                vars.Read("ECU/"+d+"/Online")==0);
+            b.Reset();
+            bool reset = VehicleEcuSimulation.Domains.All(d=>vars.Read("ECU/"+d+"/FaultActive")==0 && vars.Read("ECU/"+d+"/Online")==1);
+            bool bounded = vars.All.Where(v=>v.Path.StartsWith("ECU/")).All(v=>double.IsFinite(v.Read()) && v.Read()>=v.Min && v.Read()<=v.Max);
+            return (initial && isolation && underVoltage && reset && bounded, $"domains={VehicleEcuSimulation.Domains.Count}; local fault={isolation}; under-voltage={underVoltage}; reset={reset}");
+        });
+        Test("ECU-002", "EV charging, ABS stimulus and synchronized recorder", () =>
+        {
+            var b = new Bench();
+            var v = b.Variables;
+            b.Recorder.Channels.Clear();
+            b.Recorder.Channels.AddRange(["ECU/BMS/SOC","ECU/ABS/Active","ECU/ECM/EngineSpeed"]);
+            b.Recorder.Start();
+            double initial = v.Read("ECU/BMS/SOC");
+            v.Write("Vehicle/Input/ChargePlug",1);
+            v.Write("Vehicle/Input/Brake",80);
+            v.Write("Vehicle/Input/RoadFriction",0.2);
+            b.Run(1);
+            var capture = b.Recorder.Stop();
+            bool charge = v.Read("ECU/BMS/SOC")>initial && v.Read("ECU/BMS/PackCurrent")<0 &&
+                v.Read("ECU/OBC/ChargePower")>0;
+            bool abs = v.Read("ECU/ABS/Active")==1 && v.Read("ECU/ABS/WheelSpeedFL")<v.Read("ECU/ABS/WheelSpeedRL");
+            return (charge && abs && capture.Channels.Count==3 && capture.SampleCount>1 &&
+                Math.Abs(capture.Time[^1]-b.Time)<1e-8, $"charging={charge}; ABS={abs}; samples={capture.SampleCount}");
+        });
+        Test("ECU-003", "ECU measurement dashboard variable bindings survive project round trip", () =>
+        {
+            var b = new Bench();
+            var p = HilProject.FromJson(new HilProject().ToJson());
+            var dashboards = p.Layout.Where(i=>i.Variables.Any(v=>v.StartsWith("ECU/"))).ToList();
+            bool all = dashboards.SelectMany(i=>i.Variables).All(b.Variables.Contains) &&
+                VehicleEcuSimulation.Domains.All(d=>dashboards.Any(i=>i.Variables.Contains("ECU/"+d+"/FaultActive")));
+            return (all && dashboards.Select(i=>i.Layout).Distinct().Count()==6, $"ECU instruments={dashboards.Count}; layouts={dashboards.Select(i=>i.Layout).Distinct().Count()}");
+        });
         AddFmuMetadataTests(Test);
         AddToolchainTests(Test);
         AddRecorderEdgeTests(Test);

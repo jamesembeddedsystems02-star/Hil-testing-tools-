@@ -30,6 +30,7 @@ public sealed class VehicleEcuSimulation
         I("ChargePlug", "-", 0, 1, 0, "EV charger connected");
         I("HVACSetpoint", "degC", 16, 30, 22, "Cabin target temperature");
         I("DoorOpen", "-", 0, 1, 0, "Door switch");
+        I("SeatBeltLatched", "-", 0, 1, 1, "Virtual driver belt switch");
         I("LightRequest", "-", 0, 1, 0, "Headlamp switch");
         I("TyreLeak", "kPa/s", 0, 20, 0, "Front left tyre leak stimulus");
         I("ParkingDistance", "m", 0, 5, 2, "Nearest parking obstacle stimulus");
@@ -78,11 +79,11 @@ public sealed class VehicleEcuSimulation
         O("Telematics","Connected","-",0,1,0,"Synthetic connectivity status");
         O("Gateway","BusLoad","%",0,100,0,"Synthetic load, not physical CAN telemetry");
         O("Gateway","Forwarding","-",0,1,0,"Virtual gateway readiness");
-        O("SRS","BeltWarning","-",0,1,0,"Illustrative warning on moving with door open");
+        O("SRS","BeltWarning","-",0,1,0,"Illustrative warning on moving with belt unlatched");
         O("SRS","CollisionObserved","-",0,1,0,"Plant collision indication only; no deployment model");
         O("TPMS","PressureFL","kPa",0,350,240,"Front-left pressure with simulated leak");
         O("TPMS","LowPressure","-",0,1,0,"Illustrative pressure warning");
-        O("Suspension","RideHeight","mm",80,250,160,"Illustrative speed-dependent ride height");
+        O("Suspension","RideHeight","mm",0,250,160,"Illustrative speed-dependent ride height");
         O("Camera","LaneConfidence","%",0,100,0,"Synthetic lane confidence, no image processing");
         O("Parking","ObstacleDistance","m",0,5,0,"Virtual parking sensor reading");
         O("Parking","Warning","-",0,1,0,"Low-speed obstacle warning");
@@ -154,8 +155,8 @@ public sealed class VehicleEcuSimulation
         Set("OBC","ChargePower",charge);
         Command("DCDC","OutputVoltage",13.8);
         bool slipping=brake>30 && friction<0.4 && speed>5;
-        Command("ABS","WheelSpeedFL",speed*(slipping?.85:1));
-        Command("ABS","WheelSpeedFR",speed*(slipping?.92:1));
+        Command("ABS","WheelSpeedFL",speed*(slipping ? .85 : 1));
+        Command("ABS","WheelSpeedFR",speed*(slipping ? .92 : 1));
         Command("ABS","WheelSpeedRL",speed);
         Command("ABS","WheelSpeedRR",speed);
         Command("ABS","BrakePressure",brake*1.6);
@@ -177,7 +178,7 @@ public sealed class VehicleEcuSimulation
         Command("Telematics","Connected",Online("Gateway")?1:0);
         Command("Gateway","BusLoad",Input("NetworkLoad"));
         Command("Gateway","Forwarding",1);
-        Command("SRS","BeltWarning",speed>5 && Input("DoorOpen")>=.5?1:0);
+        Command("SRS","BeltWarning",speed>5 && Input("SeatBeltLatched")<.5?1:0);
         Command("SRS","CollisionObserved",sample.Collision?1:0);
         Set("TPMS","PressureFL",Math.Max(0,Get("TPMS","PressureFL")-Input("TyreLeak")*dt));
         Command("TPMS","LowPressure",Get("TPMS","PressureFL")<190?1:0);

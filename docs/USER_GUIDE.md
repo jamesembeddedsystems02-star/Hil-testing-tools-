@@ -90,3 +90,20 @@ On frame loss, the existing timeout is three message cycles: before the first fr
 ### Opening projects with old unqualified DBC mappings
 
 If a saved bare signal name now exists in multiple DBC messages, the native project opens in bus mapping repair mode. In **Bus Manager → Signal mapping**, find the legacy rows and their candidate **Message/Signal** names, select the intended candidate in the **Signal** column, and choose **Mapping → Apply mapping**. Save the project after repair. Until then virtual start and offline sequence execution are blocked, even with the restbus disabled. Saving without applying a repair preserves the unresolved mapping; importing or replacing the DBC is blocked to avoid discarding it accidentally.
+
+### Virtual CAN trace capture and replay
+
+In Bus Manager, **Save virtual capture** saves the monitor's retained frames to a native
+*.gscan file (up to 5,000 frames). The first saved frame is time zero; original frame spacing,
+encoded arbitration IDs and bytes are preserved. This is not ASC or ASAM MDF bus logging.
+
+Stop the virtual platform, choose **Arm virtual replay**, select that file and start the platform.
+The virtual receive path replays matching IDs and payload lengths through the currently loaded DBC.
+Unmatched frames appear in Trace as unmapped; no mappings are invented. Replay replaces periodic
+restbus generation while armed. On completion it remains armed; choose **Stop virtual replay**
+to resume ordinary virtual restbus. Reset cancels replay. The file does not connect to real CAN,
+and MF4 measurement export remains a separate scalar recording workflow.
+
+### Virtual A2L metadata
+
+To export the virtual model's variable descriptions, use **Measurement → Calibration → Export virtual A2L**. See [virtual A2L export and limits](VIRTUAL_A2L.md). This does not export calibration values or usable ECU addresses.

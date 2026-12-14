@@ -28,6 +28,9 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         Width = 275, Margin = new Thickness(8, 4, 8, 4),
         Foreground = Ui.Muted, FontSize = 11.5
     };
+    readonly TextBox taskEditor = new() { AcceptsReturn = true, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    readonly ListBox taskSummary = new();
+    readonly Button taskBuild = new() { Content = "Build and load tasks" };
     readonly TabControl bottom = new();
     readonly StackPanel propertyPanel = new() { Margin = new Thickness(4) };
     readonly TextBox propName = Ui.Field(width: 160);
@@ -56,7 +59,7 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
                 Ui.Group("Model interface",
                     Ui.Command("Add model port", Glyph.Add, AddPort)),
                 Ui.Group("Application",
-                    Ui.Command("Default application", Glyph.Reset, () => { vm!.Project.Configuration = SignalChainProject.Default(); Rebuild(); }))
+                    Ui.Command("Default application", Glyph.Reset, () => { vm!.Project.Configuration = SignalChainProject.Default(); LoadTaskEditor(); Rebuild(); }))
             }),
             // The five official ConfigurationDesk Getting Started chapters, mapped to
             // actionable controls on our independently developed virtual platform.
@@ -97,6 +100,19 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
 
         bottom.Items.Add(new TabItem { Header = "Conflicts", Content = conflicts });
         bottom.Items.Add(new TabItem { Header = "Build log", Content = buildLog });
+        var taskPanel = new DockPanel();
+        var taskControls = new StackPanel();
+        taskControls.Children.Add(Ui.Label("Name, period ms, offset ms per line. Example: Monitor, 10, 0. Plant cadence stays fixed at 20 ms.", 11.5));
+        taskEditor.MinHeight = 45;
+        taskEditor.MaxHeight = 80;
+        taskControls.Children.Add(taskEditor);
+        taskBuild.Click += (_, _) => Ui.Safe(Build);
+        taskControls.Children.Add(taskBuild);
+        taskControls.Children.Add(Ui.Small("Refresh running schedule summary", RefreshTaskSummary));
+        DockPanel.SetDock(taskControls, Dock.Top);
+        taskPanel.Children.Add(taskControls);
+        taskPanel.Children.Add(taskSummary);
+        bottom.Items.Add(new TabItem { Header = "Virtual tasks", Content = taskPanel });
 
         var diagramScroll = new ScrollViewer { Content = diagram, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var centre = Ui.Rows(Ui.Pane("Signal chain — global working view", diagramScroll, summary), Ui.Pane("Function blocks (model–function mapping, hardware resources)", functions), 230);
@@ -157,7 +173,8 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         if (vm == null && DataContext is WorkbenchViewModel model)
         {
             vm = model;
-            vm.ProjectLoaded += Rebuild;
+            vm.ProjectLoaded += () => { LoadTaskEditor(); Rebuild(); };
+            LoadTaskEditor();
         }
         if (vm != null) Rebuild();
     }
@@ -318,16 +335,66 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         vm.Log($"Model port '{candidate.Name}_Out' added for {candidate.Path}.");
     }
 
+    void LoadTaskEditor()
+    {
+        taskEditor.Text = string.Join(Environment.NewLine, Chain.ObserverTasks.Select(task =>
+            FormattableString.Invariant($"{task.Name}, {task.PeriodMs}, {task.OffsetMs}")));
+        RefreshTaskSummary();
+    }
+
+    List<VirtualTaskDefinition> ReadTaskEditor()
+    {
+        if (taskEditor.Text.Length > 4096) throw new ArgumentException("Virtual task editor exceeds 4096 characters.");
+        var tasks = new List<VirtualTaskDefinition>();
+        foreach (string line in taskEditor.Text.Split('\n'))
+        {
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            var fields = line.Split(',', StringSplitOptions.TrimEntries);
+            if (fields.Length != 3 || !int.TryParse(fields[1], out int period) || !int.TryParse(fields[2], out int offset))
+                throw new ArgumentException("Each virtual task needs a name, whole-number period ms, and whole-number offset ms.");
+            tasks.Add(new(fields[0], period, offset));
+        }
+        return tasks;
+    }
+
+    void RefreshTaskSummary()
+    {
+        if (vm is null) return;
+        var schedule = vm.Bench.ObserverTasks;
+        var lines = new List<string> { $"Loaded observer releases [0,{schedule.ElapsedMs} ms) since build or reset. Virtual timestamps only." };
+        lines.AddRange(schedule.Snapshot().Select(task =>
+            $"{task.Name}: {task.Releases} releases; first {task.FirstMs?.ToString() ?? "—"} ms; last {task.LastMs?.ToString() ?? "—"} ms"));
+        taskSummary.ItemsSource = lines;
+    }
+
     void Build()
     {
         if (vm is null) return;
         functions.CommitEdit(DataGridEditingUnit.Row, true);
+        List<VirtualTaskDefinition> taskDefinitions;
+        VirtualTaskSchedule schedule;
+        try
+        {
+            taskDefinitions = ReadTaskEditor();
+            schedule = new(taskDefinitions);
+        }
+        catch (ArgumentException ex)
+        {
+            buildLog.ItemsSource = new[] { "Build failed: " + ex.Message };
+            bottom.SelectedIndex = 1;
+            return;
+        }
+        var previous = Chain.ObserverTasks;
+        Chain.ObserverTasks = taskDefinitions;
         var result = Chain.Build(vm.Bench.Variables);
+        if (!result.Success) Chain.ObserverTasks = previous;
         buildLog.ItemsSource = result.Log;
         bottom.SelectedIndex = 1;
         Validate();
         if (result.Success)
         {
+            vm.Bench.LoadObserverTasks(schedule);
+            RefreshTaskSummary();
             vm.Bench.ApplicationName = Chain.ApplicationName;
             vm.RefreshAll();
             vm.Log($"Build succeeded: {result.ApplicationFile} loaded on the virtual platform.");
@@ -348,6 +415,16 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         if (vm is null) throw new InvalidOperationException("View not attached.");
         Build();
         yield return $"default build: {(buildLog.Items.Count > 0 ? buildLog.Items[buildLog.Items.Count - 1] : "no log")}";
+        string priorTasks = taskEditor.Text;
+        taskEditor.Text = "Monitor, 10, 0\nStaggered, 100, 5";
+        bottom.SelectedIndex = 2;
+        taskBuild.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, taskBuild));
+        if (Chain.ObserverTasks.Count != 2 || !buildLog.Items.OfType<string>().Any(line => line.Contains("100 releases"))
+            || !buildLog.Items.OfType<string>().Any(line => line.Contains("first 5 ms")))
+            throw new InvalidOperationException("The Configuration task editor did not build 10 ms and offset tasks.");
+        taskEditor.Text = priorTasks;
+        Build();
+        yield return "virtual observer editor built 100 releases and a 5 ms first release";
         Chain.Functions[2].Resource = "DO 1";
         Validate();
         int errors = ((List<Conflict>)conflicts.ItemsSource).Count(c => c.Severity == "Error");

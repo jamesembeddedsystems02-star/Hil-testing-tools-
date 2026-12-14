@@ -14,7 +14,8 @@ public sealed record Sample(double Time, double EgoSpeed, double LeadSpeed, doub
 // Demonstration model only. SI units; fixed virtual time step, no physical I/O.
 public sealed class Simulation
 {
-    public const double StepSeconds = 0.02;
+    public const int StepMilliseconds = 20;
+    public const double StepSeconds = StepMilliseconds / 1000d;
     public const string ModeReady = "Ready", ModeAcc = "ACC", ModeAeb = "AEB demo", ModeRadarLost = "Radar unavailable", ModeCollision = "Collision";
 
     ModelParameters parameters = ModelParameters.Reference;

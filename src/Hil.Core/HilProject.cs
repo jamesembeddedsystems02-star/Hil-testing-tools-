@@ -20,7 +20,7 @@ public sealed record PlotTraceStyle(string Color = "Auto", string Pattern = "Sol
 public sealed class HilProject
 {
     public const int FormatVersion = 1;
-    public static readonly string[] InstrumentTypes = { "Time Plotter", "Display", "Gauge", "Slider", "Check Button", "Lamp" };
+    public static readonly string[] InstrumentTypes = { "Time Plotter", "XY Plotter", "Index Plotter", "Multistate Display", "Display", "Gauge", "Slider", "Check Button", "Lamp" };
 
     public int Version { get; set; } = FormatVersion;
     public string Name { get; set; } = "ACC virtual bench";
@@ -139,6 +139,7 @@ public sealed class HilProject
             throw new InvalidDataException("A required project field is missing.");
         if (BusMappings == null || Scenarios == null || Sequences == null || Layout == null)
             throw new InvalidDataException("A required project list is missing.");
+        _ = new VirtualTaskSchedule(Configuration.ObserverTasks);
         if (Configuration.Devices == null || Configuration.Functions == null || Configuration.Ports == null ||
             Configuration.Devices.Any(d => d == null || d.Pins == null || d.Pins.Any(string.IsNullOrWhiteSpace)) ||
             Configuration.Functions.Any(f => f == null) || Configuration.Ports.Any(p => p == null))
@@ -168,7 +169,9 @@ public sealed class HilProject
             if (instrument == null || !InstrumentTypes.Contains(instrument.Type) ||
                 string.IsNullOrWhiteSpace(instrument.Layout) ||
                 instrument.Variables == null || instrument.Variables.Count == 0 ||
-                instrument.Variables.Any(string.IsNullOrWhiteSpace))
+                instrument.Variables.Any(string.IsNullOrWhiteSpace) ||
+                (instrument.Type == "XY Plotter" && instrument.Variables.Count != 2) ||
+                (instrument.Type is ("Index Plotter" or "Multistate Display") && instrument.Variables.Count != 1))
                 throw new InvalidDataException($"Measurement instrument #{i + 1} is missing its type, layout, or variables.");
         }
     }
@@ -221,6 +224,7 @@ public sealed class HilProject
         bench.Bus.Load(database, active, pending);
         bench.Bus.Enabled = RestbusEnabled;
         bench.Model.Parameters = Calibration;
+        bench.LoadObserverTasks(new VirtualTaskSchedule(Configuration.ObserverTasks));
         bench.ApplicationName = Configuration.ApplicationName;
         bench.LoadScenario(Scenarios.FirstOrDefault(s => s.Name == ActiveScenario) ?? Scenarios.FirstOrDefault() ?? ScenarioLibrary.Default);
     }

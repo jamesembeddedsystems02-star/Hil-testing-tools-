@@ -11,6 +11,14 @@ namespace Hil.Core;
 public sealed class Bench
 {
     public const string RadarValidityInput = "ACC/RadarValidIn";
+    public VirtualTaskSchedule ObserverTasks { get; private set; } = new([]);
+    public void LoadObserverTasks(VirtualTaskSchedule schedule)
+    {
+        ObserverTasks = schedule ?? throw new ArgumentNullException(nameof(schedule));
+        ObserverTasks.Reset();
+    }
+
+    readonly HashSet<SpeedSegment> releasedLeadConditions = new(ReferenceEqualityComparer.Instance);
     public Simulation Model { get; } = new();
     public VariableRegistry Variables { get; }
     public VirtualCanBus Bus { get; } = new();
@@ -62,10 +70,12 @@ public sealed class Bench
         var calibration = Model.Parameters;
         Model.Reset(Scenario.Initial);
         Model.Parameters = calibration;
+        releasedLeadConditions.Clear();
         Model.Traffic.Clear();
         Model.Traffic.AddRange(Scenario.Traffic);
         RadarSensorOk = Scenario.Initial.RadarValid;
         SensorValid = RadarSensorOk;
+        ObserverTasks.Reset();
         Bus.Reset();
         Recorder.Discard();
         Events.Reset();
@@ -75,8 +85,12 @@ public sealed class Bench
     {
         if (Bus.RepairMessage is { } repair) throw new InvalidOperationException(repair);
         double t = Model.Current.Time;
-        if (!ManualLeadControl && Scenario.ActiveSegment(t) is { } segment)
+        if (!ManualLeadControl && Scenario.ActiveSegment(t,
+            segment => releasedLeadConditions.Contains(segment) || Model.Current.Gap <= segment.StartWhenGapAtMost!.Value) is { } segment)
         {
+            if (segment.StartWhenGapAtMost is not null && releasedLeadConditions.Add(segment))
+                Events.Append((long)Math.Round(t / Simulation.StepSeconds), t, "Scenario", "LeadGapConditionTriggered",
+                    "Environment/Gap", Model.Current.Gap);
             double target = segment.TargetKph / 3.6;
             double delta = target - Model.LeadSpeed;
             double maxDelta = segment.Accel <= 0 ? double.PositiveInfinity : segment.Accel * Simulation.StepSeconds;
@@ -92,6 +106,7 @@ public sealed class Bench
         }
         if (radarMessages.Count == 0) Model.RadarValid = SensorValid;
         var sample = Model.Step();
+        ObserverTasks.AdvancePlantStep();
         Events.Append((long)Math.Round(Model.Current.Time / Simulation.StepSeconds), Model.Current.Time,
             "Platform", "ModelStep", "Simulation/Time", Model.Current.Time);
         Recorder.Capture();

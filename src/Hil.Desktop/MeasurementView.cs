@@ -16,7 +16,7 @@ namespace Hil.Desktop;
 /// instrument Properties (right), calibration working page, measurement configuration (trigger) and
 /// Measurement Data Pool (bottom). Instruments are bound to variables by path.
 /// </summary>
-public sealed class MeasurementView : UserControl, ISelfCheck
+public sealed partial class MeasurementView : UserControl, ISelfCheck
 {
     const double GridStep = 10;
     WorkbenchViewModel? vm;
@@ -109,7 +109,8 @@ public sealed class MeasurementView : UserControl, ISelfCheck
                 Ui.Group("Data set",
                     Ui.Command("Reference page", Glyph.Reset, ResetToReference, "Discard working page changes"),
                     Ui.Command("Save data set", Glyph.Save, SaveDataSet),
-                    Ui.Command("Load data set", Glyph.Open, LoadDataSet))
+                    Ui.Command("Load data set", Glyph.Open, LoadDataSet),
+                    Ui.Command("Export virtual A2L", Glyph.Export, ExportVirtualA2l, "Export model variable descriptions only; no ECU addresses or calibration values"))
             }));
 
         // Variable Browser
@@ -510,6 +511,15 @@ public sealed class MeasurementView : UserControl, ISelfCheck
         string type = selector.SelectedItem as string ?? "Display";
         string layout = ActiveLayout;
         if (type == "Time Plotter") Add(new InstrumentSpec(type, paths.Take(4).ToList(), Layout: layout));
+        else if (type == "XY Plotter")
+        {
+            if (paths.Count != 2)
+            {
+                vm.Log("XY Plotter requires exactly two variables. Select X first, then Y.");
+                return;
+            }
+            Add(new InstrumentSpec(type, paths, Layout: layout));
+        }
         else foreach (var p in paths) Add(new InstrumentSpec(type, new[] { p }, Layout: layout));
         StoreLayout();
         vm.Log($"{type} added to '{layout}' for {string.Join(", ", paths)}.");
@@ -656,6 +666,34 @@ public sealed class MeasurementView : UserControl, ISelfCheck
             throw new InvalidOperationException("TC-MEAS-03: plot trace style not applied and preserved.");
         yield return "TC-MEAS-03: plot trace color and dash rendered and persisted.";
         yield return $"layout '{ActiveLayout}' with {instruments.Count(i => i.Spec.Layout == "Bus signals")} instrument; axis {instruments[^1].Spec.YMin}..{instruments[^1].Spec.YMax}";
+        variables.SelectedItems.Clear();
+        variables.SelectedItems.Add(rows.First(r => r.Path == "Simulation/Time"));
+        selector.SelectedItem = "XY Plotter";
+        int countBefore = instruments.Count;
+        AddInstrumentForSelection();
+        if (instruments.Count != countBefore) throw new InvalidOperationException("XY accepted one variable.");
+        variables.SelectedItems.Add(rows.First(r => r.Path == "Plant/EgoSpeed"));
+        AddInstrumentForSelection();
+        var xy = (SamplePlot)instruments[^1];
+        variables.SelectedItems.Clear();
+        variables.SelectedItems.Add(rows.First(r => r.Path == "Plant/EgoSpeed"));
+        selector.SelectedItem = "Index Plotter";
+        AddInstrumentForSelection();
+        var index = (SamplePlot)instruments[^1];
+        variables.SelectedItems.Clear();
+        variables.SelectedItems.Add(rows.First(r => r.Path == "ACC/Mode"));
+        selector.SelectedItem = "Multistate Display";
+        AddInstrumentForSelection();
+        var state = (MultistateDisplay)instruments[^1];
+        vm.Bench.Run(0.08);
+        RefreshAll();
+        var persisted = HilProject.FromJson(vm.Project.ToJson()).Layout.TakeLast(3).ToArray();
+        if (xy.PointCount < 2 || index.PointCount < 2 || !xy.Axes.Contains("X: Simulation/Time") ||
+            !index.Axes.Contains("Sample index") || !state.StateText.Contains(":") ||
+            !persisted[0].Variables.SequenceEqual(xy.Spec.Variables) ||
+            persisted[1].Type != "Index Plotter" || persisted[2].Type != "Multistate Display")
+            throw new InvalidOperationException("TC-MEAS-04: extra instruments did not render or persist.");
+        yield return "TC-MEAS-04: XY and Index traces rendered; multistate label and project round trip verified.";
         // Calibration
         parameters.First(p => p.Path.EndsWith("TimeGap", StringComparison.Ordinal)).Working = 1.8;
         yield return $"calibrated TimeGap → platform value {vm.Bench.Model.Parameters.TimeGap}";

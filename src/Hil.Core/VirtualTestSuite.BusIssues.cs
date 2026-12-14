@@ -7,6 +7,47 @@ public static partial class VirtualTestSuite
     static void AddBusIssueTests(Action<string, string, Func<(bool, string)>> Test)
     {
 
+        Test("BUS-11-FORMAT", "Native capture preserves extended CAN FD records and rejects invalid order", () =>
+        {
+            var raw = new byte[12];
+            raw[11] = 0xA5;
+            var input = new[] { new CanFrame(.004, 0x98FECA15u, "", raw, "Tx", ""),
+                new CanFrame(.0065, 0x111, "", new byte[] { 1, 2 }, "Tx", "") };
+            var bus = new VirtualCanBus();
+            bus.ArmReplay(VirtualBusCapture.Write(input), .1);
+            bus.Process(.1, new Bench().Variables, windowSeconds: .02);
+            var replayed = bus.Trace.ToArray();
+            var preserved = replayed.Length == 2 && replayed[0].Extended && replayed[0].CanId == 0x18FECA15
+                && replayed[0].Data.SequenceEqual(raw) && Math.Abs(replayed[1].Time - .1025) < 1e-9;
+            var rejected = Throws<InvalidDataException>(() => VirtualBusCapture.Write(input.Reverse()));
+            return (preserved && rejected, $"Extended FD retained={preserved}; invalid order rejected={rejected}");
+        });
+
+        Test("BUS-11-VIRTUAL", "Native capture replays ten seconds of virtual traffic with unchanged IDs, payloads and timing", () =>
+        {
+            var source = new Bench();
+            source.Run(10);
+            var initial = source.Bus.Trace.ToArray();
+            var saved = VirtualBusCapture.Write(initial);
+            var reopened = VirtualBusCapture.Read(saved);
+            var recipient = new Bench();
+            recipient.Bus.ArmReplay(saved, recipient.Time);
+            recipient.Run(10.02);
+            var received = recipient.Bus.Trace.ToArray();
+            bool equal = initial.Length > 1000 && reopened.Length == initial.Length && received.Length == initial.Length
+                && received.Zip(initial).All(pair => pair.First.Id == pair.Second.Id &&
+                    pair.First.Data.SequenceEqual(pair.Second.Data) && Math.Abs(pair.First.Time - (pair.Second.Time - initial[0].Time)) < .001 &&
+                    pair.First.Direction == "Rx" && pair.First.Name == pair.Second.Name);
+            bool delivered = !recipient.Bus.IsTimedOut("RDR_Object", 10.02);
+            bool complete = recipient.Bus.ReplayComplete;
+            recipient.Bus.StopReplay();
+            recipient.Run(.12);
+            bool resuming = recipient.Bus.Trace.Last().Direction == "Tx";
+            return (equal && delivered && complete && resuming,
+                $"Frames={received.Length}; identical={equal}; DBC receive={delivered}; complete={complete}; restbus resumed={resuming}");
+        });
+
+
         Test("TC-BUS-03", "DBC cyclic timing uses defaults, honors explicit overrides and starts on phase", () =>
         {
             var db = DbcDatabase.Parse("""

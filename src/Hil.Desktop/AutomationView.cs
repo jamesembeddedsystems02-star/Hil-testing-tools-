@@ -79,7 +79,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
         foreach (var k in new[] { BlockKind.If, BlockKind.Else, BlockKind.Loop })
             library.Children.Add(LibraryButton(k));
         library.Children.Add(Ui.Label("Platform access (XIL MAPort)", 11, true, Ui.Muted));
-        foreach (var k in new[] { BlockKind.Write, BlockKind.Ramp, BlockKind.WaitUntil })
+        foreach (var k in new[] { BlockKind.Write, BlockKind.Ramp, BlockKind.Waveform, BlockKind.WaitUntil })
             library.Children.Add(LibraryButton(k));
         library.Children.Add(Ui.Label("Evaluation", 11, true, Ui.Muted));
         foreach (var k in new[] { BlockKind.Check, BlockKind.CheckWhile })
@@ -110,8 +110,9 @@ public sealed class AutomationView : UserControl, ISelfCheck
 
         var props = new StackPanel();
         props.Children.Add(Ui.Form(("Block", kind), ("Variable", variable), ("Operator", op), ("Value", value), ("Tolerance (±)", tolerance),
-            ("Time / timeout [s]", time), ("Scenario", scenario), ("Text", text)));
+            ("Time / timeout [s]", time), ("Scenario", scenario), ("Text / waveform", text)));
         props.Children.Add(Ui.Small("Apply block properties", ApplyBlock));
+        props.Children.Add(Ui.Label("Waveform uses Time and Text: step: 0=40; 1=60; 2=50 (hold), linear: 0=40; 2=60, or sine: 50; 10; 1 (offset; amplitude; period). Times use 20 ms increments.", 11, color: Ui.Muted));
         props.Children.Add(Ui.Label("Write: Variable := Value. Wait: Time. Wait until: condition with timeout. Check: condition now. " +
             "Check while: condition held for Time. Load scenario: downloads and resets the offline platform.", 11, color: Ui.Muted));
 
@@ -364,6 +365,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
         if (k is BlockKind.Write) { b.Variable = "Environment/LeadSpeed"; b.Value = 30; }
         if (k is BlockKind.WaitUntil or BlockKind.Check or BlockKind.CheckWhile or BlockKind.Log or BlockKind.If) { b.Variable = "Environment/Gap"; b.Value = 5; }
         if (k is BlockKind.Loop) b.Value = 3;
+        if (k == BlockKind.Waveform) { b.Variable = "ACC/SetSpeed"; b.Time = 2; b.Text = "step: 0=40; 1=60; 2=50"; }
         if (k is BlockKind.Ramp) { b.Variable = "Environment/LeadSpeed"; b.Value = 30; }
         if (k is BlockKind.LoadScenario) b.Text = vm!.Project.Scenarios[0].Name;
         if (k is BlockKind.Comment) b.Text = "Describe the test step";
@@ -706,6 +708,29 @@ public sealed class AutomationView : UserControl, ISelfCheck
         }
         finally { DeleteSequence(); }
         yield return "Automation triggered capture: configured and reported separately; edits invalidate old evidence.";
+        NewSequence();
+        try
+        {
+            AddBlock(BlockKind.Waveform);
+            variable.Text = "ACC/SetSpeed";
+            time.Text = "0.08";
+            text.Text = "linear: 0=40; 0.08=64";
+            ApplyBlock();
+            AddBlock(BlockKind.Check);
+            variable.Text = "ACC/SetSpeed";
+            op.SelectedItem = "==";
+            value.Text = "64";
+            ApplyBlock();
+            RunCurrent();
+            var waveRun = ReportableRuns().Single(r => r.Name == current!.Name);
+            string path = Ui.TempFile("selfcheck-waveform.html");
+            WriteReport(path);
+            if (waveRun.Verdict != Verdict.Passed || Math.Abs(waveRun.VirtualDuration - 0.08) > 1e-9
+                || !File.ReadAllText(path).Contains("endpoint 64 km/h", StringComparison.Ordinal))
+                throw new InvalidOperationException("Waveform authoring did not produce the expected Acceptance evidence.");
+        }
+        finally { DeleteSequence(); }
+        yield return "Automation waveform: built in the editor, verified endpoint and Acceptance report.";
         var keep = vm.Project.Sequences.FirstOrDefault(s => s.Name == "TC_ACC_LeadSpeedSweep") ?? vm.Project.Sequences.FirstOrDefault();
         if (keep != null) { FillProject(keep); Open(keep); }
         vm.RefreshAll();

@@ -26,6 +26,7 @@ public sealed class ScenarioView : UserControl, ISelfCheck
     readonly Canvas profile = new() { Height = 150, Background = Brushes.White, ClipToBounds = true };
     readonly Canvas topView = new() { Height = 120, Background = Ui.Brush("#DDE5DA"), ClipToBounds = true };
     readonly TextBlock status = Ui.Label("", 11.5);
+    readonly TextBlock profileCaption = Ui.Label("Lead speed profile and fault windows (red)", 11, color: Ui.Muted);
     readonly Slider leadSlider = new() { Minimum = 0, Maximum = 140, Width = 160, Margin = new Thickness(4, 14, 4, 0) };
     readonly TextBlock leadValue = new() { Width = 70, Margin = new Thickness(2, 16, 2, 0) };
     readonly CheckBox onlineRadar = new() { Content = "Radar OK", Margin = new Thickness(6, 16, 6, 0) };
@@ -43,8 +44,8 @@ public sealed class ScenarioView : UserControl, ISelfCheck
             ("Home", new[]
             {
                 Ui.Group("Simulation",
-                    Ui.Command("Download", Glyph.Download, Download, "Validate, store and download to the platform (resets it)"),
-                    Ui.Command("Download & start", Glyph.Play, () => { Download(); vm?.Start.Execute(null); }),
+                    Ui.Command("Download", Glyph.Download, () => Download(), "Validate, store and download to the platform (resets it)"),
+                    Ui.Command("Download & start", Glyph.Play, DownloadAndStart),
                     Ui.Command("Stop", Glyph.Stop, () => vm?.Stop.Execute(null))),
                 Ui.Group("Edit",
                     Ui.Command("Apply changes", Glyph.Check, () => Apply(true), "Validate and store the edited scenario in the project")),
@@ -66,9 +67,10 @@ public sealed class ScenarioView : UserControl, ISelfCheck
         onlineRadar.Unchecked += (_, _) => { if (!updating && vm != null) vm.RadarValid = false; };
         list.SelectionChanged += (_, _) => Ui.Safe(ShowSelected);
 
-        segments.Columns.Add(Ui.TextColumn("Start [s]", nameof(SegmentRow.Start), 1, false));
+        segments.Columns.Add(Ui.TextColumn("Earliest start [s]", nameof(SegmentRow.Start), 1, false));
         segments.Columns.Add(Ui.TextColumn("Target speed [km/h]", nameof(SegmentRow.TargetKph), 1.3, false));
         segments.Columns.Add(Ui.TextColumn("Accel/decel [m/s²] (0 = step)", nameof(SegmentRow.Accel), 1.6, false));
+        segments.Columns.Add(Ui.TextColumn("Lead gap ≤ [m] (optional)", nameof(SegmentRow.GapThreshold), 1.25, false));
         segments.ItemsSource = segmentRows;
         traffic.Columns.Add(Ui.TextColumn("Name", nameof(TrafficRow.Name), 1.2, false));
         traffic.Columns.Add(new DataGridComboBoxColumn { Header = "Kind", ItemsSource = new[] { "Car", "Pedestrian" }, SelectedItemBinding = new System.Windows.Data.Binding(nameof(TrafficRow.Kind)), Width = new DataGridLength(0.9, DataGridLengthUnitType.Star) });
@@ -98,7 +100,7 @@ public sealed class ScenarioView : UserControl, ISelfCheck
         tabs.Items.Add(new TabItem { Header = "Parameter sweep", Content = SweepPanel() });
 
         var preview = new StackPanel();
-        preview.Children.Add(Ui.Label("Lead speed profile and fault windows (red)", 11, color: Ui.Muted));
+        preview.Children.Add(profileCaption);
         preview.Children.Add(profile);
         preview.Children.Add(Ui.Label("Top view at t = 0 (ego blue, lead orange, fellows grey; arrows = lateral motion)", 11, color: Ui.Muted));
         preview.Children.Add(topView);
@@ -209,7 +211,11 @@ public sealed class ScenarioView : UserControl, ISelfCheck
         ego.Text = Ui.Num(s.Initial.EgoSpeed * 3.6, "0.#"); lead.Text = Ui.Num(s.Initial.LeadSpeed * 3.6, "0.#");
         gap.Text = Ui.Num(s.Initial.Gap); setSpeed.Text = Ui.Num(s.Initial.SetSpeed * 3.6, "0.#"); duration.Text = Ui.Num(s.Duration);
         radarOk.IsChecked = s.Initial.RadarValid;
-        segmentRows.Clear(); segmentRows.AddRange(s.LeadProfile.Select(x => new SegmentRow { Start = x.Start, TargetKph = x.TargetKph, Accel = x.Accel }));
+        segmentRows.Clear(); segmentRows.AddRange(s.LeadProfile.Select(x => new SegmentRow
+        {
+            Start = x.Start, TargetKph = x.TargetKph, Accel = x.Accel,
+            GapThreshold = x.StartWhenGapAtMost is { } threshold ? Ui.Num(threshold, "G17") : ""
+        }));
         trafficRows.Clear(); trafficRows.AddRange(s.Traffic.Select(x => new TrafficRow { Name = x.Name, Kind = x.Kind, Distance = x.Distance, Lateral = x.Lateral, SpeedKph = Math.Round(x.Speed * 3.6, 2), LateralSpeed = x.LateralSpeed, Start = x.Start, Duration = x.Duration }));
         faultRows.Clear(); faultRows.AddRange(s.Faults.Select(x => new FaultRow { Fault = x.Fault, Start = x.Start, End = x.End }));
         segments.Items.Refresh(); traffic.Items.Refresh(); faults.Items.Refresh();
@@ -221,13 +227,17 @@ public sealed class ScenarioView : UserControl, ISelfCheck
     /// <summary>Builds a scenario from the editor; throws with a readable message on invalid input.</summary>
     ScenarioDefinition FromEditor()
     {
-        foreach (var g in new[] { segments, traffic, faults }) g.CommitEdit(DataGridEditingUnit.Row, true);
+        foreach (var g in new[] { segments, traffic, faults })
+            if (!g.CommitEdit(DataGridEditingUnit.Row, true)) throw new FormatException("Correct the invalid value in the scenario grid.");
         double Read(TextBox box, string label) => Ui.TryParse(box.Text, out var v) ? v : throw new FormatException($"{label}: enter a number (decimal point).");
+        static double? ReadThreshold(string value) => string.IsNullOrWhiteSpace(value) ? null
+            : Ui.TryParse(value, out var v) ? v : throw new FormatException("Lead gap condition: enter a number or leave blank.");
         var s = new ScenarioDefinition
         {
             Name = name.Text.Trim(), Description = description.Text.Trim(), Duration = Read(duration, "Duration"),
             Initial = new VirtualBenchConfig(Read(ego, "Ego speed") / 3.6, Read(lead, "Lead speed") / 3.6, Read(gap, "Gap"), Read(setSpeed, "Set speed") / 3.6, radarOk.IsChecked == true),
-            LeadProfile = segmentRows.Select(r => new SpeedSegment(r.Start, r.TargetKph, r.Accel)).ToList(),
+            LeadProfile = segmentRows.Select(r => new SpeedSegment(r.Start, r.TargetKph, r.Accel)
+                { StartWhenGapAtMost = ReadThreshold(r.GapThreshold) }).ToList(),
             Traffic = trafficRows.Select(r => new TrafficObject(r.Name.Trim(), r.Kind, r.Distance, r.Lateral, r.SpeedKph / 3.6, r.LateralSpeed, r.Start, r.Duration)).ToList(),
             Faults = faultRows.Select(r => new FaultWindow(r.Fault, r.Start, r.End)).ToList()
         };
@@ -251,11 +261,17 @@ public sealed class ScenarioView : UserControl, ISelfCheck
         return true;
     }
 
-    void Download()
+    bool Download()
     {
-        if (!Apply(false) || Selected is not { } s) return;
+        if (!Apply(false) || Selected is not { } s) return false;
         vm!.LoadScenario(s);
         status.Text = "Downloaded to the platform."; status.Foreground = Ui.Pass;
+        return true;
+    }
+
+    void DownloadAndStart()
+    {
+        if (Download()) vm!.Start.Execute(null);
     }
 
     void NewScenario()
@@ -317,7 +333,10 @@ public sealed class ScenarioView : UserControl, ISelfCheck
         ScenarioDefinition s;
         try { s = FromEditor(); } catch { return; }
         double width = Math.Max(200, profile.ActualWidth > 0 ? profile.ActualWidth : 340), height = profile.Height, T = s.Duration;
-        // Simulate only the lead maneuver to draw its speed over time.
+        profileCaption.Text = s.LeadProfile.Any(x => x.StartWhenGapAtMost != null)
+            ? "Time-only preview: gap-triggered maneuvers are evaluated only while running."
+            : "Lead speed profile and fault windows (red)";
+        // Simulate only the time-based lead maneuver to draw its speed over time.
         var pts = new PointCollection();
         double v = s.Initial.LeadSpeed, maxV = Math.Max(10, Math.Max(s.Initial.LeadSpeed * 3.6, s.LeadProfile.Select(x => x.TargetKph).DefaultIfEmpty(0).Max()) * 1.15);
         for (double t = 0; t <= T + 1e-9; t += Simulation.StepSeconds)
@@ -384,6 +403,11 @@ public sealed class ScenarioView : UserControl, ISelfCheck
         bool rejected = !Apply(false);
         yield return $"invalid input rejected: {rejected} ({status.Text})";
         if (!rejected) throw new InvalidOperationException("Invalid gap was accepted.");
+        var timeBefore = vm.Bench.Time;
+        DownloadAndStart();
+        if (vm.IsRunning || vm.Bench.Time != timeBefore || vm.Bench.Scenario.Name != "Pedestrian crossing")
+            throw new InvalidOperationException("Invalid scenario started the previous simulation.");
+        yield return "Download & start refuses invalid edits instead of running the previous scenario.";
         ShowSelected();
         list.SelectedItem = "Lead vehicle brakes";
         if (name.Text != "Lead vehicle brakes") throw new InvalidOperationException("Sweep scenario not loaded in the editor.");
@@ -412,7 +436,13 @@ public sealed class ScenarioView : UserControl, ISelfCheck
         vm.RefreshAll();
     }
 
-    sealed class SegmentRow { public double Start { get; set; } public double TargetKph { get; set; } public double Accel { get; set; } }
+    sealed class SegmentRow
+    {
+        public double Start { get; set; }
+        public double TargetKph { get; set; }
+        public double Accel { get; set; }
+        public string GapThreshold { get; set; } = "";
+    }
     sealed class FaultRow { public string Fault { get; set; } = ScenarioDefinition.RadarInvalid; public double Start { get; set; } public double End { get; set; } }
     sealed class TrafficRow
     {

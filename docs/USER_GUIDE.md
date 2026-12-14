@@ -107,3 +107,7 @@ and MF4 measurement export remains a separate scalar recording workflow.
 ### Virtual A2L metadata
 
 To export the virtual model's variable descriptions, use **Measurement → Calibration → Export virtual A2L**. See [virtual A2L export and limits](VIRTUAL_A2L.md). This does not export calibration values or usable ECU addresses.
+
+## Learning Lab — virtual CPU timing
+
+In Configuration, open **Timing learning lab** and compare the nominal and overloaded examples. Edit task periods, offsets and simulated execution costs to analyze load, delay and deadline misses. This is independent of the live plant. See [the timing exercise](LEARNING_LAB_TIMING.md) for expected results and knowledge checks.

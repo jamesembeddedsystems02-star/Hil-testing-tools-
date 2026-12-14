@@ -116,6 +116,23 @@ public static partial class VirtualTestSuite
             return (charge && abs && capture.Channels.Count==3 && capture.SampleCount>1 &&
                 Math.Abs(capture.Time[^1]-b.Time)<1e-8, $"charging={charge}; ABS={abs}; samples={capture.SampleCount}");
         });
+        Test("ECU-004", "ECU observer hot path does not allocate and preserves deterministic reset", () =>
+        {
+            var observer = new VehicleEcuSimulation();
+            var registry = new VariableRegistry();
+            observer.Register(registry);
+            var sample = new Simulation().Current;
+            for (int i = 0; i < 10000; i++) observer.Advance(sample, 0, Simulation.StepSeconds);
+            observer.Reset();
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 3000; i++) observer.Advance(sample, 0, Simulation.StepSeconds);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            var expected = registry.All.Select(v => v.Read()).ToArray();
+            observer.Reset();
+            for (int i = 0; i < 3000; i++) observer.Advance(sample, 0, Simulation.StepSeconds);
+            bool repeat = registry.All.Select(v => v.Read()).SequenceEqual(expected);
+            return (allocated == 0 && repeat, $"observer allocated={allocated} bytes/3000 steps; repeatable={repeat}");
+        });
         Test("ECU-003", "ECU measurement dashboard variable bindings survive project round trip", () =>
         {
             var b = new Bench();

@@ -35,8 +35,9 @@ public sealed record RecorderTrigger(string Variable, string Operator, double Va
 }
 
 /// <summary>
-/// ControlDesk-style recorder (optional start/stop triggers with pre-trigger time and automatic stop): captures selected variables every Downsample model steps
-/// (raster = Downsample × 20 ms) until stopped, then exports CSV or ASAM MDF 4.10 (.mf4).
+/// ControlDesk-style virtual recorder: evaluates start/stop/duration triggers every 20 ms model step,
+/// stores ordinary samples at Downsample × 20 ms, and always retains trigger-boundary samples.
+/// Exports CSV or ASAM MDF 4.10 (.mf4); this is not physical target-based acquisition.
 /// </summary>
 public sealed class Recorder
 {
@@ -148,33 +149,58 @@ public sealed class Recorder
     internal void Capture(bool force = false)
     {
         if (!IsRecording) return;
-        if (!force && ++counter % Downsample != 0) return;
-        if ((long)time.Count * (active.Length + 1) >= MaxValues) { Truncated = true; return; }
+        if (!force) ++counter;
+
+        // Sample triggers on EVERY virtual plant step, independently of the output
+        // recording raster. A short fault must not disappear when Downsample > 1.
         double t = clock();
-        time.Add(t);
-        for (int i = 0; i < active.Length; i++) columns[i].Add(active[i].Read());
-        // Continue observing the stop condition while armed so an earlier edge
-        // is not mistaken for a new transition when the recording starts.
         bool stopFired = stopObserver?.Sample() == true;
-        if (IsArmed)
+        bool startFired = IsArmed && startObserver!.Sample();
+        if (startFired)
         {
-            // Trim on the trigger sample too, otherwise the pretrigger window
-            // retains an extra raster interval from the previously armed sample.
-            int drop = 0;
-            while (drop < time.Count && time[drop] < t - PreTrigger - 1e-9) drop++;
-            if (drop > 0) { time.RemoveRange(0, drop); foreach (var c in columns) c.RemoveRange(0, drop); }
-            if (startObserver!.Sample())
+            IsArmed = false;
+            TriggerTime = t;
+        }
+
+        bool durationFired = !IsArmed && StopAfter > 0 &&
+            TriggerTime is { } triggerTime && t - triggerTime >= StopAfter - 1e-9;
+        bool stopping = !IsArmed && (stopFired || durationFired);
+
+        // Keep ordinary acquisition at the configured raster, but retain the
+        // precise trigger and stop samples even when they fall between rasters.
+        bool store = force || counter % Downsample == 0 || startFired || stopping;
+        if (store)
+        {
+            if ((long)time.Count * (active.Length + 1) >= MaxValues)
             {
-                IsArmed = false;
-                TriggerTime = t;
+                Truncated = true;
+                Stop(); // Do not display a still-running REC state after storage is full.
+                return;
+            }
+            time.Add(t);
+            for (int i = 0; i < active.Length; i++) columns[i].Add(active[i].Read());
+        }
+
+        if (IsArmed || startFired)
+        {
+            // Trim on each step, including the trigger step, so the pre-trigger
+            // window never retains an extra coarse-raster interval.
+            int drop = 0;
+            while (drop < time.Count && time[drop] < t - PreTrigger - 1e-9) ++drop;
+            if (drop > 0)
+            {
+                time.RemoveRange(0, drop);
+                foreach (var column in columns) column.RemoveRange(0, drop);
             }
         }
+
         if (!IsArmed && stopFired)
         {
             StopTriggerTime = t;
             Stop();
             return;
         }
-        if (!IsArmed && StopAfter > 0 && TriggerTime is { } t0 && t - t0 >= StopAfter - 1e-9) Stop();
+        if (durationFired) Stop();
     }
+
 }

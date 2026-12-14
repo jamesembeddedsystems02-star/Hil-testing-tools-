@@ -343,6 +343,32 @@ public static partial class VirtualTestSuite
             string mode = b.Model.Current.Mode; b.Bus.Overrides.Clear(); b.Run(0.2);
             return (mode == Simulation.ModeRadarLost && b.Model.Current.Mode == Simulation.ModeAcc, $"forced: {mode}; released: {b.Model.Current.Mode}");
         });
+        Test("ASC-TRACE-002", "Long CAN export explicitly identifies evicted frames and retained interval", () =>
+        {
+            var b = new Bench();
+            b.Run(0.1);
+            var complete = b.Bus.ExportAsc(new DateTime(2026, 12, 14, 10, 0, 0));
+            bool initial = !b.Bus.TraceIsPartial && b.Bus.TraceDroppedCount == 0 &&
+                b.Bus.TraceStartUtc is not null &&
+                !complete.Contains("PARTIAL VIRTUAL CAN TRACE", StringComparison.Ordinal);
+            var start = b.Bus.TraceStartUtc;
+            b.Run(120);
+            var bus = b.Bus;
+            var asc = bus.ExportAsc(new DateTime(2026, 12, 14, 10, 0, 0));
+            bool truncated = bus.TraceIsPartial && bus.Trace.Count == VirtualCanBus.TraceCapacity &&
+                bus.TraceDroppedCount == bus.FrameCount - bus.Trace.Count &&
+                bus.TraceStartUtc == start &&
+                asc.Contains("PARTIAL VIRTUAL CAN TRACE", StringComparison.Ordinal) &&
+                asc.Contains($"{bus.TraceDroppedCount} frames missing.", StringComparison.Ordinal) &&
+                asc.Contains("This is NOT a complete recording.", StringComparison.Ordinal) &&
+                asc.Contains(bus.Trace.First().Time.ToString("0.000000", CultureInfo.InvariantCulture)) &&
+                asc.Contains(bus.Trace.Last().Time.ToString("0.000000", CultureInfo.InvariantCulture));
+            bus.ClearTrace();
+            bool cleared = bus.TraceDroppedCount == 0 && bus.TraceStartUtc is null &&
+                bus.Trace.Count == 0 && !bus.TraceIsPartial;
+            return (initial && truncated && cleared,
+                $"before={initial}; dropped={bus.FrameCount - VirtualCanBus.TraceCapacity}; labeled={truncated}; clear={cleared}");
+        });
         Test("ASC-001", "Trace exports in Vector ASC format", () =>
         {
             var b = new Bench(); b.Run(0.1);

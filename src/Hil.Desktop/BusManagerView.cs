@@ -150,7 +150,7 @@ public sealed class BusManagerView : UserControl, ISelfCheck
             foreach (var m in bus.Database.Messages.Where(m => m.Sender == node))
             {
                 var msg = new TreeViewItem { Header = $"0x{m.CanId:X3} {m.Name}  [{m.Dlc} B, {(m.HasCyclicSchedule ? $"{m.CycleTimeMs} ms, start +{m.StartDelayMs} ms" : "not scheduled")}]", IsExpanded = false, Tag = m };
-                foreach (var s in m.Signals) msg.Items.Add(new TreeViewItem { Header = $"{s.Name}  {s.StartBit}|{s.Length}@{(s.Order == ByteOrder.Intel ? "1" : "0")}{(s.Signed ? "-" : "+")}  {s.Unit}", Tag = s });
+                foreach (var s in m.Signals) msg.Items.Add(new TreeViewItem { Header = $"{s.Name}  {s.StartBit}|{s.Length}@{(s.Order == ByteOrder.Intel ? "1" : "0")}{(s.Signed ? "-" : "+")}  {s.Unit}{MultiplexLabel(s)}", Tag = s });
                 ecu.Items.Add(msg);
             }
             cluster.Items.Add(ecu);
@@ -215,12 +215,18 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         ShowSignal();
     }
 
+    static string MultiplexLabel(DbcSignal s) => s.IsMultiplexer ? "  [M selector]"
+        : s.MultiplexValue is ulong branch ? $"  [m{branch}]" : "";
+
     void ShowSignal()
     {
         if (selectedSignal is not { } s || vm is null) return;
         var bus = vm.Bench.Bus;
         var last = bus.LatestFrame(s.Message);
-        string live = last is null ? "no frame yet" : Ui.Num(CanCodec.Decode(last.Data, s)) + " " + s.Unit;
+        string live = last is null ? "no frame yet"
+            : !s.IsActiveFor(bus.Database.FindMessage(s.Message)?.ReadMultiplexValue(last.Data))
+                ? "inactive in the last frame"
+                : Ui.Num(CanCodec.Decode(last.Data, s)) + " " + s.Unit;
         var maps = bus.Mappings.Where(m => bus.ResolveSignal(m.Signal) == s).Select(m => $"{(m.Direction == MappingDirection.ModelToBus ? "from" : "to")} {m.Variable}");
         properties.Text = $"{s.Name}\nMessage: {s.Message}\nLayout: start bit {s.StartBit}, length {s.Length}, {s.Order}, {(s.Signed ? "signed" : "unsigned")}\n" +
             $"Scaling: phys = raw × {Ui.Num(s.Factor, "G6")} + {Ui.Num(s.Offset, "G6")}\nRange: {Ui.Num(s.Min, "G6")} … {Ui.Num(s.Max, "G6")} {s.Unit}\n" +
@@ -350,12 +356,67 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         string file = Ui.TempFile("selfcheck.asc");
         ExportAsc(file);
         yield return $"ASC export {new FileInfo(file).Length} bytes";
+        yield return VerifyMultiplexInspector();
         matrix.Items.OfType<TreeViewItem>().First().IsExpanded = true;
         bench.Reset();
         bench.Run(1);          // leave a populated monitor on screen
         lastTraceVersion = -1;
         vm.RefreshAll();
         RefreshLive();
+    }
+
+    string VerifyMultiplexInspector()
+    {
+        // This Windows UI smoke check uses the same import/load, force-value rows
+        // and Properties pane as the normal workbench.
+        const string matrixText = """
+            BU_: A B
+            BO_ 321 MuxSmoke: 2 A
+             SG_ Low m0 : 8|8@1+ (1,0) [0|255] "" B
+             SG_ High m1 : 8|8@1+ (1,0) [0|255] "" B
+             SG_ Selector M : 0|2@1+ (1,0) [0|3] "" B
+            BA_ "GenMsgCycleTime" BO_ 321 20;
+            """;
+        var bench = vm!.Bench;
+        var bus = bench.Bus;
+        var previousMatrix = bus.Database;
+        var previousMappings = bus.Mappings.ToArray();
+        var previousOverrides = bus.Overrides.ToArray();
+        var previousDisabled = bus.DisabledMessages.ToArray();
+        bool previousEnabled = bus.Enabled;
+        try
+        {
+            Load(DbcDatabase.Parse(matrixText), Array.Empty<SignalMapping>());
+            bus.Enabled = true;
+            bench.Reset();
+            var selector = manipulationRows.Single(r => r.Signal == "MuxSmoke/Selector");
+            var branch = manipulationRows.Single(r => r.Signal == "MuxSmoke/High");
+            branch.Value = 42;
+            branch.Active = true;
+            selectedSignal = bus.ResolveSignal(branch.Signal);
+            bench.Step();
+            ShowSignal();
+            if (!properties.Text.Contains("inactive in the last frame", StringComparison.Ordinal))
+                throw new InvalidOperationException("Inactive multiplexed signal was reported as a measured value.");
+            selector.Value = 1;
+            selector.Active = true;
+            bench.Step();
+            ShowSignal();
+            var frame = bus.LatestFrame("MuxSmoke")!;
+            if (!properties.Text.Contains("Last value on bus: 42", StringComparison.Ordinal) ||
+                !frame.Decoded.Contains("High=42", StringComparison.Ordinal) ||
+                frame.Decoded.Contains("Low=", StringComparison.Ordinal))
+                throw new InvalidOperationException("Selector override did not update the active branch in Properties and trace.");
+            return "multiplexing: inactive branch labelled; selector override displays only High=42";
+        }
+        finally
+        {
+            Load(previousMatrix, previousMappings);
+            bus.Enabled = previousEnabled;
+            restbus.IsChecked = previousEnabled;
+            foreach (var kvp in previousOverrides) bus.Overrides[kvp.Key] = kvp.Value;
+            foreach (string disabled in previousDisabled) bus.DisabledMessages.Add(disabled);
+        }
     }
 
     sealed class MappingRow

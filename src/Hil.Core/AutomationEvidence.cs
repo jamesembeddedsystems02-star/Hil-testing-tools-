@@ -11,6 +11,7 @@ public sealed record AutomationRunEvidence(Guid RunId, DateTime StartedUtc, stri
     string SetupSha256, string InitialScenario)
 {
     public required AutomationBusManipulation BusManipulation { get; init; }
+    public IReadOnlyList<KeyValuePair<string, string>> VariableAliases { get; init; } = Array.Empty<KeyValuePair<string, string>>();
 
     static readonly JsonSerializerOptions Json = new()
     {
@@ -23,9 +24,10 @@ public sealed record AutomationRunEvidence(Guid RunId, DateTime StartedUtc, stri
 
     public static string SetupFingerprint(IEnumerable<ScenarioDefinition> scenarios,
         ModelParameters calibration, VirtualCanBus bus, ScenarioDefinition initialScenario,
-        bool includeLiveBusManipulations = false) => Hash(new
+        bool includeLiveBusManipulations = false, IReadOnlyDictionary<string, string>? variableAliases = null) => Hash(new
     {
-        Schema = 3,
+        Schema = 4,
+        VariableAliases = AutomationVariableAliases.Snapshot(variableAliases),
         Simulation.StepSeconds,
         Scenarios = scenarios.ToArray(),
         Calibration = calibration,

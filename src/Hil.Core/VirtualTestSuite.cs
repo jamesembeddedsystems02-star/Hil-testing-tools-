@@ -60,6 +60,7 @@ public static partial class VirtualTestSuite
         AddToolchainTests(Test);
         AddRecorderEdgeTests(Test);
         AddDbcCodecTests(Test);
+        AddDbcMuxTests(Test);
         AddRadarMappingTests(Test);
         AddProjectPersistenceTests(Test);
         return results;

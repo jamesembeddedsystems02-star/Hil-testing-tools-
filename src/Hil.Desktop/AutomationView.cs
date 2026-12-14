@@ -18,6 +18,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
     readonly TreeView project = new() { BorderThickness = new Thickness(0) };
     readonly ListBox builder = new() { BorderThickness = new Thickness(0), HorizontalContentAlignment = HorizontalAlignment.Stretch, Background = Ui.Brush("#F7F9FB") };
     readonly TextBlock sequenceTitle = Ui.Label("", 14, true);
+    readonly TextBox aliasEditor = new() { AcceptsReturn = true, Height = 74, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     readonly TextBox sequenceName = Ui.Field(width: 220), sequenceDescription = new() { TextWrapping = TextWrapping.Wrap, Height = 44, AcceptsReturn = true };
     readonly ComboBox kind = new() { ItemsSource = Enum.GetValues<BlockKind>() };
     readonly ComboBox variable = new() { IsEditable = true };
@@ -93,6 +94,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
         builderHeader.Children.Add(sequenceTitle);
         builderHeader.Children.Add(Ui.Form(("Name", sequenceName), ("Description", sequenceDescription)));
         builderHeader.Children.Add(Ui.Small("Apply name/description", ApplySequenceHeader));
+        builderHeader.Children.Add(Ui.Small("Triggered capture…", EditTriggeredCapture));
         builderHeader.Children.Add(includeLiveBusManipulations);
         includeLiveBusManipulations.Checked += (_, _) => { if (vm is not null) RefreshVerdicts(); };
         includeLiveBusManipulations.Unchecked += (_, _) => { if (vm is not null) RefreshVerdicts(); };
@@ -112,6 +114,11 @@ public sealed class AutomationView : UserControl, ISelfCheck
         props.Children.Add(Ui.Small("Apply block properties", ApplyBlock));
         props.Children.Add(Ui.Label("Write: Variable := Value. Wait: Time. Wait until: condition with timeout. Check: condition now. " +
             "Check while: condition held for Time. Load scenario: downloads and resets the offline platform.", 11, color: Ui.Muted));
+
+        props.Children.Add(Ui.Label("Project variable aliases", 12, true));
+        props.Children.Add(Ui.Label("One Name=Variable/Path per line. Use $Name in a block. Names are case-sensitive; aliases cannot point to aliases.", 11, color: Ui.Muted));
+        props.Children.Add(aliasEditor);
+        props.Children.Add(Ui.Small("Apply project aliases", ApplyAliases));
 
         blockResults.Columns.Add(Ui.TextColumn("#", nameof(BlockResult.Number), 0.3));
         blockResults.Columns.Add(Ui.TextColumn("Phase", nameof(BlockResult.Phase), 0.45));
@@ -162,7 +169,8 @@ public sealed class AutomationView : UserControl, ISelfCheck
             vm = model;
             regression.ItemsSource = vm.Results;
             vm.ProjectLoaded += OnProjectLoaded;
-            variable.ItemsSource = vm.Bench.Variables.All.Select(v => v.Path).ToList();
+            vm.ScenarioAdded += _ => { scenario.ItemsSource = vm.Project.Scenarios.Select(s => s.Name).ToList(); };
+            RefreshAliasEditor();
             FillProject();
         }
         RefreshScenarios();
@@ -171,6 +179,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
 
     void OnProjectLoaded()
     {
+        RefreshAliasEditor();
         results.Clear();
         includeLiveBusManipulations.IsChecked = false;
         blockResults.ItemsSource = null;
@@ -213,8 +222,36 @@ public sealed class AutomationView : UserControl, ISelfCheck
         ShowCurrentVerdict(CurrentSetup());
     }
 
+    void RefreshAliasEditor()
+    {
+        if (vm is null) return;
+        var aliases = AutomationVariableAliases.Snapshot(vm.Project.AutomationAliases);
+        string selected = variable.Text;
+        aliasEditor.Text = string.Join(Environment.NewLine, aliases.Select(x => x.Key + "=" + x.Value));
+        variable.ItemsSource = vm.Bench.Variables.All.Select(v => v.Path).Concat(aliases.Select(x => "$" + x.Key)).ToList();
+        variable.Text = selected;
+    }
+
+    void ApplyAliases()
+    {
+        if (vm is null) return;
+        var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (string line in aliasEditor.Text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            var pair = line.Split('=', 2, StringSplitOptions.TrimEntries);
+            if (pair.Length != 2) throw new ArgumentException($"Expected Name=Variable/Path on line '{line}'.");
+            if (!aliases.TryAdd(pair[0], pair[1])) throw new ArgumentException($"Duplicate Automation alias '{pair[0]}'.");
+        }
+        if (AutomationVariableAliases.Validate(aliases, vm.Bench.Variables) is { } problem) throw new ArgumentException(problem);
+        vm.Project.AutomationAliases = aliases;
+        RefreshAliasEditor();
+        RefreshVerdicts();
+        vm.Log($"Applied {aliases.Count} project Automation variable aliases.");
+    }
+
     string CurrentSetup() => AutomationRunEvidence.SetupFingerprint(vm!.Project.Scenarios,
-        vm.Bench.Model.Parameters, vm.Bench.Bus, vm.Bench.Scenario, includeLiveBusManipulations.IsChecked == true);
+        vm.Bench.Model.Parameters, vm.Bench.Bus, vm.Bench.Scenario, includeLiveBusManipulations.IsChecked == true, vm.Project.AutomationAliases);
 
     SequenceResult? CurrentResult(TestSequence sequence, string setup) =>
         results.TryGetValue(sequence, out var run) && run.Evidence?.Matches(sequence, setup) == true ? run : null;
@@ -311,7 +348,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
             Value = Read(value, "Value"), Time = Read(time, "Time"), Tolerance = Read(tolerance, "Tolerance"),
             Text = k == BlockKind.LoadScenario ? scenario.Text.Trim() : text.Text
         };
-        if (SequenceRunner.ValidateBlock(b, vm!.Bench.Variables, vm.Project.Scenarios) is { } problem)
+        if (SequenceRunner.ValidateBlock(b, vm!.Bench.Variables, vm.Project.Scenarios, vm.Project.AutomationAliases) is { } problem)
             throw new ArgumentException(problem);
         int i = builder.SelectedIndex;
         current.Blocks[i] = b;
@@ -356,6 +393,64 @@ public sealed class AutomationView : UserControl, ISelfCheck
         (current.Blocks[i], current.Blocks[j]) = (current.Blocks[j], current.Blocks[i]);
         RenderBlocks(j);
         RefreshVerdicts();
+    }
+
+    bool ApplyTriggeredCapture(AutomationCapture? settings)
+    {
+        if (current is null || vm is null) return false;
+        settings?.MakeRecorder(vm.Bench.Variables, () => 0, vm.Project.AutomationAliases);
+        current.TriggeredCapture = settings;
+        RefreshVerdicts();
+        return true;
+    }
+
+    void EditTriggeredCapture()
+    {
+        if (current is null || vm is null) return;
+        var settings = current.TriggeredCapture;
+        var enabled = new CheckBox { IsChecked = settings is not null, Content = "Arm starting at each offline scenario phase" };
+        var channels = new TextBox { Text = string.Join(", ", settings?.Channels ?? new[] { "Plant/EgoSpeed" }), MinWidth = 345 };
+        var start = new TextBox { Text = FormatTrigger(settings?.Start) };
+        var stop = new TextBox { Text = FormatTrigger(settings?.Stop) };
+        var raster = new TextBox { Text = (settings?.Downsample ?? 1).ToString(System.Globalization.CultureInfo.InvariantCulture) };
+        var pre = new TextBox { Text = Invariant(settings?.PreTrigger ?? 0) };
+        var duration = new TextBox { Text = Invariant(settings?.StopAfter ?? 0) };
+        var error = Ui.Label("", 12, color: Brushes.Firebrick);
+        var panel = new StackPanel { Margin = new Thickness(12) };
+        panel.Children.Add(enabled);
+        panel.Children.Add(Ui.Label("Condition format: variable operator value mode (Rising, Falling or Level). Use $Alias or a full path; use a decimal point.", 11));
+        panel.Children.Add(Ui.Form(("Channels (comma-separated)", channels), ("Start condition", start), ("Stop condition (optional)", stop),
+            ("Raster in 20 ms steps", raster), ("Pre-trigger [s]", pre), ("Stop after [s] (0 = off)", duration)));
+        panel.Children.Add(error);
+        var dialog = new Window { Title = "Automation · Triggered capture", Content = panel, Width = 660,
+            SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+        if (Window.GetWindow(this) is { } owner) dialog.Owner = owner;
+        panel.Children.Add(Ui.Small("Apply capture settings", () =>
+        {
+            try
+            {
+                if (ApplyTriggeredCapture(enabled.IsChecked == true ? new AutomationCapture(
+                    channels.Text.Split(',', StringSplitOptions.TrimEntries), ParseTrigger(start.Text),
+                    string.IsNullOrWhiteSpace(stop.Text) ? null : ParseTrigger(stop.Text),
+                    int.Parse(raster.Text, System.Globalization.CultureInfo.InvariantCulture),
+                    ParseNumber(pre.Text), ParseNumber(duration.Text)) : null))
+                    dialog.DialogResult = true;
+            }
+            catch (Exception ex) when (ex is ArgumentException or FormatException or OverflowException)
+            { error.Text = ex.Message; }
+        }));
+        dialog.ShowDialog();
+    }
+
+    static string Invariant(double v) => v.ToString("G17", System.Globalization.CultureInfo.InvariantCulture);
+    static double ParseNumber(string s) => double.Parse(s, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture);
+    static string FormatTrigger(RecorderTrigger? t) => t is null ? "" : $"{t.Variable} {t.Operator} {Invariant(t.Value)} {t.Mode}";
+    static RecorderTrigger ParseTrigger(string text)
+    {
+        var p = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (p.Length != 4 || !Enum.GetNames<RecorderTriggerMode>().Contains(p[3], StringComparer.OrdinalIgnoreCase))
+            throw new FormatException("Enter a variable, operator, numeric threshold and Rising, Falling or Level.");
+        return new(p[0], p[1], ParseNumber(p[2])) { Mode = Enum.Parse<RecorderTriggerMode>(p[3], true) };
     }
 
     void ApplySequenceHeader()
@@ -403,7 +498,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
 
     SequenceResult Execute(TestSequence s)
     {
-        var r = SequenceRunner.Run(s, vm!.Project.Scenarios, vm.Bench.Model.Parameters, vm.Bench.Bus, vm.Bench.Scenario, includeLiveBusManipulations.IsChecked == true);
+        var r = SequenceRunner.Run(s, vm!.Project.Scenarios, vm.Bench.Model.Parameters, vm.Bench.Bus, vm.Bench.Scenario, includeLiveBusManipulations.IsChecked == true, vm.Project.AutomationAliases);
         results[s] = r;
         vm.Log($"{r.Summary} — {r.VirtualDuration:F1} s virtual in {r.WallTime.TotalMilliseconds:F0} ms. {r.Evidence?.BusManipulation.Describe()}");
         return r;
@@ -558,7 +653,59 @@ public sealed class AutomationView : UserControl, ISelfCheck
         string file = Ui.TempFile("selfcheck-report.html");
         WriteReport(file);
         yield return $"report {new FileInfo(file).Length} bytes";
+
+        var oldAliases = vm.Project.AutomationAliases;
+        NewSequence();
+        var aliasProbe = current!;
+        try
+        {
+            aliasEditor.Text = "VehicleSpeed=Plant/EgoSpeed";
+            ApplyAliases();
+            AddBlock(BlockKind.Check);
+            variable.Text = "$VehicleSpeed";
+            op.SelectedItem = ">";
+            value.Text = "65";
+            ApplyBlock();
+            RunCurrent();
+            if (CurrentResult(aliasProbe, CurrentSetup())?.Verdict != Verdict.Passed)
+                throw new InvalidOperationException("Authoring and executing a variable alias did not pass against ego speed.");
+            aliasEditor.Text = "VehicleSpeed=Environment/LeadSpeed";
+            ApplyAliases();
+            if (CurrentResult(aliasProbe, CurrentSetup()) != null)
+                throw new InvalidOperationException("Remapping a variable alias retained stale evidence.");
+            RunCurrent();
+            if (CurrentResult(aliasProbe, CurrentSetup())?.Verdict != Verdict.Failed ||
+                aliasProbe.Blocks[1].Variable != "$VehicleSpeed")
+                throw new InvalidOperationException("The same authored sequence did not use the remapped lead speed.");
+        }
+        finally
+        {
+            vm.Project.AutomationAliases = oldAliases;
+            RefreshAliasEditor();
+            DeleteSequence();
+        }
+        yield return "project alias authored and remapped through Automation; unchanged recipe changed verdict without stale evidence";
         // Leave the control-flow example open so its nesting is visible.
+        NewSequence();
+        try
+        {
+            var captured = current!;
+            captured.Blocks.Add(new() { Kind = BlockKind.Wait, Time = 0.10 });
+            ApplyTriggeredCapture(new(new[] { "Plant/EgoSpeed" },
+                ParseTrigger("Plant/EgoSpeed >= 0 Level"), StopAfter: 0.04));
+            var run = Execute(captured);
+            var sample = run.TriggeredCaptures.Last();
+            string captureReport = Ui.TempFile("selfcheck-triggered-capture.html");
+            WriteReport(captureReport);
+            if (sample.Data?.SampleCount != 3 || sample.Status != "Duration elapsed"
+                || !File.ReadAllText(captureReport).Contains("Triggered capture (separate from default evidence)", StringComparison.Ordinal))
+                throw new InvalidOperationException("Triggered capture did not reach the Acceptance report independently.");
+            ApplyTriggeredCapture(null);
+            if (ReportableRuns().Contains(run))
+                throw new InvalidOperationException("Changing the capture settings left stale evidence current.");
+        }
+        finally { DeleteSequence(); }
+        yield return "Automation triggered capture: configured and reported separately; edits invalidate old evidence.";
         var keep = vm.Project.Sequences.FirstOrDefault(s => s.Name == "TC_ACC_LeadSpeedSweep") ?? vm.Project.Sequences.FirstOrDefault();
         if (keep != null) { FillProject(keep); Open(keep); }
         vm.RefreshAll();

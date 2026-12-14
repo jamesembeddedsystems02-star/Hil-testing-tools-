@@ -7,6 +7,109 @@ public static partial class VirtualTestSuite
 {
     static void AddAutomationReviewTests(Action<string, string, Func<(bool, string)>> Test)
     {
+        Test("AUT-LOAD-NAME", "Automation loads the exact selected scenario, never an ambiguous case-folded match", () =>
+        {
+            ScenarioDefinition[] library =
+            [
+                new() { Name = "Custom Follow", Initial = new(Gap: 55) },
+                new() { Name = "custom follow", Initial = new(Gap: 19) },
+            ];
+            SequenceResult Run(string name, double gap, ScenarioDefinition[] scenarios) =>
+                SequenceRunner.Run(new TestSequence { Blocks =
+                {
+                    new() { Kind = BlockKind.LoadScenario, Text = name },
+                    new() { Kind = BlockKind.Check, Variable = "Environment/Gap", Value = gap },
+                } }, scenarios);
+            var exact = Run("custom follow", 19, library);
+            var ambiguous = Run("CUSTOM FOLLOW", 19, library);
+            var legacy = Run("CUSTOM FOLLOW", 55, [library[0]]);
+            return (exact.Verdict == Verdict.Passed && exact.Phases.Last().Scenario == "custom follow"
+                && ambiguous.Verdict == Verdict.Error && ambiguous.Blocks.Count == 1
+                && ambiguous.Blocks[0].Evidence.Contains("Ambiguous", StringComparison.Ordinal)
+                && legacy.Verdict == Verdict.Passed,
+                $"exact={exact.Verdict}; ambiguous={ambiguous.Verdict}; unique legacy case-fold={legacy.Verdict}");
+        });
+        Test("AUT-017", "Triggered capture preserves default phase evidence and supports aliases", () =>
+        {
+            var alias = new Dictionary<string, string> { ["Demand"] = "ACC/SetSpeed" };
+            var recipe = new TestSequence { Name = "Trigger record", Blocks =
+            {
+                new() { Kind = BlockKind.Write, Variable = "$Demand", Value = 50 },
+                new() { Kind = BlockKind.Wait, Time = 0.04 },
+                new() { Kind = BlockKind.Write, Variable = "$Demand", Value = 75 },
+                new() { Kind = BlockKind.Wait, Time = 0.04 },
+                new() { Kind = BlockKind.Write, Variable = "$Demand", Value = 50 },
+                new() { Kind = BlockKind.Wait, Time = 0.04 },
+                new() { Kind = BlockKind.Check, Variable = "$Demand", Value = 50 }
+            }};
+            var baseline = SequenceRunner.Run(recipe, variableAliases: alias);
+            recipe.TriggeredCapture = new(new[] { "$Demand" }, new("$Demand", ">", 65),
+                new RecorderTrigger("$Demand", ">", 65) { Mode = RecorderTriggerMode.Falling }, PreTrigger: 0.02);
+            var reopened = SequenceRunner.FromJson(SequenceRunner.ToJson(new[] { recipe })).Single();
+            var r = SequenceRunner.Run(reopened, variableAliases: alias);
+            var t = r.TriggeredCaptures.Single();
+            var report = SequenceRunner.HtmlReport(new[] { r });
+            bool ok = baseline.Verdict == Verdict.Passed && r.Verdict == Verdict.Passed
+                && baseline.Capture.Time.SequenceEqual(r.Capture.Time)
+                && baseline.Capture.Values.Zip(r.Capture.Values).All(x => x.First.SequenceEqual(x.Second))
+                && t.Data is { SampleCount: 4 } && t.Data.Channels.Single().Path == "ACC/SetSpeed"
+                && Math.Abs(t.StartTime.GetValueOrDefault(-1) - 0.06) < 1e-9
+                && Math.Abs(t.StopTime.GetValueOrDefault(-1) - 0.10) < 1e-9
+                && report.Contains("Stop condition observed") && report.Contains("Triggered capture (separate from default evidence)")
+                && baseline.Evidence!.SequenceSha256 != r.Evidence!.SequenceSha256;
+            return (ok, $"{r.Verdict}; {t.Status}; start {t.StartTime:F2}, stop {t.StopTime:F2}, samples {t.Data?.SampleCount}");
+        });
+
+        Test("AUT-018", "Triggered capture never publishes untriggered pre-buffer and rejects bad paths", () =>
+        {
+            var recipe = new TestSequence { Blocks = { new() { Kind = BlockKind.Wait, Time = 0.1 } } };
+            recipe.TriggeredCapture = new(new[] { "ACC/SetSpeed" }, new("ACC/SetSpeed", ">", 500), PreTrigger: 0.1);
+            var notObserved = SequenceRunner.Run(recipe).TriggeredCaptures.Single();
+            recipe.TriggeredCapture = recipe.TriggeredCapture with { Channels = new[] { "$Missing" } };
+            var bad = SequenceRunner.Run(recipe);
+            return (notObserved.Data is null && notObserved.StartTime is null && bad.Verdict == Verdict.Error
+                && bad.Blocks.Single().Evidence.Contains("$Missing"), $"{notObserved.Status}; {bad.Verdict}: {bad.Blocks.Single().Evidence}");
+        });
+
+        Test("AUT-015", "Project aliases remap an unchanged native recipe and preserve run identity", () =>
+        {
+            var project = new HilProject { AutomationAliases = new() { ["VehicleSpeed"] = "Plant/EgoSpeed", ["DriverSpeed"] = "ACC/SetSpeed" } };
+            var bench = new Bench();
+            project.ApplyTo(bench);
+            var recipe = new TestSequence { Name = "Alias reuse", Blocks =
+            {
+                new() { Kind = BlockKind.Ramp, Variable = "$DriverSpeed", Value = 60, Time = 0 },
+                new() { Kind = BlockKind.If, Variable = "$DriverSpeed", Value = 60 },
+                new() { Kind = BlockKind.Log, Variable = "$VehicleSpeed" },
+                new() { Kind = BlockKind.Check, Variable = "$VehicleSpeed", Operator = ">", Value = 40 },
+                new() { Kind = BlockKind.EndIf },
+            } };
+            SequenceResult Run(HilProject p) => SequenceRunner.Run(recipe, variableAliases: p.AutomationAliases);
+            var first = Run(project);
+            var saved = HilProject.FromJson(project.ToJson());
+            var savedRun = Run(saved);
+            saved.AutomationAliases["VehicleSpeed"] = "Environment/LeadSpeed";
+            var remapped = Run(saved);
+            var html = SequenceRunner.HtmlReport(new[] { first, remapped });
+            bool reuse = first.Verdict == Verdict.Passed && savedRun.Verdict == Verdict.Passed &&
+                remapped.Verdict == Verdict.Passed && first.Blocks[2].Evidence != remapped.Blocks[2].Evidence &&
+                first.Evidence!.SequenceSha256 == remapped.Evidence!.SequenceSha256 &&
+                first.Evidence.SetupSha256 == savedRun.Evidence!.SetupSha256 &&
+                first.Evidence.SetupSha256 != remapped.Evidence.SetupSha256 &&
+                html.Contains("Plant/EgoSpeed") && html.Contains("Environment/LeadSpeed");
+            return (reuse, $"original={first.Blocks[2].Evidence}; remapped={remapped.Blocks[2].Evidence}; reused and recorded={reuse}");
+        });
+        Test("AUT-016", "Invalid and unmapped Automation aliases cannot execute", () =>
+        {
+            var read = new TestSequence { Blocks = { new() { Kind = BlockKind.Check, Variable = "$VehicleSpeed", Operator = ">", Value = 1 } } };
+            var missing = SequenceRunner.Run(read);
+            var bad = SequenceRunner.Run(read, variableAliases: new Dictionary<string, string> { ["VehicleSpeed"] = "$Other" });
+            var wrongPath = SequenceRunner.Run(read, variableAliases: new Dictionary<string, string> { ["VehicleSpeed"] = "Plant/DoesNotExist" });
+            var writeReadOnly = SequenceRunner.Run(new TestSequence { Blocks = { new() { Kind = BlockKind.Write, Variable = "$VehicleSpeed", Value = 60 } } },
+                variableAliases: new Dictionary<string, string> { ["VehicleSpeed"] = "Plant/EgoSpeed" });
+            bool blocked = new[] { missing, bad, wrongPath, writeReadOnly }.All(r => r.Verdict == Verdict.Error && r.VirtualDuration == 0);
+            return (blocked, $"{missing.Blocks[0].Evidence} / {bad.Blocks[0].Evidence} / {writeReadOnly.Blocks[0].Evidence}");
+        });
         Test("AUT-010", "Each scenario phase preserves separately timed evidence", () =>
         {
             var scenarios = new List<ScenarioDefinition>

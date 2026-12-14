@@ -9,7 +9,9 @@ namespace Hil.Core;
 /// Layout = name of the layout (document tab) it belongs to; YMin/YMax = fixed plotter axis (null = automatic).
 /// </summary>
 public sealed record InstrumentSpec(string Type, IReadOnlyList<string> Variables, string Title = "", double X = -1, double Y = -1,
-    string Layout = "Layout 1", double? YMin = null, double? YMax = null);
+    string Layout = "Layout 1", double? YMin = null, double? YMax = null, IReadOnlyList<PlotTraceStyle?>? TraceStyles = null);
+
+public sealed record PlotTraceStyle(string Color = "Auto", string Pattern = "Solid");
 
 /// <summary>
 /// One project file (*.gshil) holding the whole experiment, like a dSPACE project/experiment:
@@ -29,6 +31,7 @@ public sealed class HilProject
     public List<ScenarioDefinition> Scenarios { get; set; } = ScenarioLibrary.BuiltIn().ToList();
     public string ActiveScenario { get; set; } = ScenarioLibrary.Default.Name;
     public List<TestSequence> Sequences { get; set; } = SequenceRunner.BuiltIn().ToList();
+    public Dictionary<string, string> AutomationAliases { get; set; } = new(StringComparer.Ordinal);
     public List<InstrumentSpec> Layout { get; set; } = DefaultLayout();
     public ModelParameters Calibration { get; set; } = ModelParameters.Reference;
 
@@ -113,14 +116,61 @@ public sealed class HilProject
         if (!root.TryGetProperty(nameof(RestbusEnabled), out var enabled)
             || enabled.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
             throw new InvalidDataException("Not a Global Scalar HIL project: missing or invalid RestbusEnabled.");
+        if (root.TryGetProperty(nameof(AutomationAliases), out var aliasElement))
+        {
+            if (aliasElement.ValueKind != JsonValueKind.Object ||
+                aliasElement.EnumerateObject().Any(x => x.Value.ValueKind != JsonValueKind.String) ||
+                aliasElement.EnumerateObject().GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase).Any(g => g.Count() > 1))
+                throw new InvalidDataException("AutomationAliases needs unique alias names and string variable paths.");
+        }
         var p = root.Deserialize<HilProject>(Json) ?? throw new InvalidDataException("Empty project file.");
-        p.Calibration.Validate();
+        p.ValidateReadableContent();
+        if (AutomationVariableAliases.Validate(p.AutomationAliases) is { } aliasProblem)
+            throw new InvalidDataException(aliasProblem);
         DbcDatabase.Parse(p.DbcText);
-        foreach (var s in p.Scenarios) s.Validate();
-        if (p.Scenarios.GroupBy(s => s.Name).Any(g => g.Count() > 1)) throw new InvalidDataException("Duplicate scenario names.");
-        foreach (var i in p.Layout)
-            if (!InstrumentTypes.Contains(i.Type) || i.Variables.Count == 0) throw new InvalidDataException($"Invalid instrument '{i.Type}'.");
         return p;
+    }
+
+    /// <summary>Reject structurally unreadable data before applying anything to the live bench.
+    /// A work-in-progress sequence (for example, an unclosed If) can still be saved and repaired.</summary>
+    void ValidateReadableContent()
+    {
+        if (Name == null || DbcText == null || ActiveScenario == null || Configuration == null || Calibration == null)
+            throw new InvalidDataException("A required project field is missing.");
+        if (BusMappings == null || Scenarios == null || Sequences == null || Layout == null)
+            throw new InvalidDataException("A required project list is missing.");
+        if (Configuration.Devices == null || Configuration.Functions == null || Configuration.Ports == null ||
+            Configuration.Devices.Any(d => d == null || d.Pins == null || d.Pins.Any(string.IsNullOrWhiteSpace)) ||
+            Configuration.Functions.Any(f => f == null) || Configuration.Ports.Any(p => p == null))
+            throw new InvalidDataException("Configuration contains a missing device, pin, function or model port.");
+        Calibration.Validate();
+        for (int i = 0; i < Scenarios.Count; i++)
+        {
+            if (Scenarios[i] is not { } scenario)
+                throw new InvalidDataException($"Scenario #{i + 1} is missing.");
+            scenario.Validate();
+        }
+        if (Scenarios.GroupBy(s => s.Name).Any(g => g.Count() > 1))
+            throw new InvalidDataException("Duplicate scenario names.");
+        for (int i = 0; i < Sequences.Count; i++)
+        {
+            var sequence = Sequences[i];
+            if (sequence == null || string.IsNullOrWhiteSpace(sequence.Name) || sequence.Blocks == null)
+                throw new InvalidDataException($"Sequence #{i + 1} is missing its name or block list.");
+            try { sequence.TriggeredCapture?.ValidateShape(); }
+            catch (ArgumentException ex) { throw new InvalidDataException($"Sequence '{sequence.Name}': {ex.Message}", ex); }
+            if (sequence.Blocks.Any(b => b == null))
+                throw new InvalidDataException($"Sequence '{sequence.Name}' contains a missing block.");
+        }
+        for (int i = 0; i < Layout.Count; i++)
+        {
+            var instrument = Layout[i];
+            if (instrument == null || !InstrumentTypes.Contains(instrument.Type) ||
+                string.IsNullOrWhiteSpace(instrument.Layout) ||
+                instrument.Variables == null || instrument.Variables.Count == 0 ||
+                instrument.Variables.Any(string.IsNullOrWhiteSpace))
+                throw new InvalidDataException($"Measurement instrument #{i + 1} is missing its type, layout, or variables.");
+        }
     }
 
     /// <summary>Snapshot the serialized state without mutating the live project or platform.</summary>
@@ -131,14 +181,19 @@ public sealed class HilProject
         snapshot.DbcText = bench.Bus.Database.SourceText;
         snapshot.RestbusEnabled = bench.Bus.Enabled;
         snapshot.Calibration = bench.Model.Parameters;
+        snapshot.AutomationAliases = new(AutomationAliases, StringComparer.Ordinal);
         return snapshot;
     }
 
     /// <summary>Applies configuration, bus setup, calibration and active scenario to a platform.</summary>
     public void ApplyTo(Bench bench, bool allowLegacyBusRepair = false)
     {
+        ArgumentNullException.ThrowIfNull(bench);
+        ValidateReadableContent();
+        if (AutomationAliases is null) throw new InvalidDataException("Project is missing its Automation alias map.");
+        if (AutomationVariableAliases.Validate(AutomationAliases, bench.Variables) is { } aliasProblem)
+            throw new InvalidDataException(aliasProblem);
         var database = DbcDatabase.Parse(DbcText);
-        if (BusMappings is null) throw new InvalidDataException("Project is missing its bus mapping list.");
         var active = new List<SignalMapping>();
         var pending = new List<PendingBusMapping>();
         for (int index = 0; index < BusMappings.Count; index++)

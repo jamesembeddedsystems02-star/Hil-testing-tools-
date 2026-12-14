@@ -80,10 +80,12 @@ Opens the real workbench window, runs the platform for 4 s, then visits every wo
 | Automation | Execute all sequences (all must pass); build a failing sequence and confirm it fails; build a Loop + Ramp sequence through the UI and check its duration; write the HTML report |
 | Scenario | Download 'Pedestrian crossing' and run it; reject an invalid gap; restore the default scenario |
 | Motion | Load the crossing scenario, confirm the model object is rendered and AEB is active; record 3 s of animation and play a frame back |
-| Bus Manager | Force RDR_ObjValid = 0 (ACC loses radar), switch RDR_Object off (timeout detected), apply mappings, export ASC |
+| Bus Manager | Force RDR_ObjValid = 0 (ACC loses radar), switch RDR_Object off (timeout detected), apply mappings, export ASC; use a separate DBC and overrides to verify the active multiplexed signal in Properties |
 
 Finally it opens Measurement in its own window, screenshots it, closes it and confirms the tool docks back. The test fails on any exception, on a WPF data-binding error, or if the simulation does not advance. It saves one PNG per workspace (CI artifact `ui-screenshots`).
 
+`TC-BUS-08` checks simple single-selector DBC multiplexing with independent cantools raw payload vectors. Follow-on cases cover timeouts and inactive/unknown branches, unsupported definitions and compatible DBC replacements.
+
 ## Not covered
 
-Hardware I/O (including physical CAN FD and its timing), real-time timing and jitter, ARXML and multiplexed signals, pixel-level visual regression, user interaction timing (drag and drop, typing). Manual GUI checks remain listed in USER_GUIDE.md.
+Hardware I/O (including physical CAN FD and its timing), real-time timing and jitter, ARXML and extended/nested multiplexed signals, pixel-level visual regression, user interaction timing (drag and drop, typing). Manual GUI checks remain listed in USER_GUIDE.md.

@@ -27,6 +27,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
     public event Action? PlatformReset;
     /// <summary>Raised after a project was created or opened.</summary>
     public event Action? ProjectLoaded;
+    public event Action<string>? ScenarioAdded;
 
     public Bench Bench { get; } = new();
     public HilProject Project { get; private set; } = new();
@@ -170,6 +171,15 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         RefreshAll();
         PlatformReset?.Invoke();
         Ticked?.Invoke();
+    }
+
+    public void RegisterScenario(ScenarioDefinition scenario)
+    {
+        scenario.Validate();
+        if (Project.Scenarios.Any(s => s.Name == scenario.Name))
+            throw new InvalidOperationException($"Scenario '{scenario.Name}' already exists.");
+        Project.Scenarios.Add(scenario.Clone());
+        ScenarioAdded?.Invoke(scenario.Name);
     }
 
     /// <summary>ModelDesk-style download: stops the platform, loads the scenario and resets.</summary>

@@ -4,6 +4,18 @@ public static partial class VirtualTestSuite
 {
     static void AddProjectPersistenceTests(Action<string, string, Func<(bool, string)>> test)
     {
+        test("MOT-WORLD-001", "Road-fixed props and pedestrian trajectory are independent of ego travel", () =>
+        {
+            var pedestrian = MotionCoordinates.CreateActor("Walker", "Pedestrian", -5.5, -62.36, 1.4, 0, 0, 8);
+            var atStart = pedestrian.StateAt(0, 0);
+            var atFour = pedestrian.StateAt(4, 40);
+            double propScreenZ = MotionCoordinates.RoadToEgoZ(-30, 40) - MotionCoordinates.RoadToEgoZ(-42, 40);
+            bool world = Math.Abs(propScreenZ - 12) < 1e-8 && Math.Abs(atFour.Distance + 40 - atStart.Distance) < 1e-8;
+            bool walk = Math.Abs(atFour.Lateral - atStart.Lateral - 5.6) < 1e-8;
+            var car = MotionCoordinates.CreateActor("Moving", "Car", 3.6, -24.4, 0, -8, 0, 0);
+            bool carMotion = Math.Abs(car.StateAt(3, 18).Distance - 26) < 1e-8;
+            return (world && walk && carMotion, $"road anchor={world}; walk={walk}; separate car velocity={carMotion}");
+        });
         test("DBC-FLOW-001", "Replace DBC only carries unchanged mappings", () =>
         {
             const string dbc = """
@@ -142,6 +154,30 @@ public static partial class VirtualTestSuite
             bool roundTrip = HilProject.FromJson(native.ToJson()).Name == native.Name;
             return (unrelated && tooLittle && wrongVersion && roundTrip,
                 "Scenario, incomplete, and unsupported files rejected; native JSON retained.");
+        });
+        test("PRJ-010", "Reject malformed project members before replacing the active bench", () =>
+        {
+            var bench = new Bench();
+            bench.Run(0.2);
+            string dbc = bench.Bus.Database.SourceText;
+            string scenario = bench.Scenario.Name;
+            double time = bench.Time;
+            var project = new HilProject { DbcText = dbc + "\n" };
+            project.Sequences = [null!];
+            bool missingSequence = Throws<InvalidDataException>(() => HilProject.FromJson(project.ToJson()))
+                && Throws<InvalidDataException>(() => project.ApplyTo(bench, allowLegacyBusRepair: true));
+            project.Sequences = [new() { Blocks = [null!] }];
+            bool missingBlock = Throws<InvalidDataException>(() => HilProject.FromJson(project.ToJson()));
+            project.Sequences = [new() { Blocks = [new() { Kind = BlockKind.If }] }];
+            bool draftSurvives = HilProject.FromJson(project.ToJson()).Sequences.Single().Blocks.Single().Kind == BlockKind.If;
+            project.Layout = [null!];
+            bool missingInstrument = Throws<InvalidDataException>(() => HilProject.FromJson(project.ToJson()));
+            project.Layout = HilProject.DefaultLayout();
+            project.Scenarios = [new() { Traffic = null! }];
+            bool invalidScenario = Throws<ArgumentException>(() => project.ApplyTo(bench));
+            bool unchanged = bench.Bus.Database.SourceText == dbc && bench.Time == time && bench.Scenario.Name == scenario;
+            return (missingSequence && missingBlock && missingInstrument && draftSurvives && invalidScenario && unchanged,
+                $"missing sequence={missingSequence}; missing block={missingBlock}; missing instrument={missingInstrument}; draft={draftSurvives}; bench unchanged={unchanged}");
         });
         test("PRJ-006", "Snapshot detects live bus edits without mutating project", () =>
         {

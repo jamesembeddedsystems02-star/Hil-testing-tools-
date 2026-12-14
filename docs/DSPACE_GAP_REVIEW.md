@@ -40,7 +40,7 @@ Status legend: **Done** = implemented and covered by automated tests or the Wind
 |---|---|
 | ControlDesk | Multi-stage trigger chains, XY/index plotters, multiple rasters per platform, ECU calibration via XCP/A2L, embedded Python interpreter |
 | ConfigurationDesk | Simulink/FMU model analysis, multi-core/task configuration, real code generation (the build produces a description only) |
-| Bus Manager | ARXML/LDF/FIBEX, multiplexed signals, E2E/checksum and counter configuration, bus-trace replay |
+| Bus Manager | ARXML/LDF/FIBEX, extended/nested multiplexed signals, E2E/checksum and counter configuration, bus-trace replay |
 | AutomationDesk | Parallel block, data objects, STZ signal descriptions, PDF reports, test management integration (If/Else, Loop and Ramp stimulus are done) |
 | ModelDesk | Road generator (curves, lanes), conditions/triggers between maneuver steps, parameter variation |
 | MotionDesk | Saving animations to file, multiple observers side by side, sensor visualisation beyond the illustrative radar cone |

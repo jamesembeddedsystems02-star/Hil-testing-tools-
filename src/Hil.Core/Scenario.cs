@@ -29,6 +29,8 @@ public sealed class ScenarioDefinition
         if (string.IsNullOrWhiteSpace(Name) || Name.Length > 100) throw new ArgumentException("Scenario needs a name (max 100 characters).");
         ArgumentNullException.ThrowIfNull(Initial);
         Initial.Validate();
+        if (LeadProfile == null || Traffic == null || Faults == null)
+            throw new ArgumentException("Scenario is missing its lead profile, traffic, or fault list.");
         if (!double.IsFinite(Duration) || Duration <= 0 || Duration > 3600) throw new ArgumentOutOfRangeException(nameof(Duration));
         foreach (var s in LeadProfile)
             if (s is null || !double.IsFinite(s.Start) || s.Start < 0 || !double.IsFinite(s.TargetKph) || s.TargetKph < 0 || s.TargetKph > 216
@@ -114,6 +116,49 @@ public static class ScenarioLibrary
             Description = "Ego at 50 km/h. A pedestrian 60 m ahead crosses from the left kerb at 1.4 m/s. Expected: AEB stop before the pedestrian.",
             Initial = new(13.89, 13.89, 200, 13.89),
             Traffic = { new("Pedestrian", "Pedestrian", 60, -5.5, 0, 1.4, 0, 8) }
+        },
+        new ScenarioDefinition
+        {
+            Name = "Adjacent lane overtaking", Duration = 20,
+            Description = "A faster car starts 15 m behind in the left lane. It overtakes without entering the ego path. Observe it pass while ACC keeps tracking the same-lane lead.",
+            Initial = new(20, 20, 80, 20),
+            Traffic = { new("Passing car", "Car", -15, -3.6, 27) }
+        },
+        new ScenarioDefinition
+        {
+            Name = "Right-lane merge", Duration = 18,
+            Description = "A slower car 24 m ahead moves from the right lane to the ego lane from 2 to 5 s. Watch the controller switch targets and settle behind the merger.",
+            Initial = new(22.22, 22.22, 120, 22.22),
+            Traffic = { new("Right merge car", "Car", 24, 3.6, 17.5, -1.2, 2, 3) }
+        },
+        new ScenarioDefinition
+        {
+            Name = "Lead cut-out to stopped vehicle", Duration = 14,
+            Description = "The moving car 26 m ahead exits to the left from 2 to 5 s. Target selection switches to a stopped car 73 m ahead at reset; observe virtual AEB and clearance. This is nearest in-path selection, not an occlusion model.",
+            Initial = new(16.67, 16.67, 200, 16.67),
+            Traffic =
+            {
+                new("Moving lead", "Car", 26, 0, 16.67, -1.2, 2, 3),
+                new("Stopped car", "Car", 73, 0, 0)
+            }
+        },
+        new ScenarioDefinition
+        {
+            Name = "Staged pedestrian crossings", Duration = 16,
+            Description = "Two pedestrians cross at different distances and times from opposite sides. Verify that the active radar target changes as each enters and clears the lane.",
+            Initial = new(11.11, 11.11, 200, 11.11),
+            Traffic =
+            {
+                new("First pedestrian", "Pedestrian", 41, -4, 0, 1.4, 0, 6),
+                new("Second pedestrian", "Pedestrian", 62, 4.2, 0, -1.4, 2.4, 6)
+            }
+        },
+        new ScenarioDefinition
+        {
+            Name = "Queue stop and go", Duration = 24,
+            Description = "Both vehicles start near 30 km/h. At 3 s the lead brakes to a stop, holds, then pulls away at 12 s. Observe ego slow to a crawl and then resume following.",
+            Initial = new(8.33, 8.33, 28, 8.33),
+            LeadProfile = { new(3, 0, 3), new(12, 25, 1.5) }
         },
     };
 

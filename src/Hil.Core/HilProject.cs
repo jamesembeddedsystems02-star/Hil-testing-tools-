@@ -29,6 +29,7 @@ public sealed class HilProject
     public List<ScenarioDefinition> Scenarios { get; set; } = ScenarioLibrary.BuiltIn().ToList();
     public string ActiveScenario { get; set; } = ScenarioLibrary.Default.Name;
     public List<TestSequence> Sequences { get; set; } = SequenceRunner.BuiltIn().ToList();
+    public Dictionary<string, string> AutomationAliases { get; set; } = new(StringComparer.Ordinal);
     public List<InstrumentSpec> Layout { get; set; } = DefaultLayout();
     public ModelParameters Calibration { get; set; } = ModelParameters.Reference;
 
@@ -113,7 +114,16 @@ public sealed class HilProject
         if (!root.TryGetProperty(nameof(RestbusEnabled), out var enabled)
             || enabled.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
             throw new InvalidDataException("Not a Global Scalar HIL project: missing or invalid RestbusEnabled.");
+        if (root.TryGetProperty(nameof(AutomationAliases), out var aliasElement))
+        {
+            if (aliasElement.ValueKind != JsonValueKind.Object ||
+                aliasElement.EnumerateObject().Any(x => x.Value.ValueKind != JsonValueKind.String) ||
+                aliasElement.EnumerateObject().GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase).Any(g => g.Count() > 1))
+                throw new InvalidDataException("AutomationAliases needs unique alias names and string variable paths.");
+        }
         var p = root.Deserialize<HilProject>(Json) ?? throw new InvalidDataException("Empty project file.");
+        if (AutomationVariableAliases.Validate(p.AutomationAliases) is { } aliasProblem)
+            throw new InvalidDataException(aliasProblem);
         p.Calibration.Validate();
         DbcDatabase.Parse(p.DbcText);
         foreach (var s in p.Scenarios) s.Validate();
@@ -131,12 +141,16 @@ public sealed class HilProject
         snapshot.DbcText = bench.Bus.Database.SourceText;
         snapshot.RestbusEnabled = bench.Bus.Enabled;
         snapshot.Calibration = bench.Model.Parameters;
+        snapshot.AutomationAliases = new(AutomationAliases, StringComparer.Ordinal);
         return snapshot;
     }
 
     /// <summary>Applies configuration, bus setup, calibration and active scenario to a platform.</summary>
     public void ApplyTo(Bench bench, bool allowLegacyBusRepair = false)
     {
+        if (AutomationAliases is null) throw new InvalidDataException("Project is missing its Automation alias map.");
+        if (AutomationVariableAliases.Validate(AutomationAliases, bench.Variables) is { } aliasProblem)
+            throw new InvalidDataException(aliasProblem);
         var database = DbcDatabase.Parse(DbcText);
         if (BusMappings is null) throw new InvalidDataException("Project is missing its bus mapping list.");
         var active = new List<SignalMapping>();

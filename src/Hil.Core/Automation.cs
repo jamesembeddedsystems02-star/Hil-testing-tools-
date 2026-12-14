@@ -111,9 +111,12 @@ public static class SequenceRunner
     };
 
     public static SequenceResult Run(TestSequence sequence, IEnumerable<ScenarioDefinition>? scenarios = null, ModelParameters? calibration = null, Bus.VirtualCanBus? projectBus = null,
-        ScenarioDefinition? initialScenario = null, bool includeLiveBusManipulations = false)
+        ScenarioDefinition? initialScenario = null, bool includeLiveBusManipulations = false,
+        IReadOnlyDictionary<string, string>? variableAliases = null)
     {
         var library = (scenarios ?? ScenarioLibrary.BuiltIn()).ToList();
+        var aliasSnapshot = AutomationVariableAliases.Snapshot(variableAliases);
+        var aliases = aliasSnapshot.ToDictionary(StringComparer.Ordinal);
         var bench = new Bench();
         if (calibration != null) bench.Model.Parameters = calibration;
         var manipulation = AutomationBusManipulation.Capture(projectBus ?? bench.Bus, includeLiveBusManipulations);
@@ -129,8 +132,8 @@ public static class SequenceRunner
             }
         }
         var evidence = new AutomationRunEvidence(Guid.NewGuid(), DateTime.UtcNow, AutomationRunEvidence.SequenceFingerprint(sequence),
-            AutomationRunEvidence.SetupFingerprint(library, bench.Model.Parameters, bench.Bus, initialScenario ?? bench.Scenario, includeLiveBusManipulations),
-            (initialScenario ?? bench.Scenario).Name) { BusManipulation = manipulation };
+            AutomationRunEvidence.SetupFingerprint(library, bench.Model.Parameters, bench.Bus, initialScenario ?? bench.Scenario, includeLiveBusManipulations, aliases),
+            (initialScenario ?? bench.Scenario).Name) { BusManipulation = manipulation, VariableAliases = aliasSnapshot };
         var results = new List<BlockResult>();
         var phases = new List<AutomationPhase>();
         double phaseStart = 0;
@@ -143,6 +146,8 @@ public static class SequenceRunner
         try
         {
             calibration?.Validate();
+            if (AutomationVariableAliases.Validate(aliases, bench.Variables) is { } aliasProblem)
+                throw new InvalidOperationException(aliasProblem);
             if (bench.Bus.RepairMessage is { } repair) throw new InvalidOperationException(repair);
             if (initialScenario is not null) bench.LoadScenario(initialScenario);
             var mappingProblems = bench.Bus.ValidateMappings(bench.Variables).ToArray();
@@ -170,7 +175,7 @@ public static class SequenceRunner
         {
             for (int i = 0; i < sequence.Blocks.Count; i++)
             {
-                if (ValidateBlock(sequence.Blocks[i], bench.Variables, library) is not { } problem) continue;
+                if (ValidateBlock(sequence.Blocks[i], bench.Variables, library, aliases) is not { } problem) continue;
                 structureError = (i, problem);
                 break;
             }
@@ -191,7 +196,7 @@ public static class SequenceRunner
                 {
                     case BlockKind.If:
                     {
-                        double actual = bench.Variables.Read(block.Variable);
+                        double actual = bench.Variables.Read(AutomationVariableAliases.Resolve(block.Variable, aliases)!);
                         bool condition = Compare(actual, block.Operator, block.Value, block.Tolerance);
                         results.Add(new(pc, block.Describe(), Verdict.Info, bench.Time, $"{block.Variable} = {Num(actual)} → {(condition ? "then" : "else")}{iteration}") { Phase = phases.Count + 1 });
                         pc = condition ? pc + 1 : match[pc] + 1;   // match[If] = Else or EndIf
@@ -233,7 +238,7 @@ public static class SequenceRunner
                 }
                 else
                 {
-                    var r = Execute(bench, block, pc);
+                    var r = Execute(bench, block, pc, aliases);
                     results.Add(r with { Evidence = r.Evidence + iteration, Phase = phases.Count + 1 });
                     if (r.Verdict == Verdict.Error) break;
                 }
@@ -257,7 +262,7 @@ public static class SequenceRunner
     static bool UsesTime(BlockKind kind) => kind is BlockKind.Wait or BlockKind.WaitUntil or BlockKind.CheckWhile or BlockKind.Ramp;
 
     /// <summary>Shared, non-executing validation for imported and manually authored blocks.</summary>
-    public static string? ValidateBlock(TestBlock block, VariableRegistry? registry = null, IReadOnlyList<ScenarioDefinition>? library = null)
+    public static string? ValidateBlock(TestBlock block, VariableRegistry? registry = null, IReadOnlyList<ScenarioDefinition>? library = null, IReadOnlyDictionary<string, string>? aliases = null)
     {
         if (!Enum.IsDefined(block.Kind)) return $"Unknown block kind '{block.Kind}'.";
         if (block.Kind == BlockKind.Loop && (!double.IsFinite(block.Value) || block.Value < 0 ||
@@ -282,8 +287,15 @@ public static class SequenceRunner
         if (block.Kind is BlockKind.Write or BlockKind.Ramp or BlockKind.Check or BlockKind.WaitUntil or BlockKind.CheckWhile or BlockKind.If or BlockKind.Log)
         {
             if (string.IsNullOrWhiteSpace(block.Variable)) return "Select a variable.";
+            if (block.Variable.StartsWith('$') && !AutomationVariableAliases.ValidName(block.Variable[1..]))
+                return $"Invalid Automation alias reference '{block.Variable}'.";
             Variable? variable = null;
-            if (registry != null && !registry.TryGet(block.Variable, out variable!)) return $"Unknown variable '{block.Variable}'.";
+            if (registry != null)
+            {
+                string? path = AutomationVariableAliases.Resolve(block.Variable, aliases);
+                if (path is null) return $"Unmapped Automation alias '{block.Variable}'.";
+                if (!registry.TryGet(path, out variable!)) return $"Unknown variable '{path}' (reference '{block.Variable}').";
+            }
             if (block.Kind is BlockKind.Write or BlockKind.Ramp)
             {
                 if (variable is { Writable: false }) return $"'{block.Variable}' is read-only.";
@@ -348,8 +360,10 @@ public static class SequenceRunner
         return depth;
     }
 
-    static BlockResult Execute(Bench bench, TestBlock b, int index)
+    static BlockResult Execute(Bench bench, TestBlock b, int index, IReadOnlyDictionary<string, string> aliases)
     {
+        string? resolved = null;
+        string Path() => resolved ??= AutomationVariableAliases.Resolve(b.Variable, aliases)!;
         string d = b.Describe();
         string Value(double x) => x.ToString("G6", CultureInfo.InvariantCulture);
         switch (b.Kind)
@@ -357,8 +371,8 @@ public static class SequenceRunner
             case BlockKind.Comment:
                 return new(index, d, Verdict.Info, bench.Time, "");
             case BlockKind.Write:
-                bench.Variables.Write(b.Variable, b.Value);
-                return new(index, d, Verdict.Info, bench.Time, $"{b.Variable} = {Value(bench.Variables.Read(b.Variable))}");
+                bench.Variables.Write(Path(), b.Value);
+                return new(index, d, Verdict.Info, bench.Time, $"{b.Variable} = {Value(bench.Variables.Read(Path()))}");
             case BlockKind.Wait:
                 CheckTime(bench, b.Time);
                 bench.Run(b.Time);
@@ -366,7 +380,7 @@ public static class SequenceRunner
             case BlockKind.WaitUntil:
             {
                 CheckTime(bench, b.Time);
-                var v = bench.Variables[b.Variable];
+                var v = bench.Variables[Path()];
                 double end = bench.Time + b.Time;
                 while (!Compare(v.Read(), b.Operator, b.Value, b.Tolerance))
                 {
@@ -378,14 +392,14 @@ public static class SequenceRunner
             }
             case BlockKind.Check:
             {
-                double actual = bench.Variables.Read(b.Variable);
+                double actual = bench.Variables.Read(Path());
                 bool ok = Compare(actual, b.Operator, b.Value, b.Tolerance);
                 return new(index, d, ok ? Verdict.Passed : Verdict.Failed, bench.Time, $"{b.Variable} = {Value(actual)}");
             }
             case BlockKind.CheckWhile:
             {
                 CheckTime(bench, b.Time);
-                var v = bench.Variables[b.Variable];
+                var v = bench.Variables[Path()];
                 double end = bench.Time + b.Time, min = double.MaxValue, max = double.MinValue;
                 while (true)
                 {
@@ -399,20 +413,20 @@ public static class SequenceRunner
                 return new(index, d, Verdict.Passed, bench.Time, $"Held for {Value(b.Time)} s (min {Value(min)}, max {Value(max)})");
             }
             case BlockKind.Log:
-                return new(index, d, Verdict.Info, bench.Time, $"{b.Variable} = {Value(bench.Variables.Read(b.Variable))}");
+                return new(index, d, Verdict.Info, bench.Time, $"{b.Variable} = {Value(bench.Variables.Read(Path()))}");
             case BlockKind.Ramp:
             {
                 CheckTime(bench, b.Time);
-                var v = bench.Variables[b.Variable];
+                var v = bench.Variables[Path()];
                 if (!v.Writable) throw new InvalidOperationException($"{b.Variable} is read-only.");
                 if (!double.IsFinite(b.Value) || b.Value < v.Min || b.Value > v.Max) throw new ArgumentOutOfRangeException(b.Variable, $"{b.Variable} accepts {Value(v.Min)}..{Value(v.Max)} {v.Unit}.");
                 double from = v.Read();
                 long steps = Bench.DurationSteps(b.Time);
                 if (steps == 0)
-                    bench.Variables.Write(b.Variable, b.Value); // Immediate stimulus; no clock advance.
+                    bench.Variables.Write(Path(), b.Value); // Immediate stimulus; no clock advance.
                 for (long i = 1; i <= steps; i++)
                 {
-                    bench.Variables.Write(b.Variable, i == steps ? b.Value : from + (b.Value - from) * i / steps);
+                    bench.Variables.Write(Path(), i == steps ? b.Value : from + (b.Value - from) * i / steps);
                     bench.Step();
                 }
                 return new(index, d, Verdict.Info, bench.Time, $"{b.Variable}: {Value(from)} → {Value(v.Read())} {v.Unit}");
@@ -549,7 +563,9 @@ public static class SequenceRunner
                 b.Append("<p>Run ID: ").Append(e.RunId).Append(" · UTC start: ").Append(e.StartedUtc.ToString("O", CultureInfo.InvariantCulture))
                  .Append(" · Initial scenario: ").Append(E(e.InitialScenario)).Append("<br>Sequence SHA-256: <code>").Append(e.SequenceSha256)
                  .Append("</code><br>Setup SHA-256: <code>").Append(e.SetupSha256)
-                 .Append("</code><br>").Append(E(e.BusManipulation.Describe())).Append("</p>");
+                 .Append("</code><br>").Append(E(e.BusManipulation.Describe())).Append("<br>Automation aliases: ")
+                 .Append(E(e.VariableAliases.Count == 0 ? "none" :
+                     string.Join(", ", e.VariableAliases.Select(x => "$" + x.Key + " → " + x.Value)))).Append("</p>");
             b.Append("<table><tr><th>#</th><th>Phase</th><th>Block</th><th>Verdict</th><th>Phase t [s]</th><th>Evidence</th></tr>");
             foreach (var x in r.Blocks)
                 b.Append("<tr><td>").Append(x.Index + 1).Append("</td><td>").Append(x.Phase == 0 ? "–" : x.Phase.ToString(CultureInfo.InvariantCulture)).Append("</td><td>").Append(E(x.Block)).Append("</td><td style=\"color:").Append(Color(x.Verdict))

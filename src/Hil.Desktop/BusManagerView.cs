@@ -438,8 +438,13 @@ public sealed class BusManagerView : UserControl, ISelfCheck
     void ExportAsc(string path)
     {
         Ui.EnsureDirectory(path);
-        File.WriteAllText(path, vm!.Bench.Bus.ExportAsc(DateTime.Now));
-        vm.Log($"Trace exported ({vm.Bench.Bus.Trace.Count} frames): {path}");
+        var bus = vm!.Bench.Bus;
+        // Use the first observed frame's wall-clock timestamp, not export time.
+        File.WriteAllText(path, bus.ExportAsc(bus.TraceStartUtc?.ToLocalTime() ?? DateTime.Now));
+        if (bus.TraceIsPartial)
+            vm.Log($"WARNING: PARTIAL CAN trace exported: {bus.Trace.Count} retained, {bus.TraceDroppedCount} older frames lost. Use a dedicated full-session logger for complete evidence. {path}");
+        else
+            vm.Log($"Trace exported ({bus.Trace.Count} frames, complete for the current monitor session): {path}");
     }
 
     public IEnumerable<string> RunSelfCheck()

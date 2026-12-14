@@ -45,6 +45,24 @@ public static partial class VirtualTestSuite
             var persisted = restored.Bus.ConfiguredAliveCounters();
             return (persisted?.SequenceEqual(configs) == true, "Project snapshot roundtrip preserves qualified signal and width");
         });
+        test("ALIVE-004", "Offline Automation uses and fingerprints project transmit counters", () =>
+        {
+            var bench = new Bench();
+            bench.Bus.Load(DbcDatabase.Parse(dbc), [new("Alpha/Counter", "ACC/SetSpeed", MappingDirection.BusToModel)]);
+            var scenario = ScenarioLibrary.Default;
+            var sequence = new TestSequence { Name = "Counter check", Blocks =
+            {
+                new() { Kind = BlockKind.Wait, Time = 0.02 },
+                new() { Kind = BlockKind.Check, Variable = "ACC/SetSpeed", Operator = "==", Value = 1 },
+            } };
+            var before = SequenceRunner.Run(sequence, projectBus: bench.Bus, initialScenario: scenario);
+            bench.Bus.ConfigureAliveCounters(configs);
+            var after = SequenceRunner.Run(sequence, projectBus: bench.Bus, initialScenario: scenario);
+            var expected = AutomationRunEvidence.SetupFingerprint(ScenarioLibrary.BuiltIn(), bench.Model.Parameters, bench.Bus, scenario);
+            return (before.Verdict == Verdict.Failed && after.Verdict == Verdict.Passed &&
+                after.Evidence?.SetupSha256 == expected && before.Evidence?.SetupSha256 != expected && bench.Bus.FrameCount == 0,
+                $"without={before.Verdict}; with={after.Verdict}; offline run did not advance live bus");
+        });
         test("ALIVE-003", "Invalid counter change is atomic", () =>
         {
             var bus = new VirtualCanBus(DbcDatabase.Parse(dbc), []);

@@ -6,4 +6,6 @@ One 1–16 bit unsigned, unscaled, unconditional integer signal is supported per
 
 The first emitted frame has raw value zero; the field advances once per emitted frame and wraps modulo 2^width. Disabled/suppressed/skipped slots do not consume a value. Reset, reopen or change of counter configuration restarts the affected counter at zero. Old projects retain the prior hard-coded counter for the bundled radar sample until an explicit counter configuration is applied.
 
+Offline Automation uses the saved or live project counter configuration in its isolated bench and includes it in the setup fingerprint. Its run never advances the live counter.
+
 Transmit-only virtual test utility: no receive-side sequence validation, CRC, E2E profile, SecOC or physical bus I/O.

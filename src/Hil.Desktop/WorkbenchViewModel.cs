@@ -19,6 +19,8 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(100) };
     readonly Stopwatch runClock = new();
     long stepsSinceStart;
+    CancellationTokenSource? liveAutomationCancellation;
+    public bool LiveAutomationActive => liveAutomationCancellation is not null;
     const int MaxCatchUpSteps = 25;
     public event PropertyChangedEventHandler? PropertyChanged;
     /// <summary>Raised after every UI tick while the platform runs (and after resets).</summary>
@@ -43,6 +45,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
     {
         timer.Stop();
         runClock.Stop();
+        liveAutomationCancellation?.Cancel();
         RequiresUiRecovery = true;
         Log("Unhandled UI error; platform stopped. " + error);
         if (Bench.Recorder.IsRecording) Bench.Recorder.Stop();
@@ -70,8 +73,8 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
     public double VirtualTime => Sim.Current.Time;
     public string Mode => Sim.Current.Mode;
     public bool Collision => Sim.Collided;
-    public bool IsRunning => timer.IsEnabled;
-    public string RunState => timer.IsEnabled ? "RUNNING" : "STOPPED";
+    public bool IsRunning => timer.IsEnabled || LiveAutomationActive;
+    public string RunState => LiveAutomationActive ? "AUTOMATION" : timer.IsEnabled ? "RUNNING" : "STOPPED";
     public string ScenarioName => Bench.Scenario.Name;
     public string ApplicationName => Bench.ApplicationName;
     // The application includes the immutable I/O configuration and bus mapping
@@ -87,6 +90,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
     public BuildResult BuildAndLoadApplication(SignalChainProject chain)
     {
         ArgumentNullException.ThrowIfNull(chain);
+        RequireNoLiveAutomation();
         timer.Stop();
         runClock.Stop();
         var result = Bench.LoadApplication(chain);
@@ -142,6 +146,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         savedProjectState = Project.CaptureLiveState(Bench).ToJson();
         Start = new ActionCommand(() =>
         {
+            RequireNoLiveAutomation();
             if (!timer.IsEnabled)
             {
                 if (RequiresUiRecovery) throw new InvalidOperationException("Reset the virtual platform or reopen a known-good project before starting.");
@@ -167,7 +172,12 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
             }
             RefreshAll();
         });
-        Stop = new ActionCommand(() => { if (timer.IsEnabled) { timer.Stop(); Log($"Platform stopped at t = {VirtualTime:F2} s."); } RefreshAll(); });
+        Stop = new ActionCommand(() =>
+        {
+            if (LiveAutomationActive) { AbortLiveAutomation(); return; }
+            if (timer.IsEnabled) { timer.Stop(); Log($"Platform stopped at t = {VirtualTime:F2} s."); }
+            RefreshAll();
+        });
         Reset = new ActionCommand(ResetPlatform);
         Test = new ActionCommand(RunRegression);
         Export = new ActionCommand(ExportRegression);
@@ -285,6 +295,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
 
     void ResetPlatform()
     {
+        RequireNoLiveAutomation();
         timer.Stop();
         Bench.Reset();
         Log($"Platform reset to the initial state of '{Bench.Scenario.Name}'.");
@@ -306,6 +317,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
     /// <summary>ModelDesk-style download: stops the platform, loads the scenario and resets.</summary>
     public void LoadScenario(ScenarioDefinition scenario)
     {
+        RequireNoLiveAutomation();
         timer.Stop();
         Bench.LoadScenario(scenario);
         Project.ActiveScenario = scenario.Name;
@@ -324,6 +336,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
 
     public void ApplyProject(HilProject project, string? path)
     {
+        RequireNoLiveAutomation();
         timer.Stop();
         // Capture the outgoing project's completed measurement in its original
         // data-pool session before ProjectLoaded switches the active project filter.
@@ -392,6 +405,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
 
     internal bool ConfirmProjectChange(bool closing = false)
     {
+        if (LiveAutomationActive) { Log("Abort the running Automation sequence before switching or closing the project."); return false; }
         if (closing)
         {
             if (Bench.Recorder.IsRecording)
@@ -422,6 +436,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
 
     public void RunRegression()
     {
+        RequireNoLiveAutomation();
         Results.Clear();
         foreach (var result in VirtualTestSuite.Run()) Results.Add(result);
         TestResult = $"{Results.Count(r => r.Passed)}/{Results.Count} passed (virtual model only)";
@@ -438,6 +453,80 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         Log($"Regression results exported: {dialog.FileName}");
     }
 
+    public void RequireNoLiveAutomation()
+    {
+        if (LiveAutomationActive)
+            throw new InvalidOperationException("A sequence owns the platform clock. Abort it before changing the application or scenario.");
+    }
+
+    public void AbortLiveAutomation()
+    {
+        if (liveAutomationCancellation is null) return;
+        liveAutomationCancellation.Cancel();
+        Log("Automation abort requested.");
+    }
+
+    /// <summary>Serial UI-thread ownership of the existing virtual bench.
+    /// The ordinary platform timer is stopped; cooperative pacing is not real-time scheduling.</summary>
+    public async Task<SequenceResult> RunLiveAutomationAsync(TestSequence sequence, bool recordMeasurement, bool paced = true)
+    {
+        RequireNoLiveAutomation();
+        if (RequiresUiRecovery || !IsApplicationCurrent)
+            throw new InvalidOperationException("Build and load a healthy, current application first.");
+        if (Bench.Recorder.IsRecording)
+            throw new InvalidOperationException("Stop the existing recording first; the explicit scenario download resets it.");
+        if (sequence.Blocks.FirstOrDefault()?.Kind != BlockKind.LoadScenario)
+            throw new InvalidOperationException("Run on platform requires an explicit first Load scenario block.");
+        timer.Stop();
+        runClock.Stop();
+        using var cancellation = new CancellationTokenSource();
+        liveAutomationCancellation = cancellation;
+        int steps = 0;
+        bool startedMeasurement = false;
+        Log($"Automation owns the shared virtual platform: {sequence.Name}.");
+        RefreshAll();
+        try
+        {
+            async Task Update(bool scenarioLoaded)
+            {
+                if (scenarioLoaded)
+                {
+                    PlatformReset?.Invoke();
+                    if (recordMeasurement && !Bench.Recorder.IsRecording)
+                    {
+                        Bench.Recorder.Start();
+                        startedMeasurement = true;
+                    }
+                }
+                if (scenarioLoaded || ++steps % 5 == 0)
+                {
+                    RefreshAll();
+                    Ticked?.Invoke();
+                }
+                if (paced) await Task.Delay(scenarioLoaded ? 1 : 20, cancellation.Token);
+                if (!IsApplicationCurrent)
+                    throw new InvalidOperationException("Application configuration changed during the live run; evidence cannot continue.");
+                cancellation.Token.ThrowIfCancellationRequested();
+            }
+            return await SequenceRunner.RunOnPlatformAsync(sequence, Bench, Project.Configuration, Project.Scenarios,
+                Project.AutomationAliases, Update, cancellation.Token);
+        }
+        finally
+        {
+            try
+            {
+                if (startedMeasurement && Bench.Recorder.IsRecording) Bench.Recorder.Stop();
+            }
+            finally
+            {
+                liveAutomationCancellation = null;
+                Log($"Automation released platform clock at t={VirtualTime:F2} s.");
+                RefreshAll();
+                Ticked?.Invoke();
+            }
+        }
+    }
+
     void Notify([CallerMemberName] string name = "") => PropertyChanged?.Invoke(this, new(name));
 
     public void RefreshAll()
@@ -450,6 +539,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
 
     public void Dispose()
     {
+        liveAutomationCancellation?.Cancel();
         timer.Stop();
         if (Bench.Recorder.IsRecording) Bench.Recorder.Stop();
         Bench.Recorder.Finished -= ArchiveFinishedRecording;

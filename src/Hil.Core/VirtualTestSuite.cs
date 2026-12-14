@@ -12,6 +12,27 @@ public static partial class VirtualTestSuite
             try { var (pass,evidence)=run(); results.Add(new(id,name,pass,evidence)); }
             catch(Exception e) { results.Add(new(id,name,false,e.Message)); }
         }
+        Test("TC-SIM-06", "Periodic observer releases, project reopen and reset", () =>
+        {
+            var project = new HilProject();
+            project.Configuration.ObserverTasks = [new("Fast", 10, 0), new("Staggered", 100, 5)];
+            var bench = new Bench();
+            HilProject.FromJson(project.ToJson()).ApplyTo(bench);
+            bench.Run(1);
+            var results = bench.ObserverTasks.Snapshot();
+            bool oneSecond = results.Count == 2 && results[0].Releases == 100 && results[0].FirstMs == 0 && results[0].LastMs == 990
+                && results[1].Releases == 10 && results[1].FirstMs == 5 && results[1].LastMs == 905 && bench.Time == 1;
+            bench.Reset();
+            bool reset = bench.ObserverTasks.Snapshot().All(row => row.Releases == 0);
+            bool Reject(List<VirtualTaskDefinition> tasks)
+            {
+                try { _ = new VirtualTaskSchedule(tasks); return false; } catch (ArgumentException) { return true; }
+            }
+            return (oneSecond && reset && Reject([new("Bad", 0, 0)]) && Reject([new("Bad", 10, 10)])
+                && Reject([new("A", 10, 0), new("a", 20, 0)])
+                && Reject(Enumerable.Range(0, 33).Select(i => new VirtualTaskDefinition($"T{i}", 10, 0)).ToList()),
+                "100 releases at 10 ms; 10 offset releases starting at 5 ms; fixed plant cadence and reset unchanged.");
+        });
         Test("SIM-001","Fixed virtual time",()=>{
             var s=new Simulation(); for(int i=0;i<500;i++)s.Step();
             return (Math.Abs(s.Current.Time-10)<1e-8,$"time={s.Current.Time:F6} s"); });

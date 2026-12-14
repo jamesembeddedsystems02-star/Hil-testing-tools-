@@ -11,6 +11,13 @@ namespace Hil.Core;
 public sealed class Bench
 {
     public const string RadarValidityInput = "ACC/RadarValidIn";
+    public VirtualTaskSchedule ObserverTasks { get; private set; } = new([]);
+    public void LoadObserverTasks(VirtualTaskSchedule schedule)
+    {
+        ObserverTasks = schedule ?? throw new ArgumentNullException(nameof(schedule));
+        ObserverTasks.Reset();
+    }
+
     public Simulation Model { get; } = new();
     public VariableRegistry Variables { get; }
     public VirtualCanBus Bus { get; } = new();
@@ -66,6 +73,7 @@ public sealed class Bench
         Model.Traffic.AddRange(Scenario.Traffic);
         RadarSensorOk = Scenario.Initial.RadarValid;
         SensorValid = RadarSensorOk;
+        ObserverTasks.Reset();
         Bus.Reset();
         Recorder.Discard();
         Events.Reset();
@@ -92,6 +100,7 @@ public sealed class Bench
         }
         if (radarMessages.Count == 0) Model.RadarValid = SensorValid;
         var sample = Model.Step();
+        ObserverTasks.AdvancePlantStep();
         Events.Append((long)Math.Round(Model.Current.Time / Simulation.StepSeconds), Model.Current.Time,
             "Platform", "ModelStep", "Simulation/Time", Model.Current.Time);
         Recorder.Capture();

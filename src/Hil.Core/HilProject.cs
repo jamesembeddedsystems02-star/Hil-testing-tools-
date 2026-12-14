@@ -139,6 +139,7 @@ public sealed class HilProject
             throw new InvalidDataException("A required project field is missing.");
         if (BusMappings == null || Scenarios == null || Sequences == null || Layout == null)
             throw new InvalidDataException("A required project list is missing.");
+        _ = new VirtualTaskSchedule(Configuration.ObserverTasks);
         if (Configuration.Devices == null || Configuration.Functions == null || Configuration.Ports == null ||
             Configuration.Devices.Any(d => d == null || d.Pins == null || d.Pins.Any(string.IsNullOrWhiteSpace)) ||
             Configuration.Functions.Any(f => f == null) || Configuration.Ports.Any(p => p == null))
@@ -221,6 +222,7 @@ public sealed class HilProject
         bench.Bus.Load(database, active, pending);
         bench.Bus.Enabled = RestbusEnabled;
         bench.Model.Parameters = Calibration;
+        bench.LoadObserverTasks(new VirtualTaskSchedule(Configuration.ObserverTasks));
         bench.ApplicationName = Configuration.ApplicationName;
         bench.LoadScenario(Scenarios.FirstOrDefault(s => s.Name == ActiveScenario) ?? Scenarios.FirstOrDefault() ?? ScenarioLibrary.Default);
     }

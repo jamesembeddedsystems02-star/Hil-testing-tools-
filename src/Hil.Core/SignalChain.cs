@@ -52,6 +52,7 @@ public sealed class SignalChainProject
     public string Platform { get; set; } = "Virtual platform (VEOS-like, 20 ms task)";
     public List<ExternalDevice> Devices { get; set; } = new();
     public List<FunctionBlock> Functions { get; set; } = new();
+    public List<VirtualTaskDefinition> ObserverTasks { get; set; } = new();
     public List<ModelPort> Ports { get; set; } = new();
 
     public static IReadOnlyList<string> Resources(string type) => type switch
@@ -142,6 +143,9 @@ public sealed class SignalChainProject
     {
         var log = new List<string> { $"Build started {DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}", $"Application: {ApplicationName}", $"Platform: {Platform}" };
         var conflicts = Validate(variables);
+        VirtualTaskSchedule? schedule = null;
+        try { schedule = new VirtualTaskSchedule(ObserverTasks); }
+        catch (ArgumentException ex) { conflicts.Add(new("Error", "Virtual observer tasks", ex.Message)); }
         foreach (var x in conflicts) log.Add($"{x.Severity}: {x.Element}: {x.Message}");
         int errors = conflicts.Count(x => x.Severity == "Error");
         if (errors > 0)
@@ -150,7 +154,10 @@ public sealed class SignalChainProject
             return new(false, "", log);
         }
         log.Add($"Validated the virtual bindings for {Functions.Count} function block(s) and {Ports.Count} model port(s); no hardware I/O code generated.");
-        log.Add("Task configuration: periodic task 20 ms (model step, bus cycle, recorder).");
+        log.Add("Plant configuration: fixed 20 ms (model step, bus cycle, recorder).");
+        log.Add("Observer release preview [0,1000 ms): virtual timestamps, no sub-step execution or hardware timing guarantee.");
+        foreach (var task in schedule!.Summarize(1000))
+            log.Add($"Observer {task.Name}: {task.PeriodMs} ms period, {task.OffsetMs} ms offset, {task.Releases} releases, first {task.FirstMs?.ToString() ?? "—"} ms, last {task.LastMs?.ToString() ?? "—"} ms.");
         log.Add($"Build finished: {ApplicationName}.rta (virtual) — {conflicts.Count(x => x.Severity == "Warning")} warning(s).");
         return new(true, ApplicationName + ".rta", log);
     }
@@ -165,6 +172,9 @@ public sealed class SignalChainProject
         var b = new StringBuilder();
         b.AppendLine($"# {ApplicationName}.rta — virtual real-time application description");
         b.AppendLine($"platform: {Platform}");
+        b.AppendLine("virtual_observer_tasks (no sub-step plant execution):");
+        foreach (var task in new VirtualTaskSchedule(ObserverTasks).Summarize(1000))
+            b.AppendLine($"  - {task.Name}: period {task.PeriodMs} ms; offset {task.OffsetMs} ms");
         b.AppendLine("io:");
         foreach (var f in Functions)
             b.AppendLine($"  - {f.Name}: {f.Type} {f.Direction} on {f.Resource}; device {f.DevicePin}; model port {f.ModelPort}");

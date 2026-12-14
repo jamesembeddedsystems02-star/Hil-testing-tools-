@@ -75,7 +75,7 @@ public sealed class TestSequence
         TriggeredCapture = TriggeredCapture is { } c ? c with { Channels = c.Channels.ToArray() } : null };
 }
 
-public enum Verdict { Passed, Failed, Error, Info }
+public enum Verdict { Passed, Failed, Error, Info, Aborted }
 
 public sealed record BlockResult(int Index, string Block, Verdict Verdict, double Time, string Evidence)
 {
@@ -88,6 +88,8 @@ public sealed record SequenceResult(string Name, Verdict Verdict, IReadOnlyList<
     TimeSpan WallTime, RecordingData Capture)
 {
     public AutomationRunEvidence? Evidence { get; init; }
+    public string ExecutionMode { get; init; } = "Offline (fast)";
+    public double InitialPlatformTime { get; init; }
     public string ApplicationName { get; init; } = "Standalone offline (no loaded application)";
     public string? ApplicationBuildSha256 { get; init; }
     public IReadOnlyList<AutomationPhase> Phases { get; init; } = Array.Empty<AutomationPhase>();
@@ -125,15 +127,40 @@ public static class SequenceRunner
 
     public static SequenceResult Run(TestSequence sequence, IEnumerable<ScenarioDefinition>? scenarios = null, ModelParameters? calibration = null, Bus.VirtualCanBus? projectBus = null,
         ScenarioDefinition? initialScenario = null, bool includeLiveBusManipulations = false,
-        IReadOnlyDictionary<string, string>? variableAliases = null, SignalChainProject? application = null)
+        IReadOnlyDictionary<string, string>? variableAliases = null, SignalChainProject? application = null) =>
+        RunAsync(sequence, scenarios, calibration, projectBus, initialScenario, includeLiveBusManipulations,
+            variableAliases, application, null, null, default).GetAwaiter().GetResult();
+
+    /// <summary>Run on the caller-owned loaded bench. Caller must exclusively own the virtual
+    /// clock and keep configuration stable. The callback observes completed steps and explicit
+    /// scenario downloads; it can yield to a UI. The Measurement recorder is not commandeered.</summary>
+    public static Task<SequenceResult> RunOnPlatformAsync(TestSequence sequence, Bench bench,
+        SignalChainProject application, IEnumerable<ScenarioDefinition> scenarios,
+        IReadOnlyDictionary<string, string>? variableAliases = null,
+        Func<bool, Task>? update = null, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(bench);
+        ArgumentNullException.ThrowIfNull(application);
+        return RunAsync(sequence.Clone(), scenarios.Select(s => s.Clone()).ToArray(),
+            bench.Model.Parameters, bench.Bus, bench.Scenario, true, variableAliases,
+            application, bench, update, cancellationToken);
+    }
+
+    static async Task<SequenceResult> RunAsync(TestSequence sequence, IEnumerable<ScenarioDefinition>? scenarios,
+        ModelParameters? calibration, Bus.VirtualCanBus? projectBus, ScenarioDefinition? initialScenario,
+        bool includeLiveBusManipulations, IReadOnlyDictionary<string, string>? variableAliases,
+        SignalChainProject? application, Bench? sharedBench, Func<bool, Task>? update, CancellationToken cancellationToken)
+    {
+        bool live = sharedBench is not null;
         var library = (scenarios ?? ScenarioLibrary.BuiltIn()).ToList();
         var aliasSnapshot = AutomationVariableAliases.Snapshot(variableAliases);
         var aliases = aliasSnapshot.ToDictionary(StringComparer.Ordinal);
-        var bench = new Bench();
-        if (calibration != null) bench.Model.Parameters = calibration;
+        var bench = sharedBench ?? new Bench();
+        double initialPlatformTime = bench.Time;
+        string executionMode = live ? "Run on platform (shared virtual bench)" : "Offline (fast)";
+        if (!live && calibration != null) bench.Model.Parameters = calibration;
         var manipulation = AutomationBusManipulation.Capture(projectBus ?? bench.Bus, includeLiveBusManipulations);
-        if (projectBus is not null)
+        if (!live && projectBus is not null)
         {
             // Always use the project's communication setup. Only apply transient operator inputs by opt-in.
             bench.Bus.Load(projectBus.Database, projectBus.Mappings, projectBus.PendingMappings);
@@ -155,6 +182,11 @@ public static class SequenceRunner
         Recorder? triggerRecorder = null;
         var triggerSettings = sequence.TriggeredCapture;
         double phaseStart = 0;
+        var captureRecorder = new Recorder(bench.Variables, () => bench.Time);
+        captureRecorder.Channels.Clear();
+        captureRecorder.Channels.AddRange(CaptureChannels);
+        captureRecorder.Downsample = live ? 1 : 5;
+        bool phaseStarted = false;
         void FinishPhase()
         {
             if (triggerRecorder is { } rec && triggerSettings is not null)
@@ -169,21 +201,26 @@ public static class SequenceRunner
                 else if (rec.IsRecording) rec.Stop();
                 triggered.Add(new(phases.Count + 1, triggerSettings, status, rec.TriggerTime, rec.StopTriggerTime, rec.Last));
             }
-            phases.Add(new(phases.Count + 1, bench.Scenario.Name, phaseStart, bench.Time, bench.Recorder.Stop()));
+            if (!phaseStarted) return;
+            var data = captureRecorder.IsRecording ? captureRecorder.Stop() : captureRecorder.Last!;
+            phases.Add(new(phases.Count + 1, bench.Scenario.Name, phaseStart, bench.Time, data));
             phaseStart += bench.Time;
+            phaseStarted = false;
         }
         var watch = System.Diagnostics.Stopwatch.StartNew();
         try
         {
             calibration?.Validate();
-            if (projectBus is not null) bench.Bus.ConfigureAliveCounters(projectBus.ConfiguredAliveCounters());
-            if (application is not null && !bench.LoadApplication(application).Success)
+            if (live && (!bench.HasLoadedApplication || sequence.Blocks.FirstOrDefault()?.Kind != BlockKind.LoadScenario))
+                throw new InvalidOperationException("Live execution requires a loaded application and an explicit first Load scenario block.");
+            if (!live && projectBus is not null) bench.Bus.ConfigureAliveCounters(projectBus.ConfiguredAliveCounters());
+            if (!live && application is not null && !bench.LoadApplication(application).Success)
                 throw new InvalidOperationException("Build and load a valid application before executing Automation.");
             if (AutomationVariableAliases.Validate(aliases, bench.Variables) is { } aliasProblem)
                 throw new InvalidOperationException(aliasProblem);
             if (bench.Bus.RepairMessage is { } repair) throw new InvalidOperationException(repair);
-            if (initialScenario is not null) bench.LoadScenario(initialScenario);
-            if (triggerSettings is not null)
+            if (!live && initialScenario is not null) bench.LoadScenario(initialScenario);
+            if (!live && triggerSettings is not null)
             {
                 triggerRecorder = triggerSettings.MakeRecorder(bench.Variables, () => bench.Time, aliases);
                 triggerSettings = triggerSettings with { Channels = triggerSettings.Channels.ToArray() };
@@ -197,19 +234,20 @@ public static class SequenceRunner
         {
             results.Add(new(-1, "Platform setup", Verdict.Error, bench.Time, ex.Message));
             return new(sequence.Name, Verdict.Error, results, bench.Time, watch.Elapsed,
-                new RecordingData(Array.Empty<(string, string)>(), Array.Empty<double>(), Array.Empty<double[]>(), DateTime.UtcNow)) { Evidence = evidence, ApplicationName = applicationName, ApplicationBuildSha256 = applicationSha };
+                new RecordingData(Array.Empty<(string, string)>(), Array.Empty<double>(), Array.Empty<double[]>(), DateTime.UtcNow)) { Evidence = evidence, ApplicationName = applicationName, ApplicationBuildSha256 = applicationSha, ExecutionMode = executionMode, InitialPlatformTime = initialPlatformTime };
         }
 
-        // Detect the first failed integration step, even within a multi-step Wait or Ramp.
-        bench.Stepped += () =>
+        async Task StepAsync()
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            bench.Step();
             if (bench.Bus.MappingFault is { } fault) throw new InvalidOperationException("Bus mapping: " + fault);
+            captureRecorder.Capture();
             triggerRecorder?.Capture();
-        };
-        bench.Recorder.Channels.Clear();
-        bench.Recorder.Channels.AddRange(CaptureChannels);
-        bench.Recorder.Downsample = 5;
-        bench.Recorder.Start();
+            if (update is not null) await update(false);
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+        if (!live) { captureRecorder.Start(); phaseStarted = true; }
         var (match, structureError) = Structure(sequence.Blocks);
         if (structureError is null)
         {
@@ -230,6 +268,9 @@ public static class SequenceRunner
             string iteration = loops.Count > 0 ? $" [iteration {loops.Peek().Iteration}]" : "";
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (live && executed % 100 == 0 && update is not null) await update(false);
+                cancellationToken.ThrowIfCancellationRequested();
                 if (UsesTime(block.Kind) && phaseStart + bench.Time + block.Time > MaxVirtualSeconds + 1e-8)
                     throw new InvalidOperationException("Sequence exceeds the 3600 s cumulative virtual time limit.");
                 switch (block.Kind)
@@ -272,22 +313,31 @@ public static class SequenceRunner
                     var next = ResolveScenario(library, block.Text, out var problem)
                         ?? throw new InvalidOperationException(problem);
                     next.Validate();
-                    FinishPhase();
+                    if (phaseStarted) FinishPhase();
                     bench.LoadScenario(next);
-                    bench.Recorder.Start();
+                    captureRecorder.Start();
+                    phaseStarted = true;
                     if (triggerSettings is not null)
                     {
                         triggerRecorder = triggerSettings.MakeRecorder(bench.Variables, () => bench.Time, aliases);
                         triggerRecorder.Start();
                     }
                     results.Add(new(pc, block.Describe(), Verdict.Info, bench.Time, next.Description + iteration) { Phase = phases.Count + 1 });
+                    if (update is not null) await update(true);
+                    cancellationToken.ThrowIfCancellationRequested();
                 }
                 else
                 {
-                    var r = Execute(bench, block, pc, aliases);
+                    var r = await ExecuteAsync(bench, block, pc, aliases, StepAsync);
                     results.Add(r with { Evidence = r.Evidence + iteration, Phase = phases.Count + 1 });
                     if (r.Verdict == Verdict.Error) break;
                 }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                results.Add(new(pc, block.Describe(), Verdict.Aborted, bench.Time, "Operator aborted at virtual time " +
+                    bench.Time.ToString("F2", CultureInfo.InvariantCulture) + " s.") { Phase = phases.Count + 1 });
+                break;
             }
             catch (Exception ex)
             {
@@ -296,13 +346,15 @@ public static class SequenceRunner
             }
             pc++;
         }
-        if (bench.Recorder.IsRecording) FinishPhase();
-        var capture = phases[^1].Capture;
-        var verdict = results.Any(r => r.Verdict == Verdict.Error) ? Verdict.Error
+        if (phaseStarted) FinishPhase();
+        var capture = phases.Count > 0 ? phases[^1].Capture :
+            new RecordingData(Array.Empty<(string, string)>(), Array.Empty<double>(), Array.Empty<double[]>(), DateTime.UtcNow);
+        var verdict = results.Any(r => r.Verdict == Verdict.Aborted) ? Verdict.Aborted
+            : results.Any(r => r.Verdict == Verdict.Error) ? Verdict.Error
             : results.Any(r => r.Verdict == Verdict.Failed) ? Verdict.Failed
             : results.Any(r => r.Verdict == Verdict.Passed) ? Verdict.Passed : Verdict.Info;
         return new(sequence.Name, verdict, results.AsReadOnly(), phaseStart, watch.Elapsed, capture)
-        { Evidence = evidence, ApplicationName = applicationName, ApplicationBuildSha256 = applicationSha, Phases = phases.AsReadOnly(), TriggeredCaptures = triggered.AsReadOnly() };
+        { Evidence = evidence, ApplicationName = applicationName, ApplicationBuildSha256 = applicationSha, ExecutionMode = executionMode, InitialPlatformTime = initialPlatformTime, Phases = phases.AsReadOnly(), TriggeredCaptures = triggered.AsReadOnly() };
     }
 
     static bool UsesTime(BlockKind kind) => kind is BlockKind.Wait or BlockKind.WaitUntil or BlockKind.CheckWhile or BlockKind.Ramp or BlockKind.Waveform;
@@ -430,7 +482,7 @@ public static class SequenceRunner
         return depth;
     }
 
-    static BlockResult Execute(Bench bench, TestBlock b, int index, IReadOnlyDictionary<string, string> aliases)
+    static async Task<BlockResult> ExecuteAsync(Bench bench, TestBlock b, int index, IReadOnlyDictionary<string, string> aliases, Func<Task> step)
     {
         string? resolved = null;
         string Path() => resolved ??= AutomationVariableAliases.Resolve(b.Variable, aliases)!;
@@ -445,7 +497,7 @@ public static class SequenceRunner
                 return new(index, d, Verdict.Info, bench.Time, $"{b.Variable} = {Value(bench.Variables.Read(Path()))}");
             case BlockKind.Wait:
                 CheckTime(bench, b.Time);
-                bench.Run(b.Time);
+                for (long i = 0, steps = Bench.DurationSteps(b.Time); i < steps; i++) await step();
                 return new(index, d, Verdict.Info, bench.Time, "");
             case BlockKind.WaitUntil:
             {
@@ -456,7 +508,7 @@ public static class SequenceRunner
                 {
                     if (bench.Time >= end - 1e-9)
                         return new(index, d, Verdict.Failed, bench.Time, $"Timeout: {b.Variable} = {Value(v.Read())}");
-                    bench.Step();
+                    await step();
                 }
                 return new(index, d, Verdict.Passed, bench.Time, FormattableString.Invariant($"Reached at t = {bench.Time:F2} s ({b.Variable} = {Value(v.Read())})"));
             }
@@ -478,7 +530,7 @@ public static class SequenceRunner
                     if (!Compare(actual, b.Operator, b.Value, b.Tolerance))
                         return new(index, d, Verdict.Failed, bench.Time, FormattableString.Invariant($"Violated at t = {bench.Time:F2} s: {b.Variable} = {Value(actual)}"));
                     if (bench.Time >= end - 1e-9) break;
-                    bench.Step();
+                    await step();
                 }
                 return new(index, d, Verdict.Passed, bench.Time, $"Held for {Value(b.Time)} s (min {Value(min)}, max {Value(max)})");
             }
@@ -494,7 +546,7 @@ public static class SequenceRunner
                 for (long i = 0; i <= waveform.Steps; i++)
                 {
                     bench.Variables.Write(Path(), waveform.Sample(i));
-                    if (i < waveform.Steps) bench.Step();
+                    if (i < waveform.Steps) await step();
                 }
                 return new(index, d, Verdict.Info, bench.Time, FormattableString.Invariant(
                     $"{waveform.Mode}; {waveform.Steps} × 20 ms; endpoint {variable.Read():G6} {variable.Unit}; target {variable.Path}"));
@@ -512,7 +564,7 @@ public static class SequenceRunner
                 for (long i = 1; i <= steps; i++)
                 {
                     bench.Variables.Write(Path(), i == steps ? b.Value : from + (b.Value - from) * i / steps);
-                    bench.Step();
+                    await step();
                 }
                 return new(index, d, Verdict.Info, bench.Time, $"{b.Variable}: {Value(from)} → {Value(v.Read())} {v.Unit}");
             }
@@ -645,7 +697,7 @@ public static class SequenceRunner
         foreach (var r in list)
         {
             b.Append("<h2>").Append(E(r.Name)).Append(" — <span class=v style=\"background:").Append(Color(r.Verdict)).Append("\">").Append(r.Verdict).Append("</span></h2>");
-            b.Append("<p>Execution application: ").Append(E(r.ApplicationName)).Append("<br>Application build SHA-256: <code>")
+            b.Append("<p>Execution mode: ").Append(E(r.ExecutionMode)).Append(" · Initial platform time: ").Append(r.InitialPlatformTime.ToString("F2", CultureInfo.InvariantCulture)).Append(" s<br>Execution application: ").Append(E(r.ApplicationName)).Append("<br>Application build SHA-256: <code>")
                 .Append(E(r.ApplicationBuildSha256 ?? "not applicable (standalone offline)")).Append("</code></p>");
             if (r.Evidence is { } e)
                 b.Append("<p>Run ID: ").Append(e.RunId).Append(" · UTC start: ").Append(e.StartedUtc.ToString("O", CultureInfo.InvariantCulture))

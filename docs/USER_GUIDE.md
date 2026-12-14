@@ -115,3 +115,7 @@ In Configuration, open **Timing learning lab** and compare the nominal and overl
 ## Learning Lab — virtual I/O rack
 
 Open Configuration → Virtual rack lab, build the default signal chain and follow [Lab 02](LEARNING_LAB_VIRTUAL_IO.md). IO/ variables are available in Measurement and Automation; the virtual pin override is opt-in. This is a software fault model, not a physical I/O driver.
+
+## Learning Lab — shared online automation
+
+Select **Run on platform** in Automation for a sequence whose first block loads a scenario. Keep Measurement recording enabled to capture on the same bench, or disable it and use the separate automation evidence. Use Abort or Stop to cancel. See [Lab 03](LEARNING_LAB_LIVE_AUTOMATION.md).

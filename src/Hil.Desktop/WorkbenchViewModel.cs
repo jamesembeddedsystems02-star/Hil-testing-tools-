@@ -183,6 +183,8 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
             int count = (int)Math.Clamp(due - stepsSinceStart, 0, MaxCatchUpSteps);
             try
             {
+                if (!IsApplicationCurrent)
+                    throw new InvalidOperationException("Loaded application is out of date: stop and rebuild after ConfigurationDesk or Bus Manager changes.");
                 for (int i = 0; i < count; i++)
                 {
                     bool journalWasComplete = Bench.Events.DroppedCount == 0;

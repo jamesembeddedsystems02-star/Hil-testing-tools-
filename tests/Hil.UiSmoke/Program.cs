@@ -29,6 +29,12 @@ internal static class Program
             {"MeasurementView/Project Manager": null, "MeasurementView/Instrument Selector": {"FloatWidth": -1, "FloatHeight": 99999}}
             """);
         Environment.SetEnvironmentVariable("GLOBALSCALAR_UI_LAYOUT_PATH", preferencesPath);
+        // The real desktop recorder writes MF4 to user storage. Isolate test files
+        // and verify they survive resetting the virtual application.
+        string recordingArchive = Path.GetFullPath(Path.Combine(outDir, "recording-archive"));
+        Directory.CreateDirectory(recordingArchive);
+        foreach (var file in Directory.GetFiles(recordingArchive, "*.mf4")) File.Delete(file);
+        Environment.SetEnvironmentVariable("GLOBALSCALAR_RECORDINGS_DIRECTORY", recordingArchive);
         bool print = string.Equals(Environment.GetEnvironmentVariable("HIL_PRINT_SCREENSHOTS"), "true", StringComparison.OrdinalIgnoreCase);
 
         PresentationTraceSources.Refresh();
@@ -72,7 +78,13 @@ internal static class Program
             if (vm.RequiresUiRecovery || recoveryBanner.Visibility != Visibility.Collapsed ||
                 vm.ProjectPath != null)
                 failures.Add("Explicit reset did not exit recovery or recovery saved without user permission.");
-            else Console.WriteLine("[Dispatcher recovery] Uncaught exception stopped and finalized the platform; original error visible, reset required, nothing saved.");
+            else Console.WriteLine("[Dispatcher recovery] Uncaught exception stopped and finalized the platform; original error visible, reset required.");
+
+            var archived = Directory.GetFiles(recordingArchive, "*.mf4");
+            if (archived.Length < 1 || archived.Any(path => new FileInfo(path).Length < 128) ||
+                !vm.Messages.Any(m => m.Contains("Measurement archived automatically", StringComparison.Ordinal)))
+                failures.Add("Completed measurement was not archived to a usable MF4 file before virtual reset.");
+            else Console.WriteLine($"[Recording archive] {archived.Length} completed MF4 measurement(s) persisted across reset.");
 
             var runningProject = vm.Project;
             var brokenProject = new Hil.Core.HilProject { Name = "Broken imported project", Sequences = [null!] };

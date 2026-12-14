@@ -68,6 +68,9 @@ public sealed class Bench
     /// <summary>Restores the scenario's initial state. Calibrated parameters (working page) are kept.</summary>
     public void Reset()
     {
+        // Finish measurement evidence before resetting model time, signal values,
+        // or bus state. Discarding here silently lost active captures (#73).
+        if (Recorder.IsRecording) Recorder.Stop();
         var calibration = Model.Parameters;
         Model.Reset(Scenario.Initial);
         Model.Parameters = calibration;
@@ -78,7 +81,6 @@ public sealed class Bench
         SensorValid = RadarSensorOk;
         ObserverTasks.Reset();
         Bus.Reset();
-        Recorder.Discard();
         Events.Reset();
         Diagnostics.Reset();
     }

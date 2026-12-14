@@ -36,6 +36,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
     ApplicationConfigurationSnapshot? loadedBuildSnapshot;
     public string? LoadedApplicationBuildSha256 { get; private set; }
     int recordingArchiveFailures;
+    readonly ConditionalWeakTable<RecordingData, string> archivedMeasurements = new();
     public bool RequiresUiRecovery { get; private set; }
 
     internal void ContainUiFailure(Exception error)
@@ -107,7 +108,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         return result;
     }
     public string ProjectTitle => Project.Name + (ProjectPath is null ? " (unsaved)" : $" — {Path.GetFileName(ProjectPath)}");
-    public string RecorderState => Bench.Recorder.IsRecording ? $"● REC {Bench.Recorder.Duration:F1} s" : "Recorder idle";
+    public string RecorderState => Bench.Recorder.IsRecording ? $"● REC {Bench.Recorder.Duration:F1} s" : Bench.Recorder.StopNotice ?? "Recorder idle";
     public string BusState => Bench.Bus.Enabled ? $"Restbus on · {Bench.Bus.FrameCount} frames" : "Restbus off";
     public string LeadControl => Bench.ManualLeadControl || Bench.Scenario.LeadProfile.Count == 0 ? "Lead: manual" : "Lead: maneuver";
     public double LeadKph
@@ -234,8 +235,20 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         while (Messages.Count > 500) Messages.RemoveAt(Messages.Count - 1);
     }
 
+    public static string MeasurementArchiveDirectory()
+    {
+        string? configured = Environment.GetEnvironmentVariable("GLOBALSCALAR_RECORDINGS_DIRECTORY");
+        return string.IsNullOrWhiteSpace(configured)
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GlobalScalarHIL", "Recordings")
+            : Path.GetFullPath(configured);
+    }
+
+    public string? ArchivedMeasurementPath(RecordingData data) =>
+        archivedMeasurements.TryGetValue(data, out var path) && File.Exists(path) ? path : null;
+
     void ArchiveFinishedRecording(RecordingData data)
     {
+        if (Bench.Recorder.StopNotice is { } notice) Log(notice + $" ({data.SampleCount} samples preserved).");
         if (data.SampleCount == 0)
         {
             Log("Recorder finished without samples; no measurement file created.");
@@ -244,11 +257,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         string? temporary = null;
         try
         {
-            string? configured = Environment.GetEnvironmentVariable("GLOBALSCALAR_RECORDINGS_DIRECTORY");
-            string directory = string.IsNullOrWhiteSpace(configured)
-                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "GlobalScalarHIL", "Recordings")
-                : Path.GetFullPath(configured);
+            string directory = MeasurementArchiveDirectory();
             Directory.CreateDirectory(directory);
             string fileName = $"measurement-{data.StartUtc:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.mf4";
             string target = Path.Combine(directory, fileName);
@@ -256,6 +265,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
             // Never claim evidence exists until a complete MF4 file is published.
             File.WriteAllBytes(temporary, data.ToMf4());
             File.Move(temporary, target);
+            archivedMeasurements.Add(data, target);
             Log($"Measurement archived automatically ({data.SampleCount} samples): {target}");
         }
         catch (Exception ex) when (ex is not (OutOfMemoryException or AccessViolationException))

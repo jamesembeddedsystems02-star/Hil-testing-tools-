@@ -57,6 +57,8 @@ public sealed class MeasurementView : UserControl, ISelfCheck
     readonly TextBox stopTriggerValue = Ui.Field("0.4");
     // Instrument properties
     readonly TextBlock propInfo = Ui.Label("Select an instrument on the layout.", 11.5);
+    readonly ComboBox propTrace = new(), propColor = new() { ItemsSource = new[] { "Auto", "Blue", "Red", "Green", "Purple", "Black" } },
+        propPattern = new() { ItemsSource = new[] { "Solid", "Dash", "Dot", "Dash-dot" } };
     readonly TextBox propTitle = Ui.Field(width: 170), propYMin = Ui.Field(width: 70), propYMax = Ui.Field(width: 70);
     readonly TextBox layoutName = new() { Width = 110, Margin = new Thickness(2, 14, 2, 2), ToolTip = "Name for New layout / Rename" };
     readonly List<VariableRow> rows = new();
@@ -178,6 +180,8 @@ public sealed class MeasurementView : UserControl, ISelfCheck
         var props = new StackPanel();
         props.Children.Add(propInfo);
         props.Children.Add(Ui.Form(("Title", propTitle), ("Y axis min", propYMin), ("Y axis max", propYMax)));
+        props.Children.Add(Ui.Form(("Plot trace", propTrace), ("Line color", propColor), ("Line style", propPattern)));
+        propTrace.SelectionChanged += (_, _) => ShowTraceStyle();
         props.Children.Add(Ui.Small("Apply properties", ApplyInstrumentProperties));
         props.Children.Add(Ui.Label("Leave Y min/max empty for automatic scaling (Time Plotter).", 11, color: Ui.Muted));
         var right = Ui.Rows(Ui.Pane("Instrument Selector", selector), Ui.Pane("Properties", new ScrollViewer { Content = props }), 330);
@@ -448,6 +452,9 @@ public sealed class MeasurementView : UserControl, ISelfCheck
 
     void ShowProperties()
     {
+        propTrace.ItemsSource = selected?.Spec is { Type: "Time Plotter" } plot ? plot.Variables.Take(4).ToList() : null;
+        propTrace.SelectedIndex = propTrace.HasItems ? 0 : -1;
+        ShowTraceStyle();
         if (selected is null || vm is null) { propInfo.Text = "Select an instrument on the layout."; propTitle.Text = propYMin.Text = propYMax.Text = ""; return; }
         var s = selected.Spec;
         var vars = s.Variables.Select(p => vm.Bench.Variables[p]).Select(v => $"• {v.Path} [{v.Unit}] {(v.Writable ? "(writable)" : "(read-only)")}");
@@ -457,6 +464,17 @@ public sealed class MeasurementView : UserControl, ISelfCheck
         propYMax.Text = s.YMax is double hi ? Ui.Num(hi) : "";
     }
 
+    void ShowTraceStyle()
+    {
+        int i = propTrace.SelectedIndex;
+        propColor.IsEnabled = propPattern.IsEnabled = i >= 0;
+        var style = i >= 0 && selected?.Spec.TraceStyles is { } styles && i < styles.Count ? styles[i] : null;
+        propColor.SelectedItem = style?.Color ?? "Auto";
+        propPattern.SelectedItem = style?.Pattern ?? "Solid";
+        if (propColor.SelectedIndex < 0) propColor.SelectedIndex = 0;
+        if (propPattern.SelectedIndex < 0) propPattern.SelectedIndex = 0;
+    }
+
     void ApplyInstrumentProperties()
     {
         if (selected is null) return;
@@ -464,10 +482,22 @@ public sealed class MeasurementView : UserControl, ISelfCheck
         double? lo = Read(propYMin, "Y axis min"), hi = Read(propYMax, "Y axis max");
         if (lo.HasValue != hi.HasValue || (lo.HasValue && hi <= lo)) throw new ArgumentException("Give both Y min and Y max (min < max), or leave both empty.");
         var spec = selected.Spec with { Title = propTitle.Text.Trim(), YMin = lo, YMax = hi };
+        int traceIndex = propTrace.SelectedIndex;
+        if (spec.Type == "Time Plotter" && traceIndex >= 0)
+        {
+            var styles = new PlotTraceStyle?[Math.Min(4, spec.Variables.Count)];
+            if (spec.TraceStyles is { } saved)
+                for (int i = 0; i < Math.Min(styles.Length, saved.Count); i++) styles[i] = saved[i];
+            string color = (string?)propColor.SelectedItem ?? "Auto";
+            string pattern = (string?)propPattern.SelectedItem ?? "Solid";
+            styles[traceIndex] = color == "Auto" && pattern == "Solid" ? null : new PlotTraceStyle(color, pattern);
+            spec = spec with { TraceStyles = styles.Any(s => s is not null) ? styles : null };
+        }
         var canvas = CanvasFor(spec.Layout);
         canvas.Children.Remove(selected); instruments.Remove(selected); selected = null;
         Add(spec);
         Select(instruments[^1]);
+        if (traceIndex >= 0) propTrace.SelectedIndex = traceIndex;
         StoreLayout();
         vm?.Log($"{spec.Type} properties applied.");
     }
@@ -617,6 +647,14 @@ public sealed class MeasurementView : UserControl, ISelfCheck
         Select(instruments[^1]);
         propTitle.Text = "Accel request (fixed axis)"; propYMin.Text = "-7"; propYMax.Text = "3";
         ApplyInstrumentProperties();
+        propColor.SelectedItem = "Red"; propPattern.SelectedItem = "Dash";
+        ApplyInstrumentProperties();
+        var stroke = ((TimePlotter)instruments[^1]).TraceLine(0);
+        var roundTrip = HilProject.FromJson(vm.Project.ToJson()).Layout.Last();
+        if (stroke.Stroke != Brushes.Crimson || stroke.StrokeDashArray is not { Count: 2 } ||
+            roundTrip.TraceStyles?.FirstOrDefault() != new PlotTraceStyle("Red", "Dash"))
+            throw new InvalidOperationException("TC-MEAS-03: plot trace style not applied and preserved.");
+        yield return "TC-MEAS-03: plot trace color and dash rendered and persisted.";
         yield return $"layout '{ActiveLayout}' with {instruments.Count(i => i.Spec.Layout == "Bus signals")} instrument; axis {instruments[^1].Spec.YMin}..{instruments[^1].Spec.YMax}";
         // Calibration
         parameters.First(p => p.Path.EndsWith("TimeGap", StringComparison.Ordinal)).Working = 1.8;

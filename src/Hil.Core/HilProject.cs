@@ -9,7 +9,9 @@ namespace Hil.Core;
 /// Layout = name of the layout (document tab) it belongs to; YMin/YMax = fixed plotter axis (null = automatic).
 /// </summary>
 public sealed record InstrumentSpec(string Type, IReadOnlyList<string> Variables, string Title = "", double X = -1, double Y = -1,
-    string Layout = "Layout 1", double? YMin = null, double? YMax = null);
+    string Layout = "Layout 1", double? YMin = null, double? YMax = null, IReadOnlyList<PlotTraceStyle?>? TraceStyles = null);
+
+public sealed record PlotTraceStyle(string Color = "Auto", string Pattern = "Solid");
 
 /// <summary>
 /// One project file (*.gshil) holding the whole experiment, like a dSPACE project/experiment:

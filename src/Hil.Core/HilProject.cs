@@ -20,7 +20,7 @@ public sealed record PlotTraceStyle(string Color = "Auto", string Pattern = "Sol
 public sealed class HilProject
 {
     public const int FormatVersion = 1;
-    public static readonly string[] InstrumentTypes = { "Time Plotter", "XY Plotter", "Index Plotter", "Multistate Display", "Display", "Gauge", "Slider", "Check Button", "Lamp" };
+    public static readonly string[] InstrumentTypes = { "Time Plotter", "XY Plotter", "Index Plotter", "Multistate Display", "Display", "Gauge", "Slider", "Check Button", "Lamp", "Table Editor" };
 
     public int Version { get; set; } = FormatVersion;
     public string Name { get; set; } = "ACC virtual bench";
@@ -33,6 +33,8 @@ public sealed class HilProject
     public string ActiveScenario { get; set; } = ScenarioLibrary.Default.Name;
     public List<TestSequence> Sequences { get; set; } = SequenceRunner.BuiltIn().ToList();
     public Dictionary<string, string> AutomationAliases { get; set; } = new(StringComparer.Ordinal);
+    /// <summary>ControlDesk-style calculated variables of the experiment (optional in older project files).</summary>
+    public List<CalculatedVariableDefinition> CalculatedVariables { get; set; } = new();
     public List<InstrumentSpec> Layout { get; set; } = DefaultLayout();
     public ModelParameters Calibration { get; set; } = ModelParameters.Reference;
 
@@ -47,7 +49,11 @@ public sealed class HilProject
         new("Display", new[] { "Sensor/Radar/TTC" }, "", 430, 350),
         new("Slider", new[] { "Environment/LeadSpeed" }, "", 630, 260),
         new("Check Button", new[] { "Environment/RadarSensorOk" }, "", 630, 370),
-    }.Concat(VehicleEcuSimulation.DashboardLayouts()).ToList();
+    }.Concat(VehicleEcuSimulation.DashboardLayouts()).Concat(TableEditorLayout()).ToList();
+
+    /// <summary>"Calibration tables" layout with one Table Editor per CURVE / MAP.</summary>
+    public static IEnumerable<InstrumentSpec> TableEditorLayout() => Bench.CalibrationTables.Select((t, i) =>
+        new InstrumentSpec("Table Editor", t.ValuePathsFlat.ToList(), t.Name, 10, 10 + i * 170, "Calibration tables"));
 
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true, Converters = { new JsonStringEnumConverter() } };
 
@@ -138,8 +144,10 @@ public sealed class HilProject
     {
         if (Name == null || DbcText == null || ActiveScenario == null || Configuration == null || Calibration == null)
             throw new InvalidDataException("A required project field is missing.");
-        if (BusMappings == null || Scenarios == null || Sequences == null || Layout == null)
+        if (BusMappings == null || Scenarios == null || Sequences == null || Layout == null || CalculatedVariables == null)
             throw new InvalidDataException("A required project list is missing.");
+        try { CalculatedVariableDefinition.ValidateList(CalculatedVariables); }
+        catch (ArgumentException ex) { throw new InvalidDataException(ex.Message, ex); }
         _ = new VirtualTaskSchedule(Configuration.ObserverTasks);
         if (Configuration.Devices == null || Configuration.Functions == null || Configuration.Ports == null ||
             Configuration.Devices.Any(d => d == null || d.Pins == null || d.Pins.Any(string.IsNullOrWhiteSpace)) ||
@@ -183,6 +191,10 @@ public sealed class HilProject
             }
             else if (instrument.PlotTrigger is not null)
                 throw new InvalidDataException($"Measurement instrument #{i + 1}: display triggers require a Time Plotter.");
+            if (instrument.Type == "Table Editor" &&
+                (Bench.FindTable(instrument.Variables[0]) is not { } table ||
+                 !instrument.Variables.SequenceEqual(table.ValuePathsFlat, StringComparer.OrdinalIgnoreCase)))
+                throw new InvalidDataException($"Measurement instrument #{i + 1}: a Table Editor must list every value point of one calibration table.");
         }
     }
 
@@ -196,6 +208,7 @@ public sealed class HilProject
         snapshot.RestbusEnabled = bench.Bus.Enabled;
         snapshot.Calibration = bench.Model.Parameters;
         snapshot.AutomationAliases = new(AutomationAliases, StringComparer.Ordinal);
+        snapshot.CalculatedVariables = new(CalculatedVariables);
         return snapshot;
     }
 
@@ -204,12 +217,17 @@ public sealed class HilProject
     {
         ArgumentNullException.ThrowIfNull(bench);
         ValidateReadableContent();
+        // Validate calculated variables, plot triggers and aliases on a scratch platform first, so an
+        // invalid project never leaves the live bench half applied.
+        var scratch = new Bench();
+        try { scratch.ApplyCalculatedVariables(CalculatedVariables); }
+        catch (ArgumentException ex) { throw new InvalidDataException(ex.Message, ex); }
         foreach (var instrument in Layout)
             if (instrument.PlotTrigger is { } trigger)
-                try { trigger.Validate(bench.Variables); }
+                try { trigger.Validate(scratch.Variables); }
                 catch (ArgumentException ex) { throw new InvalidDataException(ex.Message, ex); }
         if (AutomationAliases is null) throw new InvalidDataException("Project is missing its Automation alias map.");
-        if (AutomationVariableAliases.Validate(AutomationAliases, bench.Variables) is { } aliasProblem)
+        if (AutomationVariableAliases.Validate(AutomationAliases, scratch.Variables) is { } aliasProblem)
             throw new InvalidDataException(aliasProblem);
         var database = DbcDatabase.Parse(DbcText);
         var active = new List<SignalMapping>();
@@ -251,6 +269,7 @@ public sealed class HilProject
         bench.Bus.ConfigureAliveCounters(BusAliveCounters);
         bench.Bus.Enabled = RestbusEnabled;
         bench.Model.Parameters = Calibration;
+        bench.ApplyCalculatedVariables(CalculatedVariables);
         bench.LoadObserverTasks(new VirtualTaskSchedule(Configuration.ObserverTasks));
         bench.ApplicationName = Configuration.ApplicationName;
         bench.LoadScenario(Scenarios.FirstOrDefault(s => s.Name == ActiveScenario) ?? Scenarios.FirstOrDefault() ?? ScenarioLibrary.Default);

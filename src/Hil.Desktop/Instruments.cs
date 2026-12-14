@@ -61,6 +61,7 @@ internal abstract class Instrument : Border
             "Slider" when writable => new SliderInstrument(bench, spec),
             "Check Button" when writable => new CheckInstrument(bench, spec),
             "Lamp" => new Lamp(bench, spec),
+            "Table Editor" => new TableEditor(bench, spec),
             _ => new Display(bench, spec)
         };
     }
@@ -255,5 +256,147 @@ internal sealed class Lamp : Instrument
         bool on = Var().Read() >= 0.5;
         lamp.Fill = on ? Ui.Fail : Ui.Brush("#E0E4E8");
         state.Text = on ? "ON" : "off";
+    }
+}
+
+/// <summary>
+/// ControlDesk-style Table Editor for one calibration CURVE or MAP. Axis points and values are edited in
+/// place on the working page (written through the variable port, so every change is journaled as a
+/// calibration write); the cell nearest the live operating point is highlighted.
+/// </summary>
+internal sealed class TableEditor : Instrument
+{
+    readonly CalibrationTableInfo table;
+    readonly Dictionary<string, TextBox> cells = new(StringComparer.OrdinalIgnoreCase);
+    readonly TextBlock operating = new() { Margin = new Thickness(6, 2, 6, 2), FontSize = 11, Foreground = Ui.Muted };
+    TextBox? highlighted;
+    const double CellWidth = 58, HeaderWidth = 112, RowHeight = 24;
+
+    public TableEditor(Bench bench, InstrumentSpec spec) : base(bench, spec,
+        HeaderWidth + 8 + CellWidth * ColumnCount(spec), 64 + RowHeight * RowCount(spec))
+    {
+        table = Bench.FindTable(spec.Variables[0]) ?? throw new KeyNotFoundException($"'{spec.Variables[0]}' is not a calibration table point.");
+        var grid = new Grid { Margin = new Thickness(4, 2, 4, 0) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(HeaderWidth) });
+        int columns = table.IsMap ? table.YPaths.Count : table.XPaths.Count;
+        for (int c = 0; c < columns; c++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(CellWidth) });
+        int rows = table.IsMap ? table.XPaths.Count + 1 : 2;
+        for (int r = 0; r < rows; r++) grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(RowHeight) });
+
+        void Header(string text, int row, int column, string tip)
+        {
+            var label = new TextBlock { Text = text, FontSize = 11, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 4, 0),
+                TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = tip, Foreground = Ui.Muted };
+            Grid.SetRow(label, row); Grid.SetColumn(label, column); grid.Children.Add(label);
+        }
+        void Cell(string path, int row, int column, bool axis)
+        {
+            var box = new TextBox { FontSize = 11, Margin = new Thickness(1), TextAlignment = TextAlignment.Right,
+                VerticalContentAlignment = VerticalAlignment.Center, Background = axis ? Ui.PaneHeader : Brushes.White,
+                ToolTip = path + " — " + Bench.Variables[path].Description };
+            box.LostKeyboardFocus += (_, _) => Commit(path, box);
+            box.KeyDown += (_, e) => { if (e.Key == Key.Enter) Commit(path, box); else if (e.Key == Key.Escape) Show(path, box); };
+            cells[path] = box;
+            Grid.SetRow(box, row); Grid.SetColumn(box, column); grid.Children.Add(box);
+        }
+
+        if (!table.IsMap)
+        {
+            Header($"{table.XLabel} [{table.XUnit}]", 0, 0, "Axis points (strictly increasing)");
+            Header($"Factor [{table.ValueUnit}]", 1, 0, table.Description);
+            for (int i = 0; i < table.XPaths.Count; i++) { Cell(table.XPaths[i], 0, i + 1, true); Cell(table.ValuePaths[i][0], 1, i + 1, false); }
+        }
+        else
+        {
+            Header($"{table.XLabel} ↓ / {table.YLabel} →", 0, 0, $"Rows: {table.XLabel} [{table.XUnit}]; columns: {table.YLabel} [{table.YUnit}]");
+            for (int j = 0; j < table.YPaths.Count; j++) Cell(table.YPaths[j], 0, j + 1, true);
+            for (int i = 0; i < table.XPaths.Count; i++)
+            {
+                Cell(table.XPaths[i], i + 1, 0, true);
+                for (int j = 0; j < table.YPaths.Count; j++) Cell(table.ValuePaths[i][j], i + 1, j + 1, false);
+            }
+        }
+        var footer = new DockPanel { Margin = new Thickness(2, 2, 2, 2) };
+        var export = Ui.Small("Export CSV", ExportCsv, "Export the table as CSV (axis points and values)");
+        DockPanel.SetDock(export, Dock.Right);
+        footer.Children.Add(export);
+        footer.Children.Add(operating);
+        var body = new DockPanel();
+        DockPanel.SetDock(footer, Dock.Bottom);
+        body.Children.Add(footer);
+        body.Children.Add(grid);
+        SetBody(body);
+        Refresh();
+    }
+
+    static CalibrationTableInfo TableOf(InstrumentSpec spec) =>
+        Bench.FindTable(spec.Variables[0]) ?? throw new KeyNotFoundException($"'{spec.Variables[0]}' is not a calibration table point.");
+    static int ColumnCount(InstrumentSpec spec) { var t = TableOf(spec); return t.IsMap ? t.YPaths.Count : t.XPaths.Count; }
+    static int RowCount(InstrumentSpec spec) { var t = TableOf(spec); return t.IsMap ? t.XPaths.Count + 1 : 2; }
+
+    public CalibrationTableInfo Table => table;
+
+    /// <summary>Writes one point (used by the cell editors and the UI self-check).</summary>
+    public void SetPoint(string path, double value)
+    {
+        Bench.Variables.Write(path, value);
+        Refresh();
+    }
+
+    void Commit(string path, TextBox box)
+    {
+        var variable = Bench.Variables[path];
+        string text = box.Text.Trim().Replace(',', '.');
+        if (!double.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var value))
+        { Show(path, box); return; }
+        if (Math.Abs(value - variable.Read()) < 1e-12) { Show(path, box); return; }
+        Ui.Safe(() => Bench.Variables.Write(path, value));
+        Show(path, box);
+    }
+
+    void Show(string path, TextBox box) => box.Text = Ui.Num(Bench.Variables.Read(path), "0.###");
+
+    static int Nearest(VariableRegistry variables, IReadOnlyList<string> axis, double x)
+    {
+        int best = 0;
+        for (int i = 1; i < axis.Count; i++)
+            if (Math.Abs(variables.Read(axis[i]) - x) < Math.Abs(variables.Read(axis[best]) - x)) best = i;
+        return best;
+    }
+
+    public override void Refresh()
+    {
+        foreach (var (path, box) in cells)
+            if (!box.IsKeyboardFocusWithin) Show(path, box);
+        var v = Bench.Variables;
+        double x = v.Read(table.XInputPath);
+        int i = Nearest(v, table.XPaths, x);
+        string point;
+        string valuePath;
+        if (table.IsMap)
+        {
+            double y = v.Read(table.YInputPath!);
+            int j = Nearest(v, table.YPaths, y);
+            valuePath = table.ValuePaths[i][j];
+            point = $"{Ui.Num(x, "0.0")} {table.XUnit}, {Ui.Num(y, "0.0")} {table.YUnit} → factor {Ui.Num(Bench.Model.Parameters.AebTtcFactorAt(x, y), "0.00")}";
+        }
+        else
+        {
+            valuePath = table.ValuePaths[i][0];
+            point = $"{Ui.Num(x, "0.0")} {table.XUnit} → factor {Ui.Num(Bench.Model.Parameters.TimeGapFactorAt(x), "0.00")}";
+        }
+        if (cells.TryGetValue(valuePath, out var current) && !ReferenceEquals(current, highlighted))
+        {
+            if (highlighted is not null) highlighted.Background = Brushes.White;
+            current.Background = Ui.AccentLight;
+            highlighted = current;
+        }
+        operating.Text = "Operating point: " + point;
+    }
+
+    void ExportCsv()
+    {
+        var d = new Microsoft.Win32.SaveFileDialog { Filter = "CSV (*.csv)|*.csv", FileName = table.Name + ".csv" };
+        if (d.ShowDialog() == true) File.WriteAllText(d.FileName, table.ToCsv(Bench.Variables));
     }
 }

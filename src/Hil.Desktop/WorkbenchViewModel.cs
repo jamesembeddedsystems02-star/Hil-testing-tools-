@@ -29,6 +29,8 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
     public event Action? PlatformReset;
     /// <summary>Raised after a project was created or opened.</summary>
     public event Action? ProjectLoaded;
+    /// <summary>Raised after the set of calculated variables changed (variable lists must be rebuilt).</summary>
+    public event Action? VariablesChanged;
     public event Action<string>? ScenarioAdded;
 
     public Bench Bench { get; } = new();
@@ -332,6 +334,39 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
     {
         Bench.Model.Parameters = parameters;
         Project.Calibration = parameters;
+    }
+
+    /// <summary>Replaces the experiment's calculated variables (validated atomically on the live bench).</summary>
+    public void ApplyCalculatedVariables(IReadOnlyList<CalculatedVariableDefinition> definitions)
+    {
+        RequireNoLiveAutomation();
+        var removed = Bench.CalculatedVariables.Select(d => d.Path)
+            .Except(definitions.Select(d => d.Path), StringComparer.OrdinalIgnoreCase).ToList();
+        foreach (var path in removed)
+            if (CalculatedVariableUsers(path).FirstOrDefault() is { } user)
+                throw new InvalidOperationException($"{path} is still used by {user}. Remove that use first.");
+        Bench.ApplyCalculatedVariables(definitions);
+        Project.CalculatedVariables = definitions.ToList();
+        VariablesChanged?.Invoke();
+        Log($"Calculated variables updated: {(definitions.Count == 0 ? "none" : string.Join(", ", definitions.Select(d => d.Name)))}.");
+    }
+
+    /// <summary>Where a variable path is used in the experiment (layouts, recorder, triggers, aliases, sequences, calculated variables).</summary>
+    public IEnumerable<string> CalculatedVariableUsers(string path)
+    {
+        bool Is(string? p) => string.Equals(p, path, StringComparison.OrdinalIgnoreCase);
+        string reference = "[" + path + "]";
+        foreach (var i in Project.Layout)
+            if (i.Variables.Any(Is) || Is(i.PlotTrigger?.Variable)) yield return $"instrument '{(string.IsNullOrWhiteSpace(i.Title) ? i.Type : i.Title)}' on layout '{i.Layout}'";
+        var rec = Bench.Recorder;
+        if (rec.Channels.Any(Is)) yield return "the Recorder channel list";
+        if (Is(rec.Trigger?.Variable) || Is(rec.StopTrigger?.Variable)) yield return "a Recorder trigger";
+        foreach (var (alias, target) in Project.AutomationAliases) if (Is(target)) yield return $"Automation alias ${alias}";
+        foreach (var s in Project.Sequences)
+            if (s.Blocks.Any(b => Is(b?.Variable)) || (s.TriggeredCapture is { } c && (c.Channels.Any(Is) || Is(c.Start?.Variable) || Is(c.Stop?.Variable))))
+                yield return $"sequence '{s.Name}'";
+        foreach (var d in Bench.CalculatedVariables)
+            if (!Is(d.Path) && d.Expression.Contains(reference, StringComparison.OrdinalIgnoreCase)) yield return $"calculated variable '{d.Name}'";
     }
 
     public void ApplyProject(HilProject project, string? path)

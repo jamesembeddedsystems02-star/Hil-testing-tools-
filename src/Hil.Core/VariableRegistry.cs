@@ -53,6 +53,14 @@ public sealed class VariableRegistry
         Written?.Invoke(variable, value);
     }
 
+    /// <summary>Removes a variable (used when calculated variables are redefined). Returns false if absent.</summary>
+    public bool Remove(string path)
+    {
+        if (!byPath.Remove(path, out var v)) return false;
+        ordered.Remove(v);
+        return true;
+    }
+
     public void Add(Variable v)
     {
         if (!byPath.TryAdd(v.Path, v)) throw new ArgumentException($"Duplicate variable '{v.Path}'.");

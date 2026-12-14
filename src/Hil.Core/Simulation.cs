@@ -78,10 +78,11 @@ public sealed class Simulation
         else
         {
             double speedTerm = p.KpSpeed * (SetSpeed - s.EgoSpeed);
-            double gapTerm = target.Found ? p.KpGap * (target.Distance - (p.StandstillGap + p.TimeGap * s.EgoSpeed)) - p.KdRelative * relative : double.PositiveInfinity;
+            double timeGap = p.TimeGap * p.TimeGapFactorAt(s.EgoSpeed * 3.6);
+            double gapTerm = target.Found ? p.KpGap * (target.Distance - (p.StandstillGap + timeGap * s.EgoSpeed)) - p.KdRelative * relative : double.PositiveInfinity;
             a = Math.Clamp(Math.Min(speedTerm, gapTerm), p.DecelMax, p.AccelMax);
             mode = ModeAcc;
-            if (target.Found && relative > 0 && target.Distance / relative < p.AebTtc) { a = p.AebDecel; mode = ModeAeb; }
+            if (target.Found && relative > 0 && target.Distance / relative < p.AebTtc * p.AebTtcFactorAt(s.EgoSpeed * 3.6, relative)) { a = p.AebDecel; mode = ModeAeb; }
         }
 
         double v = Math.Max(0, s.EgoSpeed + a * StepSeconds);

@@ -228,8 +228,119 @@ public sealed class Bench
         P("AebTtc", "s", 0, 5, "AEB TTC trigger threshold", p => p.AebTtc, (p, v) => p with { AebTtc = v });
         P("AebDecel", "m/s²", -12, 0, "AEB deceleration command", p => p.AebDecel, (p, v) => p with { AebDecel = v });
         P("SensorRange", "m", 10, 1000, "Radar detection range", p => p.SensorRange, (p, v) => p with { SensorRange = v });
+        RegisterCalibrationTables(r);
         VehicleEcus.Register(r);
         IoRack.Register(r);
         return r;
+    }
+
+    // ---- Calibration tables (CURVE / MAP) exposed point by point as parameters -------------------
+
+    /// <summary>Calibration tables of the model, edited with the Table Editor instrument.</summary>
+    public static IReadOnlyList<CalibrationTableInfo> CalibrationTables { get; } = BuildTableInfo();
+
+    static IReadOnlyList<CalibrationTableInfo> BuildTableInfo()
+    {
+        var p = ModelParameters.Reference;
+        var gapX = Enumerable.Range(0, p.TimeGapFactorAxis.Length).Select(i => $"Parameters/TimeGapFactor/X{i}").ToArray();
+        var gapV = Enumerable.Range(0, p.TimeGapFactor.Length).Select(i => $"Parameters/TimeGapFactor/V{i}").ToArray();
+        var aebX = Enumerable.Range(0, p.AebTtcFactorEgoAxis.Length).Select(i => $"Parameters/AebTtcFactor/X{i}").ToArray();
+        var aebY = Enumerable.Range(0, p.AebTtcFactorClosingAxis.Length).Select(j => $"Parameters/AebTtcFactor/Y{j}").ToArray();
+        var aebV = Enumerable.Range(0, aebX.Length)
+            .Select(i => (IReadOnlyList<string>)Enumerable.Range(0, aebY.Length).Select(j => $"Parameters/AebTtcFactor/V{i}_{j}").ToArray()).ToArray();
+        return
+        [
+            new("TimeGapFactor", "ACC time-gap factor over ego speed (CURVE). Desired gap = StandstillGap + TimeGap × factor × speed.",
+                "-", "Ego speed", "km/h", gapX, "Plant/EgoSpeed", null, null, [], null, gapV.Select(v => (IReadOnlyList<string>)[v]).ToArray()),
+            new("AebTtcFactor", "AEB TTC threshold factor over ego speed and closing speed (MAP). Threshold = AebTtc × factor.",
+                "-", "Ego speed", "km/h", aebX, "Plant/EgoSpeed", "Closing speed", "m/s", aebY, "Sensor/Radar/ObjRelSpeed", aebV)
+        ];
+    }
+
+    /// <summary>The table that owns the given axis or value path, or null.</summary>
+    public static CalibrationTableInfo? FindTable(string path) =>
+        CalibrationTables.FirstOrDefault(t => t.AllPaths.Contains(path, StringComparer.OrdinalIgnoreCase));
+
+    void RegisterCalibrationTables(VariableRegistry r)
+    {
+        static double[] With(double[] source, int index, double value) { var copy = (double[])source.Clone(); copy[index] = value; return copy; }
+        void T(string path, string unit, double min, double max, string description, Func<ModelParameters, double> get, Func<ModelParameters, double, ModelParameters> set) =>
+            r.Add(new Variable(path, unit, VariableKind.Parameter, min, max, description,
+                () => get(Model.Parameters), v => Model.Parameters = set(Model.Parameters, v)));
+        var reference = ModelParameters.Reference;
+        for (int i = 0; i < reference.TimeGapFactorAxis.Length; i++)
+        {
+            int k = i;
+            T($"Parameters/TimeGapFactor/X{k}", "km/h", 0, 250, $"Time-gap factor curve: ego speed axis point {k}",
+                p => p.TimeGapFactorAxis[k], (p, v) => p with { TimeGapFactorAxis = With(p.TimeGapFactorAxis, k, v) });
+            T($"Parameters/TimeGapFactor/V{k}", "-", ModelParameters.FactorMin, ModelParameters.FactorMax, $"Time-gap factor at axis point {k}",
+                p => p.TimeGapFactor[k], (p, v) => p with { TimeGapFactor = With(p.TimeGapFactor, k, v) });
+        }
+        for (int i = 0; i < reference.AebTtcFactorEgoAxis.Length; i++)
+        {
+            int k = i;
+            T($"Parameters/AebTtcFactor/X{k}", "km/h", 0, 250, $"AEB TTC factor map: ego speed axis point {k}",
+                p => p.AebTtcFactorEgoAxis[k], (p, v) => p with { AebTtcFactorEgoAxis = With(p.AebTtcFactorEgoAxis, k, v) });
+        }
+        for (int j = 0; j < reference.AebTtcFactorClosingAxis.Length; j++)
+        {
+            int k = j;
+            T($"Parameters/AebTtcFactor/Y{k}", "m/s", 0, 100, $"AEB TTC factor map: closing speed axis point {k}",
+                p => p.AebTtcFactorClosingAxis[k], (p, v) => p with { AebTtcFactorClosingAxis = With(p.AebTtcFactorClosingAxis, k, v) });
+        }
+        for (int i = 0; i < reference.AebTtcFactorEgoAxis.Length; i++)
+            for (int j = 0; j < reference.AebTtcFactorClosingAxis.Length; j++)
+            {
+                int a = i, b = j;
+                T($"Parameters/AebTtcFactor/V{a}_{b}", "-", ModelParameters.FactorMin, ModelParameters.FactorMax,
+                    $"AEB TTC factor at ego point {a}, closing point {b}",
+                    p => p.AebTtcFactor[a][b],
+                    (p, v) =>
+                    {
+                        var rows = p.AebTtcFactor.Select(row => (double[])row.Clone()).ToArray();
+                        rows[a][b] = v;
+                        return p with { AebTtcFactor = rows };
+                    });
+            }
+    }
+
+    // ---- Calculated variables (ControlDesk) --------------------------------------------------------
+
+    List<CalculatedVariableDefinition> calculated = [];
+    /// <summary>Currently registered calculated variables, in evaluation order.</summary>
+    public IReadOnlyList<CalculatedVariableDefinition> CalculatedVariables => calculated;
+
+    /// <summary>
+    /// Validates and registers calculated variables as <c>Calculated/Name</c>, replacing the previous set.
+    /// A definition may use model variables and calculated variables defined before it (no cycles).
+    /// Nothing changes if any definition is invalid.
+    /// </summary>
+    public void ApplyCalculatedVariables(IReadOnlyList<CalculatedVariableDefinition> definitions)
+    {
+        ArgumentNullException.ThrowIfNull(definitions);
+        CalculatedVariableDefinition.ValidateList(definitions);
+        var created = new Dictionary<string, Variable>(StringComparer.OrdinalIgnoreCase);
+        var list = new List<Variable>();
+        foreach (var d in definitions)
+        {
+            Variable? Resolve(string path)
+            {
+                if (path.StartsWith(CalculatedVariableDefinition.Prefix, StringComparison.OrdinalIgnoreCase))
+                    return created.TryGetValue(path, out var earlier) ? earlier
+                        : throw new ArgumentException($"Calculated variable '{d.Name}' uses [{path}], which is not defined before it.");
+                return Variables.TryGet(path, out var v) ? v : null;
+            }
+            Func<double> read;
+            try { read = CalculatedExpression.Compile(d.Expression, Resolve); }
+            catch (ArgumentException ex) { throw new ArgumentException($"Calculated variable '{d.Name}': {ex.Message}", ex); }
+            var variable = new Variable(d.Path, d.Unit, VariableKind.Measurement, d.Min, d.Max,
+                string.IsNullOrWhiteSpace(d.Description) ? "Calculated: " + d.Expression : d.Description + " (= " + d.Expression + ")", read);
+            created[d.Path] = variable;
+            list.Add(variable);
+        }
+        foreach (var old in Variables.All.Where(v => v.Path.StartsWith(CalculatedVariableDefinition.Prefix, StringComparison.OrdinalIgnoreCase)).ToList())
+            Variables.Remove(old.Path);
+        foreach (var v in list) Variables.Add(v);
+        calculated = definitions.ToList();
     }
 }

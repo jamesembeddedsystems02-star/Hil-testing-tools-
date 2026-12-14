@@ -135,6 +135,7 @@ public static partial class VirtualTestSuite
         AddRadarMappingTests(Test);
         AddProjectPersistenceTests(Test);
         AddVirtualA2lTests(Test);
+        AddCalculatedVariableTests(Test);
         return results;
     }
     public static string ToCsv(IEnumerable<TestResult> results)

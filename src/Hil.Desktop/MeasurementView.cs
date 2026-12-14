@@ -99,7 +99,11 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
                     Ui.Command("Export MF4", Glyph.Export, () => ExportDialog("mf4")),
                     Ui.Command("Export CSV", Glyph.Export, () => ExportDialog("csv")),
                     Ui.Command("Remove from pool", Glyph.Delete, RemoveRecording, "Remove selected archived capture from this session; retain the MF4 evidence on disk"),
-                    Ui.Command("Open archive folder", Glyph.Open, OpenArchiveFolder))
+                    Ui.Command("Open archive folder", Glyph.Open, OpenArchiveFolder)),
+                Ui.Group("Calculated variables",
+                    Ui.Command("New calculated", Glyph.Add, NewCalculated, "Define a calculated variable from other variables (ControlDesk calculated variable)"),
+                    Ui.Command("Edit", Glyph.Settings, EditCalculated, "Edit the calculated variable selected in the Variable Browser"),
+                    Ui.Command("Delete", Glyph.Delete, DeleteCalculated, "Delete the calculated variable selected in the Variable Browser"))
             }),
             ("Layouting", new[]
             {
@@ -214,16 +218,14 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
     {
         if (vm != null || DataContext is not WorkbenchViewModel model) { RefreshAll(); return; }
         vm = model;
-        foreach (var v in vm.Bench.Variables.All) rows.Add(new VariableRow(v));
-        triggerVariable.ItemsSource = vm.Bench.Variables.All.Select(v => v.Path).ToList();
+        RebuildVariables();
         triggerVariable.Text = "Environment/Gap";
-        stopTriggerVariable.ItemsSource = vm.Bench.Variables.All.Select(v => v.Path).ToList();
         stopTriggerVariable.Text = "Simulation/Time";
-        ApplyFilter();
         BuildParameters();
         LoadLayout(vm.Project.Layout);
         vm.Bench.Stepped += () => { foreach (var i in instruments) i.OnStep(); };
         vm.Ticked += RefreshAll;
+        vm.VariablesChanged += RebuildVariables;
         vm.PlatformReset += () => { foreach (var i in instruments) i.Clear(); BuildParameters(); };
         vm.ProjectLoaded += () =>
         {
@@ -232,10 +234,73 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
             showPreviousRecordings.IsChecked = false;
             measurementData.SelectedItem = null;
             RefreshRecordingArchiveFilter();
+            RebuildVariables();
             LoadLayout(vm.Project.Layout);
             BuildParameters();
         };
         RefreshAll();
+    }
+
+    /// <summary>Re-reads the variable description (calculated variables may have been added or removed).</summary>
+    void RebuildVariables()
+    {
+        if (vm is null) return;
+        rows.Clear();
+        foreach (var v in vm.Bench.Variables.All) rows.Add(new VariableRow(v));
+        var paths = vm.Bench.Variables.All.Select(v => v.Path).ToList();
+        string start = triggerVariable.Text, stop = stopTriggerVariable.Text;
+        triggerVariable.ItemsSource = paths; triggerVariable.Text = start;
+        stopTriggerVariable.ItemsSource = paths; stopTriggerVariable.Text = stop;
+        ApplyFilter();
+        BuildTree();
+    }
+
+    CalculatedVariableDefinition? SelectedCalculated()
+    {
+        var path = variables.SelectedItems.OfType<VariableRow>().FirstOrDefault()?.Path;
+        return vm?.Bench.CalculatedVariables.FirstOrDefault(d => string.Equals(d.Path, path, StringComparison.OrdinalIgnoreCase));
+    }
+
+    string? CheckCalculated(List<CalculatedVariableDefinition> candidate)
+    {
+        try { new Bench().ApplyCalculatedVariables(candidate); return null; }
+        catch (ArgumentException ex) { return ex.Message; }
+    }
+
+    void NewCalculated()
+    {
+        if (vm is null) return;
+        var list = vm.Bench.CalculatedVariables.ToList();
+        var dialog = new CalculatedVariableDialog(null, vm.Bench.Variables.All.Select(v => v.Path),
+            d => CheckCalculated([.. list, d])) { Owner = Window.GetWindow(this) };
+        if (dialog.ShowDialog() == true && dialog.Result is { } created)
+            vm.ApplyCalculatedVariables([.. list, created]);
+    }
+
+    void EditCalculated()
+    {
+        if (vm is null) return;
+        var existing = SelectedCalculated() ?? throw new InvalidOperationException("Select a Calculated/… variable in the Variable Browser first.");
+        var list = vm.Bench.CalculatedVariables.ToList();
+        int index = list.IndexOf(existing);
+        List<CalculatedVariableDefinition> With(CalculatedVariableDefinition d) { var copy = list.ToList(); copy[index] = d; return copy; }
+        var dialog = new CalculatedVariableDialog(existing, vm.Bench.Variables.All.Select(v => v.Path)
+            .Where(p => !p.Equals(existing.Path, StringComparison.OrdinalIgnoreCase)),
+            d => !d.Name.Equals(existing.Name, StringComparison.OrdinalIgnoreCase) && vm.CalculatedVariableUsers(existing.Path).Any()
+                ? $"{existing.Path} is in use; keep its name or remove the uses first." : CheckCalculated(With(d)))
+        { Owner = Window.GetWindow(this) };
+        if (dialog.ShowDialog() == true && dialog.Result is { } edited)
+        {
+            vm.ApplyCalculatedVariables(With(edited));
+            LoadLayout(vm.Project.Layout);
+        }
+    }
+
+    void DeleteCalculated()
+    {
+        if (vm is null) return;
+        var existing = SelectedCalculated() ?? throw new InvalidOperationException("Select a Calculated/… variable in the Variable Browser first.");
+        vm.ApplyCalculatedVariables(vm.Bench.CalculatedVariables.Where(d => d != existing).ToList());
     }
 
     void ApplyFilter()
@@ -248,11 +313,15 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
     {
         if (vm is null) return;
         parameters.Clear();
-        foreach (var v in vm.Bench.Variables.All.Where(v => v.Kind == VariableKind.Parameter))
+        // Table points (CURVE / MAP) are calibrated in the Table Editor, not on the scalar working page.
+        foreach (var v in vm.Bench.Variables.All.Where(v => v.Kind == VariableKind.Parameter && Bench.FindTable(v.Path) is null))
             parameters.Add(new ParameterRow(v, ReferenceValue(v.Name), vm));
         calibration.Items.Refresh();
         BuildTree();
     }
+
+    // Reference page values of table points, read from an untouched platform.
+    static readonly Lazy<Bench> ReferenceBench = new(() => new Bench());
 
     static double ReferenceValue(string name) =>
         (double)(typeof(ModelParameters).GetProperty(name)?.GetValue(ModelParameters.Reference) ?? 0d);
@@ -277,10 +346,18 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
         int changed = parameters.Count(p => p.IsChanged);
         dataSets.Items.Add(N("Reference page (read-only)", false));
         dataSets.Items.Add(N($"Working page ({changed} changed)", false));
+        var reference = ReferenceBench.Value;
+        foreach (var t in Bench.CalibrationTables)
+        {
+            int edited = t.AllPaths.Count(p => Math.Abs(vm.Bench.Variables.Read(p) - reference.Variables.Read(p)) > 1e-12);
+            dataSets.Items.Add(N($"{t.Name} ({(t.IsMap ? $"MAP {t.XPaths.Count}×{t.YPaths.Count}" : $"CURVE {t.XPaths.Count}")}, {edited} changed) — Table Editor", false));
+        }
+        var calculatedNode = N($"Calculated variables ({vm.Bench.CalculatedVariables.Count})", false);
+        foreach (var d in vm.Bench.CalculatedVariables) calculatedNode.Items.Add(N($"{d.Path} = {d.Expression}", false));
         var data = N("Measurement Data");
         foreach (var r in CurrentRecordings) data.Items.Add(N($"{r.Name} — {r.Samples} samples", false));
         if (!CurrentRecordings.Any()) data.Items.Add(N("(no recordings in this project session)", false));
-        experiment.Items.Add(platforms); experiment.Items.Add(layouts); experiment.Items.Add(dataSets); experiment.Items.Add(data);
+        experiment.Items.Add(platforms); experiment.Items.Add(layouts); experiment.Items.Add(dataSets); experiment.Items.Add(calculatedNode); experiment.Items.Add(data);
         project.Items.Add(experiment);
         projectTree.Items.Add(project);
     }
@@ -554,6 +631,19 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
         if (paths.Count == 0) { vm.Log("Select one or more variables in the Variable Browser first."); return; }
         string type = selector.SelectedItem as string ?? "Display";
         string layout = ActiveLayout;
+        if (type == "Table Editor")
+        {
+            var table = paths.Select(Bench.FindTable).FirstOrDefault(t => t is not null);
+            if (table is null)
+            {
+                vm.Log("Table Editor: select a point of a calibration table (Parameters/TimeGapFactor/… or Parameters/AebTtcFactor/…).");
+                return;
+            }
+            Add(new InstrumentSpec(type, table.ValuePathsFlat.ToList(), table.Name, Layout: layout));
+            StoreLayout();
+            vm.Log($"Table Editor for {table.Name} added to '{layout}'.");
+            return;
+        }
         if (type == "Time Plotter") Add(new InstrumentSpec(type, paths.Take(4).ToList(), Layout: layout));
         else if (type == "XY Plotter")
         {
@@ -789,6 +879,43 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
             persisted[1].Type != "Index Plotter" || persisted[2].Type != "Multistate Display")
             throw new InvalidOperationException("TC-MEAS-04: extra instruments did not render or persist.");
         yield return "TC-MEAS-04: XY and Index traces rendered; multistate label and project round trip verified.";
+        // TC-VAR-05: calculated variable in the Variable Browser, on a layout, protected while in use.
+        vm.ApplyCalculatedVariables([new("RelSpeed", "[Plant/EgoSpeed] - [Environment/LeadSpeed]", "km/h", -216, 216)]);
+        filter.Text = "";
+        variables.SelectedItems.Clear();
+        variables.SelectedItems.Add(rows.First(r => r.Path == "Calculated/RelSpeed"));
+        selector.SelectedItem = "Display";
+        AddInstrumentForSelection();
+        var calculatedDisplay = instruments[^1];
+        vm.Bench.Run(0.04);
+        calculatedDisplay.Refresh();
+        static bool Throws(Action action) { try { action(); return false; } catch (InvalidOperationException) { return true; } }
+        bool protectedWhileUsed = Throws(() => vm.ApplyCalculatedVariables([]));
+        if (!protectedWhileUsed || calculatedDisplay.Spec.Variables[0] != "Calculated/RelSpeed" ||
+            !HilProject.FromJson(vm.Project.ToJson()).CalculatedVariables.Any(d => d.Name == "RelSpeed"))
+            throw new InvalidOperationException("TC-VAR-05: calculated variable was not usable, protected or persisted.");
+        Select(calculatedDisplay);
+        RemoveSelected();
+        vm.ApplyCalculatedVariables([]);
+        if (rows.Any(r => r.Path.StartsWith("Calculated/", StringComparison.Ordinal)))
+            throw new InvalidOperationException("TC-VAR-05: removed calculated variable still listed.");
+        yield return "TC-VAR-05: calculated variable created, displayed, protected while in use, persisted and removed.";
+        // TC-MEAS-08: Table Editor on the default "Calibration tables" layout edits the working page.
+        var curveEditor = instruments.OfType<TableEditor>().FirstOrDefault(t => t.Table.Name == "TimeGapFactor")
+            ?? throw new InvalidOperationException("TC-MEAS-08: default Calibration tables layout has no time-gap Table Editor.");
+        curveEditor.SetPoint(curveEditor.Table.ValuePaths[2][0], 1.5);
+        variables.SelectedItems.Clear();
+        variables.SelectedItems.Add(rows.First(r => r.Path == "Parameters/AebTtcFactor/V1_2"));
+        selector.SelectedItem = "Table Editor";
+        AddInstrumentForSelection();
+        var mapEditor = instruments[^1] as TableEditor;
+        if (vm.Bench.Model.Parameters.TimeGapFactor[2] != 1.5 || mapEditor?.Table.Name != "AebTtcFactor" ||
+            HilProject.FromJson(vm.Project.ToJson()).Layout.Last().Type != "Table Editor" ||
+            parameters.Any(p => Bench.FindTable(p.Path) is not null))
+            throw new InvalidOperationException("TC-MEAS-08: Table Editor did not calibrate, add or persist correctly.");
+        Select(mapEditor);
+        RemoveSelected();
+        yield return "TC-MEAS-08: Table Editor edited the time-gap curve on the working page; MAP editor added and persisted.";
         // Calibration
         parameters.First(p => p.Path.EndsWith("TimeGap", StringComparison.Ordinal)).Working = 1.8;
         yield return $"calibrated TimeGap → platform value {vm.Bench.Model.Parameters.TimeGap}";

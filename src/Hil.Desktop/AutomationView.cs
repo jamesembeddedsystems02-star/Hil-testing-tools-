@@ -528,7 +528,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
         RequireHealthyWorkbench();
         vm!.RequireNoLiveAutomation();
         if (!vm!.IsApplicationCurrent) throw new InvalidOperationException("Build and load the application first in ConfigurationDesk. Edited signal chains or bus mappings require another build.");
-        var r = SequenceRunner.Run(s, vm.Project.Scenarios, vm.Bench.Model.Parameters, vm.Bench.Bus, vm.Bench.Scenario, includeLiveBusManipulations.IsChecked == true, vm.Project.AutomationAliases, vm.Project.Configuration);
+        var r = SequenceRunner.Run(s, vm.Project.Scenarios, vm.Bench.Model.Parameters, vm.Bench.Bus, vm.Bench.Scenario, includeLiveBusManipulations.IsChecked == true, vm.Project.AutomationAliases, vm.Project.Configuration, vm.Bench.CalculatedVariables);
         results[s] = r;
         vm.Log($"{r.Summary} — {r.VirtualDuration:F1} s virtual in {r.WallTime.TotalMilliseconds:F0} ms. {r.Evidence?.BusManipulation.Describe()}");
         return r;

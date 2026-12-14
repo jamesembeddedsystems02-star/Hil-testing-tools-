@@ -127,9 +127,10 @@ public static class SequenceRunner
 
     public static SequenceResult Run(TestSequence sequence, IEnumerable<ScenarioDefinition>? scenarios = null, ModelParameters? calibration = null, Bus.VirtualCanBus? projectBus = null,
         ScenarioDefinition? initialScenario = null, bool includeLiveBusManipulations = false,
-        IReadOnlyDictionary<string, string>? variableAliases = null, SignalChainProject? application = null) =>
+        IReadOnlyDictionary<string, string>? variableAliases = null, SignalChainProject? application = null,
+        IReadOnlyList<CalculatedVariableDefinition>? calculatedVariables = null) =>
         RunAsync(sequence, scenarios, calibration, projectBus, initialScenario, includeLiveBusManipulations,
-            variableAliases, application, null, null, default).GetAwaiter().GetResult();
+            variableAliases, application, null, null, default, calculatedVariables).GetAwaiter().GetResult();
 
     /// <summary>Run on the caller-owned loaded bench. Caller must exclusively own the virtual
     /// clock and keep configuration stable. The callback observes completed steps and explicit
@@ -149,7 +150,8 @@ public static class SequenceRunner
     static async Task<SequenceResult> RunAsync(TestSequence sequence, IEnumerable<ScenarioDefinition>? scenarios,
         ModelParameters? calibration, Bus.VirtualCanBus? projectBus, ScenarioDefinition? initialScenario,
         bool includeLiveBusManipulations, IReadOnlyDictionary<string, string>? variableAliases,
-        SignalChainProject? application, Bench? sharedBench, Func<bool, Task>? update, CancellationToken cancellationToken)
+        SignalChainProject? application, Bench? sharedBench, Func<bool, Task>? update, CancellationToken cancellationToken,
+        IReadOnlyList<CalculatedVariableDefinition>? calculatedVariables = null)
     {
         bool live = sharedBench is not null;
         var library = (scenarios ?? ScenarioLibrary.BuiltIn()).ToList();
@@ -216,6 +218,8 @@ public static class SequenceRunner
             if (!live && projectBus is not null) bench.Bus.ConfigureAliveCounters(projectBus.ConfiguredAliveCounters());
             if (!live && application is not null && !bench.LoadApplication(application).Success)
                 throw new InvalidOperationException("Build and load a valid application before executing Automation.");
+            // The offline bench gets the experiment's calculated variables; a live bench already has them.
+            if (!live && calculatedVariables is { Count: > 0 }) bench.ApplyCalculatedVariables(calculatedVariables);
             if (AutomationVariableAliases.Validate(aliases, bench.Variables) is { } aliasProblem)
                 throw new InvalidOperationException(aliasProblem);
             if (bench.Bus.RepairMessage is { } repair) throw new InvalidOperationException(repair);

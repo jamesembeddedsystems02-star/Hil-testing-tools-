@@ -33,7 +33,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
     public HilProject Project { get; private set; } = new();
     public string? ProjectPath { get; private set; }
     string savedProjectState;
-    string? loadedBuildFingerprint;
+    ApplicationConfigurationSnapshot? loadedBuildSnapshot;
     public string? LoadedApplicationBuildSha256 { get; private set; }
     int recordingArchiveFailures;
     public bool RequiresUiRecovery { get; private set; }
@@ -75,16 +75,12 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
     public string ApplicationName => Bench.ApplicationName;
     // The application includes the immutable I/O configuration and bus mapping
     // that was present at the last successful ConfigurationDesk-style build/load.
-    string BuildFingerprint => string.Concat(Project.Configuration.ToJson(), "\n",
-        Bench.Bus.Database.SourceText, "\n",
-        System.Text.Json.JsonSerializer.Serialize(Bench.Bus.ConfiguredMappings()), "\n",
-        System.Text.Json.JsonSerializer.Serialize(Bench.Bus.ConfiguredAliveCounters()));
-    public string ApplicationState => !Bench.HasLoadedApplication || loadedBuildFingerprint is null
+    public string ApplicationState => !Bench.HasLoadedApplication || loadedBuildSnapshot is null
         ? "Not built"
-        : loadedBuildFingerprint == BuildFingerprint ? (IsRunning ? "Running" : "Loaded") : "Out of date";
+        : IsApplicationCurrent ? (IsRunning ? "Running" : "Loaded") : "Out of date";
     public bool IsApplicationCurrent =>
-        Bench.HasLoadedApplication && loadedBuildFingerprint is not null &&
-        loadedBuildFingerprint == BuildFingerprint;
+        Bench.HasLoadedApplication && loadedBuildSnapshot is not null &&
+        loadedBuildSnapshot.Matches(Project.Configuration, Bench.Bus);
 
     /// <summary>Build and load the selected signal chain into the virtual runtime.</summary>
     public BuildResult BuildAndLoadApplication(SignalChainProject chain)
@@ -95,7 +91,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         var result = Bench.LoadApplication(chain);
         if (result.Success)
         {
-            loadedBuildFingerprint = BuildFingerprint;
+            loadedBuildSnapshot = new ApplicationConfigurationSnapshot(chain, Bench.Bus);
             LoadedApplicationBuildSha256 = SequenceRunner.ApplicationBuildFingerprint(chain, Bench.Bus);
             Log($"Build succeeded: {result.ApplicationFile} loaded on virtual platform; {Bench.LoadedCanInputs.Count} connected CAN input path(s).");
             PlatformReset?.Invoke();
@@ -103,7 +99,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         }
         else
         {
-            loadedBuildFingerprint = null;
+            loadedBuildSnapshot = null;
             LoadedApplicationBuildSha256 = null;
             Log("Build failed; platform start requires a successful build and load.");
         }
@@ -325,7 +321,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         Ticked?.Invoke();
         project.ApplyTo(Bench, allowLegacyBusRepair: true);
         Project = project;
-        loadedBuildFingerprint = null;
+        loadedBuildSnapshot = null;
             LoadedApplicationBuildSha256 = null;
         ProjectPath = path;
         savedProjectState = Project.CaptureLiveState(Bench).ToJson();

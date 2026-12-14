@@ -32,3 +32,7 @@ One integrated release candidate. Validate original regressions, new feature reg
 ## Graphical signal-chain interaction
 
 Drag a named external pin or model port from the signal-chain canvas onto a function block. The same checked connection operation is available from the block context menu for keyboard/mouse users. A direction mismatch, duplicate input source, missing pin or mixed/non-CAN pin collision is refused without modifying the connection; existing connections can be explicitly disconnected. The canvas only draws arrows for existing mappings. This is inspired by the official model-topology and working-view tool contracts, not a proprietary format. The independent GUI end-to-end blank-project acceptance remains a separate test requirement.
+
+## Windows blank-project acceptance fixture
+
+BLANK-UI-001 exercises the actual wizard, Project Manager dialogs, function properties, context-menu route actions (same core operation as drag/drop), build, platform Start/Stop, Automation library and properties, online supply-voltage check, automatic measurement and report. The harness supplies file paths to the same save/report writers rather than automating OS-native file pickers, and verifies project serialization. It is one virtual voltage/ADAS-plant workflow, not full BMS/ECM model fidelity or physical pointer-drag validation. Its exact-head Windows CI result is required before claiming this workflow passes.

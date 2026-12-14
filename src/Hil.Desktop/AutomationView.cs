@@ -45,6 +45,8 @@ public sealed class AutomationView : UserControl, ISelfCheck
 
     public AutomationView()
     {
+        variable.Name = "AutomationVariableEditor"; op.Name = "AutomationOperatorEditor";
+        value.Name = "AutomationValueEditor"; time.Name = "AutomationTimeEditor";
         var ribbon = Ui.RibbonTabs(() => vm,
             ("Home", new[]
             {
@@ -561,11 +563,17 @@ public sealed class AutomationView : UserControl, ISelfCheck
 
     void ExportLiveReport()
     {
-        if (lastLiveResult is not { } run)
-            throw new InvalidOperationException("Execute an online run before exporting its historical evidence.");
+        if (lastLiveResult is null) throw new InvalidOperationException("Execute an online run before exporting its historical evidence.");
         var d = new Microsoft.Win32.SaveFileDialog { Filter = "HTML report (*.html)|*.html", FileName = "online-run.html" };
-        if (d.ShowDialog() == true)
-            File.WriteAllText(d.FileName, SequenceRunner.HtmlReport([run], "Online platform run — historical evidence"));
+        if (d.ShowDialog() == true) WriteOnlineReport(d.FileName);
+    }
+
+    // Native save dialog and automated test harness use the same report writer.
+    public void WriteOnlineReport(string path)
+    {
+        if (lastLiveResult is not { } run) throw new InvalidOperationException("Execute an online run before exporting its historical evidence.");
+        Ui.EnsureDirectory(path);
+        File.WriteAllText(path, SequenceRunner.HtmlReport([run], "Online platform run — historical evidence"));
     }
 
     void RunCurrent()

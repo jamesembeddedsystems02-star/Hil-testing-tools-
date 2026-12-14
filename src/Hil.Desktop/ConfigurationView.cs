@@ -51,6 +51,8 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
 
     public ConfigurationView()
     {
+        functions.Name = "FunctionBlocksEditor"; propName.Name = "FunctionNameEditor"; propType.Name = "FunctionTypeEditor";
+        propDirection.Name = "FunctionDirectionEditor"; propResource.Name = "FunctionResourceEditor";
         var ribbon = Ui.RibbonTabs(() => vm,
             ("Home", new[]
             {

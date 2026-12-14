@@ -119,3 +119,7 @@ Open Configuration → Virtual rack lab, build the default signal chain and foll
 ## Learning Lab — shared online automation
 
 Select **Run on platform** in Automation for a sequence whose first block loads a scenario. Keep Measurement recording enabled to capture on the same bench, or disable it and use the separate automation evidence. Use Abort or Stop to cancel. See [Lab 03](LEARNING_LAB_LIVE_AUTOMATION.md).
+
+## Learning Lab — independent display trigger
+
+Select a Time Plotter and configure its display acquisition properties. Leading raster, trigger condition, pre-trigger and repeat/single-shot are independent of Measurement recorder settings. See [Lab 04](LEARNING_LAB_PLOT_TRIGGER.md).

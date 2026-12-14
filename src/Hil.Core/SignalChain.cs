@@ -118,6 +118,8 @@ public sealed class SignalChainProject
                 if (port is null) c.Add(new("Error", f.Name, $"Model port '{f.ModelPort}' does not exist."));
                 else
                 {
+                    if (f.Type != "CAN" && port.Variable.StartsWith("IO/", StringComparison.OrdinalIgnoreCase))
+                        c.Add(new("Error", f.Name, "A virtual I/O channel cannot be wired back to its own rack variables."));
                     if (port.Direction != f.Direction) c.Add(new("Error", f.Name, $"Direction mismatch: function is {f.Direction}, model port {port.Name} is {port.Direction}."));
                     if (f.IsDigital && port.DataType != "bool") c.Add(new("Warning", f.Name, $"Digital function mapped to {port.DataType} port {port.Name}; values are thresholded at 0.5."));
                     if (!f.IsDigital && f.Type != "CAN" && port.DataType == "bool") c.Add(new("Warning", f.Name, $"Analog function mapped to bool port {port.Name}."));
@@ -126,6 +128,10 @@ public sealed class SignalChainProject
         }
         foreach (var g in Functions.Where(f => !string.IsNullOrWhiteSpace(f.Resource)).GroupBy(f => f.Resource).Where(g => g.Count() > 1))
             if (!g.All(f => f.Type == "CAN")) c.Add(new("Error", g.Key, $"Hardware resource used by several functions: {string.Join(", ", g.Select(f => f.Name))}."));
+        foreach (var group in Functions.Where(f => f.Direction == "In" && f.Type != "CAN" &&
+            !string.IsNullOrWhiteSpace(f.DevicePin)).Select(f => Ports.FirstOrDefault(p => p.Name == f.ModelPort))
+            .Where(p => p is not null).GroupBy(p => p!.Variable, StringComparer.OrdinalIgnoreCase))
+            if (group.Count() > 1) c.Add(new("Error", group.Key, "Several virtual I/O inputs drive the same model variable."));
         foreach (var p in Ports)
         {
             var drivers = Functions.Where(f => f.ModelPort == p.Name).ToList();

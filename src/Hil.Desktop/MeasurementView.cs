@@ -16,7 +16,7 @@ namespace Hil.Desktop;
 /// instrument Properties (right), calibration working page, measurement configuration (trigger) and
 /// Measurement Data Pool (bottom). Instruments are bound to variables by path.
 /// </summary>
-public sealed class MeasurementView : UserControl, ISelfCheck
+public sealed partial class MeasurementView : UserControl, ISelfCheck
 {
     const double GridStep = 10;
     WorkbenchViewModel? vm;
@@ -109,7 +109,8 @@ public sealed class MeasurementView : UserControl, ISelfCheck
                 Ui.Group("Data set",
                     Ui.Command("Reference page", Glyph.Reset, ResetToReference, "Discard working page changes"),
                     Ui.Command("Save data set", Glyph.Save, SaveDataSet),
-                    Ui.Command("Load data set", Glyph.Open, LoadDataSet))
+                    Ui.Command("Load data set", Glyph.Open, LoadDataSet),
+                    Ui.Command("Export virtual A2L", Glyph.Export, ExportVirtualA2l, "Export model variable descriptions only; no ECU addresses or calibration values"))
             }));
 
         // Variable Browser

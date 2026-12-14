@@ -401,6 +401,11 @@ public sealed class VirtualCanBus
                     {
                         var (map, _) = resolved[SignalKey(signal)].FirstOrDefault(x => x.Map.Direction == MappingDirection.ModelToBus);
                         if (map != null && variables.TryGet(map.Variable, out var v)) value = v.Read();
+                        else if (signal.StartRawBits is ulong start)
+                        {
+                            CanCodec.InsertRaw(data, signal, start);
+                            return;
+                        }
                     }
                     CanCodec.Encode(data, signal, value);
                 }

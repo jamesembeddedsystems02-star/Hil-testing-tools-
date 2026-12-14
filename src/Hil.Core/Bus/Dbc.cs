@@ -12,6 +12,19 @@ public sealed record DbcSignal(string Name, int StartBit, int Length, ByteOrder 
 {
     public string Message { get; init; } = "";
     public DbcValueType ValueType { get; init; }
+    /// <summary>Explicit or default GenSigStartValue encoded as raw integer bits.</summary>
+    public ulong? StartRawBits { get; init; }
+    public double? StartPhysical
+    {
+        get
+        {
+            if (StartRawBits is not ulong bits) return null;
+            Span<byte> payload = stackalloc byte[64];
+            payload.Clear();
+            CanCodec.InsertRaw(payload, this, bits);
+            return CanCodec.Decode(payload, this);
+        }
+    }
     public bool IsMultiplexer { get; init; }
     /// <summary>Raw selector value required by this branch; null denotes an always-active signal.</summary>
     public ulong? MultiplexValue { get; init; }
@@ -101,6 +114,10 @@ public sealed class DbcDatabase
     static readonly Regex DefaultTimingLine = new(
         """^BA_DEF_DEF_\s+"(GenMsgCycleTime|GenMsgStartDelayTime|GenMsgSendType)"\s+("[^"]*"|[^\s;]+)\s*;\s*$""",
         RegexOptions.Compiled);
+    static readonly Regex SignalStartLine = new(
+        """^BA_\s+"GenSigStartValue"\s+SG_\s+(\d+)\s+(\w+)\s+([^\s;]+)\s*;\s*$""", RegexOptions.Compiled);
+    static readonly Regex DefaultSignalStartLine = new(
+        """^BA_DEF_DEF_\s+"GenSigStartValue"\s+([^\s;]+)\s*;\s*$""", RegexOptions.Compiled);
     static readonly Regex SendTypeEnumLine = new(
         """^BA_DEF_\s+BO_\s+"GenMsgSendType"\s+ENUM\s+(.+);\s*$""", RegexOptions.Compiled);
 
@@ -118,6 +135,8 @@ public sealed class DbcDatabase
         var timing = new Dictionary<(uint Id, string Key), (string Value, int Line)>();
         var defaults = new Dictionary<string, (string Value, int Line)>(StringComparer.Ordinal);
         string[] sendTypeEnum = Array.Empty<string>();
+        var starts = new Dictionary<(uint Id, string Signal), (string Value, int Line)>();
+        (string Value, int Line)? defaultStart = null;
         var valueTypes = new Dictionary<(uint Id, string Signal), (DbcValueType Type, int Line)>();
         var nested = new HashSet<uint>();
         var extendedMux = new List<(uint Id, string Signal, string Selector, int Line)>();
@@ -220,6 +239,20 @@ public sealed class DbcDatabase
                     throw new InvalidDataException($"Line {lineNo}: duplicate SIG_VALTYPE_ for message {id}, signal {signal}.");
                 continue;
             }
+            var signalStart = SignalStartLine.Match(line);
+            if (signalStart.Success)
+            {
+                if (!uint.TryParse(signalStart.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out uint id))
+                    throw new InvalidDataException($"Line {lineNo}: invalid GenSigStartValue message ID.");
+                starts[(id, signalStart.Groups[2].Value)] = (signalStart.Groups[3].Value, lineNo);
+                continue;
+            }
+            var defaultSignalStart = DefaultSignalStartLine.Match(line);
+            if (defaultSignalStart.Success)
+            {
+                defaultStart = (defaultSignalStart.Groups[1].Value, lineNo);
+                continue;
+            }
             var attribute = MessageTimingLine.Match(line);
             if (attribute.Success)
             {
@@ -262,6 +295,28 @@ public sealed class DbcDatabase
                     throw new InvalidDataException($"Line {type.Line}: {type.Type} does not match signal {message.Name}.{signal.Name} width {signal.Length}.");
                 message.Signals[i] = signal with { ValueType = type.Type };
             }
+            for (int i = 0; i < message.Signals.Count; i++)
+            {
+                var signal = message.Signals[i];
+                bool explicitStart = starts.Remove((message.Id, signal.Name), out var declared);
+                var start = explicitStart ? declared : defaultStart;
+                if (start is not { } a) continue;
+                if (signal.ValueType != DbcValueType.Integer)
+                {
+                    if (explicitStart) warnings.Add($"Line {a.Line}: floating-point GenSigStartValue for {signal.Key} is not supported.");
+                    continue;
+                }
+                // Decimal retains all 64-bit integer values without double rounding.
+                if (!decimal.TryParse(a.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal raw) ||
+                    raw != decimal.Truncate(raw))
+                    throw new InvalidDataException($"Line {a.Line}: GenSigStartValue for {signal.Key} must be an integer raw value.");
+                decimal modulus = (decimal)(1UL << (signal.Length - 1)) * 2;
+                decimal min = signal.Signed ? -modulus / 2 : 0;
+                decimal max = signal.Signed ? modulus / 2 - 1 : modulus - 1;
+                if (raw < min || raw > max)
+                    throw new InvalidDataException($"Line {a.Line}: GenSigStartValue for {signal.Key} is outside its raw bit range.");
+                message.Signals[i] = signal with { StartRawBits = (ulong)(raw < 0 ? raw + modulus : raw) };
+            }
             gatesById.TryGetValue(message.Id, out var extendedGates);
             bool complex = nested.Contains(message.Id) || extendedGates is not null;
             if (complex)
@@ -278,6 +333,8 @@ public sealed class DbcDatabase
                 warnings.Add($"Message '{message.Name}' skipped ({reason}); no transmission or reception. Skipped signals: {string.Join(", ", message.Signals.Select(s => s.Name))}.");
             }
         }
+        foreach (var (key, start) in starts)
+            if (key.Id != 0xC0000000u) warnings.Add($"Line {start.Line}: GenSigStartValue for absent signal {key.Id}.{key.Signal} ignored.");
         foreach (var (key, type) in valueTypes)
             warnings.Add($"Line {type.Line}: SIG_VALTYPE_ for absent or skipped signal {key.Id}.{key.Signal} ignored.");
         (string Value, int Line)? Attribute(uint id, string key) =>

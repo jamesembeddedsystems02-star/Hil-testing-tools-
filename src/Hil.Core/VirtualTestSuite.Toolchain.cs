@@ -285,6 +285,39 @@ public static partial class VirtualTestSuite
             }
             return (invalidAt > 5.05 && invalidAt < 5.12 && recoveredAt > 7.99 && recoveredAt < 8.05, $"invalid at {F(invalidAt)} s; valid again at {F(recoveredAt)} s");
         });
+        Test("DIA-001", "Virtual diagnostic identity is a fixed local byte fixture", () =>
+        {
+            var b = new Bench();
+            var view = b.Diagnostics.Read();
+            byte[] expected = [0x62, 0xF1, 0x89, 0x47, 0x53, 0x2D, 0x41, 0x43, 0x43, 0x2D, 0x53, 0x49, 0x4D, 0x2D, 0x31, 0x2E, 0x30];
+            var first = view.IdentityResponse();
+            first[0] = 0x00; // Read buffers are fresh and cannot change the model or identity.
+            var response = view.IdentityResponse();
+            return (response.SequenceEqual(expected) && view.IdentityRequest().SequenceEqual(new byte[] { 0x22, 0xF1, 0x89 })
+                && b.Time == 0 && b.Bus.Trace.Count == 0, Convert.ToHexString(response));
+        });
+        Test("DIA-002", "Radar CAN timeout activates virtual DTC, recovery retains history, reset removes it", () =>
+        {
+            var b = new Bench();
+            b.LoadScenario(Scenario("Radar CAN message loss"));
+            b.Run(5.04);
+            var healthy = b.Diagnostics.Read();
+            b.Run(0.16);
+            var failed = b.Diagnostics.Read();
+            b.Run(3.0);
+            var recovered = b.Diagnostics.Read();
+            b.Reset();
+            var reset = b.Diagnostics.Read();
+            byte[] empty = [0x59, 0x02, 0x09];
+            bool ok = healthy.RadarResponse(0x09).SequenceEqual(empty)
+                && failed.RadarResponse(0x09).SequenceEqual(new byte[] { 0x59, 0x02, 0x09, 0x12, 0x34, 0x56, 0x09 })
+                && failed.RadarResponse(0x80).SequenceEqual(empty)
+                && recovered.RadarResponse(0x09).SequenceEqual(new byte[] { 0x59, 0x02, 0x09, 0x12, 0x34, 0x56, 0x08 })
+                && recovered.RadarResponse(0x01).SequenceEqual(empty)
+                && failed.FirstFailure is > 5.05 and < 5.12 && recovered.FirstFailure == failed.FirstFailure
+                && reset.FirstFailure is null && reset.RadarResponse(0x09).SequenceEqual(empty);
+            return (ok, FormattableString.Invariant($"healthy {healthy.RadarStatus:X2}, fail {failed.RadarStatus:X2} at {failed.FirstFailure:F2}s, recovered {recovered.RadarStatus:X2}, reset {reset.RadarStatus:X2}"));
+        });
         Test("RBS-003", "Bus manipulation of RDR_ObjValid reaches the ACC", () =>
         {
             var b = new Bench(); b.Run(1); b.Bus.Overrides["RDR_ObjValid"] = 0; b.Run(0.2);

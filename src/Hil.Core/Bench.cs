@@ -15,6 +15,7 @@ public sealed class Bench
     public VariableRegistry Variables { get; }
     public VirtualCanBus Bus { get; } = new();
     public Recorder Recorder { get; }
+    public VirtualDiagnosticInspector Diagnostics { get; } = new();
     public PlatformEventJournal Events { get; } = new();
     public ScenarioDefinition Scenario { get; private set; } = ScenarioLibrary.Default;
     /// <summary>Environment truth: is the radar sensor healthy (online control / scenario faults come on top).</summary>
@@ -69,6 +70,7 @@ public sealed class Bench
         Bus.Reset();
         Recorder.Discard();
         Events.Reset();
+        Diagnostics.Reset();
     }
 
     public Sample Step()
@@ -92,6 +94,7 @@ public sealed class Bench
         }
         if (radarMessages.Count == 0) Model.RadarValid = SensorValid;
         var sample = Model.Step();
+        Diagnostics.Observe(sample);
         Events.Append((long)Math.Round(Model.Current.Time / Simulation.StepSeconds), Model.Current.Time,
             "Platform", "ModelStep", "Simulation/Time", Model.Current.Time);
         Recorder.Capture();

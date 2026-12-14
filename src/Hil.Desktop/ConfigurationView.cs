@@ -211,7 +211,7 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         var list = Chain.Validate(vm.Bench.Variables);
         conflicts.ItemsSource = list;
         int e = list.Count(c => c.Severity == "Error"), w = list.Count(c => c.Severity == "Warning");
-        summary.Text = $"{Chain.Functions.Count} functions · {Chain.Ports.Count} model ports · {e} errors · {w} warnings";
+        summary.Text = $"{Chain.Functions.Count} functions · {Chain.Ports.Count} model ports · {e} errors · {w} warnings · app: {vm.ApplicationState}";
         summary.Foreground = e > 0 ? Ui.Fail : w > 0 ? Ui.Warn : Ui.Pass;
         BuildTree();
         Draw(list);
@@ -402,20 +402,18 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         }
         var previous = Chain.ObserverTasks;
         Chain.ObserverTasks = taskDefinitions;
-        var result = Chain.Build(vm.Bench.Variables);
+        var result = vm.BuildAndLoadApplication(Chain);
         if (!result.Success) Chain.ObserverTasks = previous;
         buildLog.ItemsSource = result.Log;
         bottom.SelectedIndex = 1;
         Validate();
         if (result.Success)
         {
-            vm.Bench.LoadObserverTasks(schedule);
             RefreshTaskSummary();
-            vm.Bench.ApplicationName = Chain.ApplicationName;
-            vm.RefreshAll();
-            vm.Log($"Build succeeded: {result.ApplicationFile} loaded on the virtual platform.");
+            vm.Log($"Loaded application routes: {string.Join(", ", vm.Bench.LoadedCanInputs)}.");
+            vm.Log("Analog/digital function resources remain preview-only until virtual I/O rack integration.");
         }
-        else vm.Log("Build failed — see the conflicts viewer.");
+        else vm.Log("Build failed — resolve conflicts before starting the virtual platform.");
     }
 
     void BrowseFmu()

@@ -13,7 +13,8 @@ public sealed class VirtualIoRack
         public bool Input { get; } = input;
         public double FullScale { get; } = fullScale;
         public Variable? Model;
-        public bool Override;
+        public bool Override, RestoreInput;
+        public double PreFaultValue;
         public double Stimulus, Effective;
         public VirtualPinFault Fault;
     }
@@ -38,7 +39,22 @@ public sealed class VirtualIoRack
                 "Effective virtual pin value after modeled fault", () => ch.Effective));
             registry.Add(new(path + "/Fault", "-", VariableKind.Input, 0, 3,
                 "Virtual FIU: 0 none, 1 open, 2 ground, 3 supply", () => (int)ch.Fault,
-                v => { if (v != Math.Truncate(v)) throw new ArgumentException("Fault must be an integer 0..3."); ch.Fault = (VirtualPinFault)(int)v; }));
+                v =>
+                {
+                    if (v != Math.Truncate(v)) throw new ArgumentException("Fault must be an integer 0..3.");
+                    var next = (VirtualPinFault)(int)v;
+                    if (ch.Input && ch.Model is { } model)
+                    {
+                        if (ch.Fault == VirtualPinFault.None && next != VirtualPinFault.None)
+                        {
+                            ch.PreFaultValue = model.Read();
+                            ch.RestoreInput = false;
+                        }
+                        else if (ch.Fault != VirtualPinFault.None && next == VirtualPinFault.None)
+                            ch.RestoreInput = true;
+                    }
+                    ch.Fault = next;
+                }));
             if (ch.Input)
             {
                 registry.Add(new(path + "/Override", "-", VariableKind.Input, 0, 1,
@@ -73,6 +89,7 @@ public sealed class VirtualIoRack
         foreach (var ch in channels)
         {
             ch.Override = false;
+            ch.RestoreInput = false;
             ch.Fault = VirtualPinFault.None;
             ch.Stimulus = ch.Effective = Encode(ch);
         }
@@ -99,6 +116,11 @@ public sealed class VirtualIoRack
         {
             if (!ch.Input) continue;
             if (ch.Model is not { } model) { ch.Effective = 0; continue; }
+            if (ch.RestoreInput)
+            {
+                if (!ch.Override) model.Write(ch.PreFaultValue);
+                ch.RestoreInput = false;
+            }
             double pin = ch.Override ? ch.Stimulus : Encode(ch);
             if (ch.FullScale == 1) pin = pin >= .5 ? 1 : 0;
             ch.Effective = Faulted(ch, pin);

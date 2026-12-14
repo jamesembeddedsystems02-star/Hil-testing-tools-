@@ -2,7 +2,7 @@
 
 These tests validate the simplified in-process model and the toolchain layer around it. They do not establish ISO 26262 compliance, OEM requirements coverage, sensor performance or hardware readiness.
 
-## Model and toolchain tests (48)
+## Model and toolchain tests
 
 Run on any OS with the .NET 10 SDK:
 
@@ -10,7 +10,7 @@ Run on any OS with the .NET 10 SDK:
 dotnet run --project tests/Hil.SmokeTests/Hil.SmokeTests.csproj -c Release -- results.csv
 ```
 
-Exit code 0 means every test passed. CSV fields: id, name, result (PASS/FAIL), evidence. Exceptions inside a test are captured as failed evidence. CI runs the suite on every push and uploads `results.csv`.
+Exit code 0 means every test passed. CSV fields: id, name, result (PASS/FAIL), evidence. Exceptions inside a test are captured as failed evidence. CI runs the suite on every push and uploads `results.csv` in the `virtual-test-results` artifact. Use that artifact for the tested commit as the authoritative list, count and verdicts. The entries below are examples from an earlier run, not the complete current suite.
 
 | ID | Test | Evidence from the last verified run |
 |---|---|---|
@@ -86,4 +86,4 @@ Finally it opens Measurement in its own window, screenshots it, closes it and co
 
 ## Not covered
 
-Hardware I/O, real-time timing and jitter, CAN FD and ARXML, multiplexed signals, pixel-level visual regression, user interaction timing (drag and drop, typing). Manual GUI checks remain listed in USER_GUIDE.md.
+Hardware I/O (including physical CAN FD and its timing), real-time timing and jitter, ARXML and multiplexed signals, pixel-level visual regression, user interaction timing (drag and drop, typing). Manual GUI checks remain listed in USER_GUIDE.md.

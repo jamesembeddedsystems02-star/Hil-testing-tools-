@@ -351,7 +351,27 @@ public sealed class MotionView : UserControl, ISelfCheck
         yield return $"recorded {frames.Count} frames; playback: {mid}";
         ShowFrame(frames.Count-1);
         LoadScenario("Manual follow (default)");
+        SetCamera(3);
         Insert("Car");
+        var parkedCar=entries[^1];
+        Insert("Pedestrian");
+        var parkedPedestrian=entries[^1];
+        double roadCarZ=parkedCar.Pose.OffsetZ-camera.Position.Z;
+        double roadPedestrianZ=parkedPedestrian.Pose.OffsetZ-camera.Position.Z;
+        double parkedCarX=parkedCar.Pose.OffsetX;
+        double parkedPedestrianX=parkedPedestrian.Pose.OffsetX;
+        double initialObserverZ=camera.Position.Z;
+        vm.Bench.Run(1);
+        Refresh();
+        if (Math.Abs(camera.Position.Z-initialObserverZ)<5
+            || Math.Abs(roadCarZ-(parkedCar.Pose.OffsetZ-camera.Position.Z))>1e-7
+            || Math.Abs(roadPedestrianZ-(parkedPedestrian.Pose.OffsetZ-camera.Position.Z))>1e-7
+            || Math.Abs(parkedCarX-parkedCar.Pose.OffsetX)>1e-7
+            || Math.Abs(parkedPedestrianX-parkedPedestrian.Pose.OffsetX)>1e-7)
+            throw new InvalidOperationException("Parked car or pedestrian drifted in the road view, or the ego did not move.");
+        yield return "placed car and pedestrian stayed road-fixed in both axes while the ego moved";
+        RemoveSelected(); // Remove the inspected pedestrian prop. Restore the car selection for conversion.
+        explorer.SelectedIndex=entries.IndexOf(parkedCar);
         int actorBefore=vm.Bench.Scenario.Traffic.Count;
         PromoteSelectedActor();
         if(vm.Bench.Scenario.Traffic.Count!=actorBefore+1 || !vm.Project.Scenarios.Any(v=>v.Name==vm.Bench.Scenario.Name))

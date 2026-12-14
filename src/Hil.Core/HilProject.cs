@@ -127,7 +127,7 @@ public sealed class HilProject
     public HilProject CaptureLiveState(Bench bench)
     {
         var snapshot = (HilProject)MemberwiseClone();
-        snapshot.BusMappings = bench.Bus.Mappings.ToList();
+        snapshot.BusMappings = bench.Bus.ConfiguredMappings();
         snapshot.DbcText = bench.Bus.Database.SourceText;
         snapshot.RestbusEnabled = bench.Bus.Enabled;
         snapshot.Calibration = bench.Model.Parameters;
@@ -135,14 +135,35 @@ public sealed class HilProject
     }
 
     /// <summary>Applies configuration, bus setup, calibration and active scenario to a platform.</summary>
-    public void ApplyTo(Bench bench)
+    public void ApplyTo(Bench bench, bool allowLegacyBusRepair = false)
     {
         var database = DbcDatabase.Parse(DbcText);
         if (BusMappings is null) throw new InvalidDataException("Project is missing its bus mapping list.");
-        var candidateBus = new VirtualCanBus(database, BusMappings);
-        var problems = candidateBus.ValidateMappings(bench.Variables).ToArray();
+        var active = new List<SignalMapping>();
+        var pending = new List<PendingBusMapping>();
+        for (int index = 0; index < BusMappings.Count; index++)
+        {
+            var mapping = BusMappings[index];
+            if (allowLegacyBusRepair && mapping?.Signal is { Length: > 0 } legacy &&
+                !legacy.Contains('/') && database.FindSignal(legacy) is null)
+            {
+                var candidates = database.AllSignals.Where(s => s.Name == legacy)
+                    .Select(VirtualCanBus.SignalKey).Distinct(StringComparer.Ordinal).ToArray();
+                if (candidates.Length > 1)
+                {
+                    // Check non-identity fields independently; candidate conflicts are validated after selection.
+                    var replacement = mapping with { Signal = candidates[0] };
+                    var repairErrors = new VirtualCanBus(database, [replacement]).ValidateMappings(bench.Variables).ToArray();
+                    if (repairErrors.Length > 0) throw new InvalidDataException(string.Join(" ", repairErrors));
+                    pending.Add(new PendingBusMapping(index, mapping, candidates));
+                    continue;
+                }
+            }
+            active.Add(mapping!);
+        }
+        var problems = new VirtualCanBus(database, active).ValidateMappings(bench.Variables).ToArray();
         if (problems.Length > 0) throw new InvalidDataException(string.Join(" ", problems));
-        bench.Bus.Load(database, BusMappings);
+        bench.Bus.Load(database, active, pending);
         bench.Bus.Enabled = RestbusEnabled;
         bench.Model.Parameters = Calibration;
         bench.ApplicationName = Configuration.ApplicationName;

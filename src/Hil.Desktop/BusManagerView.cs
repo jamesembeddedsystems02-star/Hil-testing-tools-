@@ -27,6 +27,8 @@ public sealed class BusManagerView : UserControl, ISelfCheck
     readonly ObservableCollection<MessageRow> messageRows = new();
     readonly TextBlock properties = Ui.Label("Select a signal in the communication matrix.", 12);
     readonly TextBlock busStatus = Ui.Label("", 11.5, color: Ui.Muted);
+    readonly TextBlock mappingRepair = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(6), Foreground = Ui.Fail };
+    readonly TabControl workspaceTabs = new();
     readonly CheckBox restbus = new() { Content = "Restbus simulation", Margin = new Thickness(6, 16, 6, 0), IsChecked = true };
     readonly CheckBox pause = new() { Content = "Pause monitor", Margin = new Thickness(6, 16, 6, 0) };
     readonly DataGridComboBoxColumn variableColumn = new() { Header = "Model variable", Width = new DataGridLength(1.6, DataGridLengthUnitType.Star) };
@@ -64,9 +66,11 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         signalColumn.SelectedItemBinding = new Binding(nameof(MappingRow.Signal));
         variableColumn.SelectedItemBinding = new Binding(nameof(MappingRow.Variable));
         mappings.Columns.Add(signalColumn);
+        mappings.Columns.Add(Ui.TextColumn("Legacy signal / permitted choices", nameof(MappingRow.RepairDetail), 1.8));
         mappings.Columns.Add(new DataGridComboBoxColumn { Header = "Direction", ItemsSource = Enum.GetValues<MappingDirection>(), SelectedItemBinding = new Binding(nameof(MappingRow.Direction)), Width = new DataGridLength(1, DataGridLengthUnitType.Star) });
         mappings.Columns.Add(variableColumn);
         mappings.Columns.Add(Ui.TextColumn("Timeout substitute", nameof(MappingRow.TimeoutSubstitute), 0.8, false));
+        mappings.CanUserDeleteRows = false;
         mappings.ItemsSource = mappingRows;
 
         var grid = new GridView();
@@ -93,15 +97,18 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         messages.ItemsSource = messageRows;
         var manipulationPanel = Ui.Rows(Ui.Pane("Signal manipulation (forced values)", manipulation), Ui.Pane("Message transmission (switch off to simulate loss)", messages), 170);
 
-        var tabs = new TabControl();
-        tabs.Items.Add(new TabItem { Header = "Bus monitor", Content = monitor });
-        tabs.Items.Add(new TabItem { Header = "Signal mapping", Content = mappings });
-        tabs.Items.Add(new TabItem { Header = "Manipulation", Content = manipulationPanel });
+        workspaceTabs.Items.Add(new TabItem { Header = "Bus monitor", Content = monitor });
+        var mappingPanel = new DockPanel();
+        DockPanel.SetDock(mappingRepair, Dock.Top);
+        mappingPanel.Children.Add(mappingRepair);
+        mappingPanel.Children.Add(mappings);
+        workspaceTabs.Items.Add(new TabItem { Header = "Signal mapping", Content = mappingPanel });
+        workspaceTabs.Items.Add(new TabItem { Header = "Manipulation", Content = manipulationPanel });
 
         var right = new StackPanel();
         right.Children.Add(properties);
         right.Children.Add(busStatus);
-        Content = Ui.Workspace(ribbon, Ui.Columns(Ui.Pane("Buses Browser — communication matrix", matrix), Ui.Pane("Bus Configuration · VCAN 1 · 500 kbit/s (virtual)", tabs), Ui.Pane("Properties", new ScrollViewer { Content = right }), 270, 270));
+        Content = Ui.Workspace(ribbon, Ui.Columns(Ui.Pane("Buses Browser — communication matrix", matrix), Ui.Pane("Bus Configuration · VCAN 1 · 500 kbit/s (virtual)", workspaceTabs), Ui.Pane("Properties", new ScrollViewer { Content = right }), 270, 270));
         Loaded += (_, _) => Attach();
     }
 
@@ -121,7 +128,8 @@ public sealed class BusManagerView : UserControl, ISelfCheck
 
     void Load(DbcDatabase db, IEnumerable<SignalMapping> map)
     {
-        vm!.Bench.Bus.Load(db, map);
+        if (vm!.Bench.Bus.RepairMessage is { } repair) throw new InvalidOperationException(repair);
+        vm.Bench.Bus.Load(db, map);
         traceRows.Clear();
         Rebuild();
         foreach (var w in db.Warnings) vm.Log("DBC: " + w);
@@ -141,7 +149,7 @@ public sealed class BusManagerView : UserControl, ISelfCheck
             var ecu = new TreeViewItem { Header = $"ECU {node}{(node == "ACC" ? "  (device under test)" : "  (restbus)")}", IsExpanded = true };
             foreach (var m in bus.Database.Messages.Where(m => m.Sender == node))
             {
-                var msg = new TreeViewItem { Header = $"0x{m.CanId:X3} {m.Name}  [{m.Dlc} B, {(m.CycleTimeMs > 0 ? m.CycleTimeMs + " ms" : "event")}]", IsExpanded = false, Tag = m };
+                var msg = new TreeViewItem { Header = $"0x{m.CanId:X3} {m.Name}  [{m.Dlc} B, {(m.HasCyclicSchedule ? $"{m.CycleTimeMs} ms, start +{m.StartDelayMs} ms" : "not scheduled")}]", IsExpanded = false, Tag = m };
                 foreach (var s in m.Signals) msg.Items.Add(new TreeViewItem { Header = $"{s.Name}  {s.StartBit}|{s.Length}@{(s.Order == ByteOrder.Intel ? "1" : "0")}{(s.Signed ? "-" : "+")}  {s.Unit}", Tag = s });
                 ecu.Items.Add(msg);
             }
@@ -150,7 +158,23 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         matrix.Items.Add(cluster);
         signalColumn.ItemsSource = bus.Database.AllSignals.Select(VirtualCanBus.SignalKey).ToList();
         mappingRows.Clear();
-        foreach (var m in bus.Mappings) mappingRows.Add(new MappingRow { Signal = bus.ResolveSignal(m.Signal) is { } signal ? VirtualCanBus.SignalKey(signal) : m.Signal, Direction = m.Direction, Variable = m.Variable, TimeoutSubstitute = m.TimeoutSubstitute });
+        var pendingByIndex = bus.PendingMappings.ToDictionary(p => p.Index);
+        var configured = bus.ConfiguredMappings();
+        for (int index = 0; index < configured.Count; index++)
+        {
+            var mapping = configured[index];
+            var pending = pendingByIndex.GetValueOrDefault(index);
+            mappingRows.Add(new MappingRow
+            {
+                Signal = bus.ResolveSignal(mapping.Signal) is { } signal ? VirtualCanBus.SignalKey(signal) : "",
+                Direction = mapping.Direction, Variable = mapping.Variable, TimeoutSubstitute = mapping.TimeoutSubstitute,
+                Pending = pending
+            });
+        }
+        mappingRepair.Text = bus.RepairMessage is null ? "" :
+            "Repair mode: choose a qualified signal for each marked row in the Signal column, then use Mapping → Apply mapping. Run and automation are blocked until all are resolved.";
+        mappingRepair.Visibility = bus.RepairMessage is null ? Visibility.Collapsed : Visibility.Visible;
+        if (bus.RepairMessage is not null) workspaceTabs.SelectedIndex = 1;
         manipulationRows.Clear();
         foreach (var s in bus.Database.AllSignals) manipulationRows.Add(new ManipulationRow(s, bus));
         messageRows.Clear();
@@ -221,7 +245,10 @@ public sealed class BusManagerView : UserControl, ISelfCheck
 
     void RemoveMapping()
     {
-        if (mappings.SelectedItem is MappingRow r) mappingRows.Remove(r);
+        if (mappings.SelectedItem is not MappingRow row) return;
+        if (row.Pending is not null)
+            throw new InvalidOperationException("Resolve this legacy row rather than discarding it. Choose a candidate in the Signal column.");
+        mappingRows.Remove(row);
     }
 
     void ApplyMappings()
@@ -229,11 +256,17 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         mappings.CommitEdit(DataGridEditingUnit.Row, true);
         var bus = vm!.Bench.Bus;
         var list = mappingRows.Select(r => new SignalMapping(r.Signal, r.Variable, r.Direction, r.TimeoutSubstitute)).ToList();
-        var probe = new VirtualCanBus(bus.Database, list);
-        var problems = probe.ValidateMappings(vm.Bench.Variables).ToList();
-        if (problems.Count > 0) throw new InvalidOperationException(string.Join(" ", problems));
-        bus.Mappings.Clear(); bus.Mappings.AddRange(list);
+        foreach (var row in mappingRows.Where(r => r.Pending is not null))
+        {
+            var pending = row.Pending!;
+            if (!pending.Candidates.Contains(row.Signal, StringComparer.Ordinal) || row.Direction != pending.Mapping.Direction ||
+                row.Variable != pending.Mapping.Variable || !row.TimeoutSubstitute.Equals(pending.Mapping.TimeoutSubstitute))
+                throw new InvalidOperationException($"For legacy '{pending.Mapping.Signal}', change only Signal to one of: {string.Join(", ", pending.Candidates)}.");
+        }
+        bool repairing = bus.RepairMessage is not null;
+        bus.ApplyRepairedMappings(list, vm.Bench.Variables);
         vm.Project.BusMappings = list;
+        if (repairing) { Rebuild(); vm.Log("Legacy bus mapping repair complete; save the project to keep the replacements."); }
         vm.Log($"Signal mapping applied: {list.Count} mappings.");
     }
 
@@ -283,7 +316,7 @@ public sealed class BusManagerView : UserControl, ISelfCheck
             m.Variable.Equals(Bench.RadarValidityInput, StringComparison.OrdinalIgnoreCase));
         var signal = map is null ? null : bus.ResolveSignal(map.Signal);
         var message = signal is null ? null : bus.Database.FindMessage(signal.Message);
-        if (bus.Enabled && message is { CycleTimeMs: > 0 } && signal is not null && signal.Min <= 0 && signal.Max >= 0)
+        if (bus.Enabled && message is { HasCyclicSchedule: true } && signal is not null && signal.Min <= 0 && signal.Max >= 0)
         {
             string key = VirtualCanBus.SignalKey(signal);
             bool hadOverride = bus.Overrides.TryGetValue(key, out double previousOverride);
@@ -328,6 +361,9 @@ public sealed class BusManagerView : UserControl, ISelfCheck
     sealed class MappingRow
     {
         public string Signal { get; set; } = "";
+        public PendingBusMapping? Pending { get; init; }
+        public string RepairDetail => Pending is { } pending
+            ? $"{pending.Mapping.Signal}: {string.Join(", ", pending.Candidates)}" : "";
         public MappingDirection Direction { get; set; }
         public string Variable { get; set; } = "";
         public double TimeoutSubstitute { get; set; }
@@ -337,7 +373,7 @@ public sealed class BusManagerView : UserControl, ISelfCheck
     {
         public string Time { get; } = Ui.Num(f.Time, "0.000");
         public CanFrame Frame { get; } = f;
-        public string Id { get; } = "0x" + f.DisplayId;
+        public string Id { get; } = f.DisplayId;
         public string Name { get; } = f.Name;
         public string Dir { get; } = f.Direction;
         public string Data { get; } = string.Join(" ", f.Data.Select(b => b.ToString("X2")));

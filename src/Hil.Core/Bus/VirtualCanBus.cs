@@ -15,6 +15,9 @@ public sealed record CanFrame(double Time, uint Id, string Name, byte[] Data, st
     public string DisplayId => CanId.ToString("X", CultureInfo.InvariantCulture) + (Extended ? "x" : "");
 }
 
+/// <summary>A legacy row retained unbound pending an explicit choice.</summary>
+public sealed record PendingBusMapping(int Index, SignalMapping Mapping, IReadOnlyList<string> Candidates);
+
 /// <summary>
 /// Virtual CAN channel with restbus simulation. Every cyclic message is packed from mapped model variables
 /// at its GenMsgCycleTime, written to the trace, and delivered to the receiving ECU (the ACC model):
@@ -30,9 +33,47 @@ public sealed class VirtualCanBus
     readonly Dictionary<uint, long> nextDueMs = new();
     readonly Dictionary<uint, double> lastReceived = new();
     readonly Dictionary<uint, int> aliveCounters = new();
+    readonly HashSet<(string Signal, string Path)> activeTimeouts = new();
+    bool useSampleAliveCounter;
+    static readonly string NormalizedSampleDbc = NormalizeLineEnds(DbcDatabase.SampleDbc);
+    static string NormalizeLineEnds(string text) => text.ReplaceLineEndings("\n").TrimEnd('\n');
 
     public DbcDatabase Database { get; private set; }
     public List<SignalMapping> Mappings { get; } = new();
+    readonly List<PendingBusMapping> pendingMappings = new();
+    public IReadOnlyList<PendingBusMapping> PendingMappings => pendingMappings.AsReadOnly();
+
+    /// <summary>Serialize all rows, including the original unresolved rows at their original positions.</summary>
+    public List<SignalMapping> ConfiguredMappings()
+    {
+        var configured = Mappings.ToList();
+        foreach (var pending in pendingMappings)
+            configured.Insert(Math.Min(pending.Index, configured.Count), pending.Mapping);
+        return configured;
+    }
+
+    public void ApplyRepairedMappings(IEnumerable<SignalMapping> mappings, VariableRegistry variables)
+    {
+        var repaired = mappings.ToList();
+        // Every unresolved row must be explicitly resolved, including rows with identical old values.
+        foreach (var group in pendingMappings.GroupBy(p => p.Mapping))
+        {
+            var original = group.Key;
+            var candidates = group.First().Candidates;
+            bool Matches(SignalMapping m) => m.Direction == original.Direction && m.Variable == original.Variable
+                && m.TimeoutSubstitute.Equals(original.TimeoutSubstitute) && candidates.Contains(m.Signal, StringComparer.Ordinal);
+            if (repaired.Count(Matches) < Mappings.Count(Matches) + group.Count())
+                throw new InvalidOperationException($"Resolve each '{original.Signal}' row to a listed Message/Signal before applying.");
+        }
+        var errors = new VirtualCanBus(Database, repaired).ValidateMappings(variables).ToArray();
+        if (errors.Length > 0) throw new InvalidOperationException(string.Join(" ", errors));
+        Mappings.Clear();
+        Mappings.AddRange(repaired);
+        pendingMappings.Clear();
+    }
+
+    public string? RepairMessage => pendingMappings.Count == 0 ? null
+        : $"Bus mapping repair required: {pendingMappings.Count} ambiguous legacy row(s). Open Bus Manager → Signal mapping.";
     /// <summary>Qualified DBC signal key, or unambiguous legacy name, to forced physical value.</summary>
     public Dictionary<string, double> Overrides { get; } = new();
     /// <summary>Messages (by name) whose transmission is switched off by the user.</summary>
@@ -43,12 +84,15 @@ public sealed class VirtualCanBus
     public string? MappingFault { get; private set; }
     public IReadOnlyCollection<CanFrame> Trace => trace;
     public event Action<CanFrame>? FrameTransmitted;
+    /// <summary>A changed decoded input, timeout entry, or resumed reception at the model update boundary.</summary>
+    public event Action<string, string, double>? InputApplied;
 
     public VirtualCanBus() : this(DbcDatabase.Parse(DbcDatabase.SampleDbc), DefaultMappings()) { }
 
     public VirtualCanBus(DbcDatabase database, IEnumerable<SignalMapping> mappings)
     {
         Database = database;
+        useSampleAliveCounter = NormalizeLineEnds(database.SourceText) == NormalizedSampleDbc;
         Mappings.AddRange(mappings);
     }
 
@@ -65,9 +109,12 @@ public sealed class VirtualCanBus
         new("ACC_AebActive", "ACC/AebActive", MappingDirection.ModelToBus),
     };
 
-    public void Load(DbcDatabase database, IEnumerable<SignalMapping> mappings)
+    public void Load(DbcDatabase database, IEnumerable<SignalMapping> mappings, IEnumerable<PendingBusMapping>? pending = null)
     {
         Database = database;
+        useSampleAliveCounter = NormalizeLineEnds(database.SourceText) == NormalizedSampleDbc;
+        pendingMappings.Clear();
+        if (pending is not null) pendingMappings.AddRange(pending);
         Mappings.Clear();
         Mappings.AddRange(mappings);
         Overrides.Clear();
@@ -78,6 +125,7 @@ public sealed class VirtualCanBus
     public void Reset()
     {
         ClearTrace(); nextDueMs.Clear(); lastReceived.Clear(); aliveCounters.Clear(); FrameCount = 0;
+        activeTimeouts.Clear();
         MappingFault = null;
     }
 
@@ -106,6 +154,7 @@ public sealed class VirtualCanBus
     public IEnumerable<string> ValidateMappings(VariableRegistry variables)
     {
         ArgumentNullException.ThrowIfNull(variables);
+        if (RepairMessage is { } repair) yield return repair;
         var transmitRows = new Dictionary<string, int>(StringComparer.Ordinal);
         var receiveRows = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         int row = 0;
@@ -173,11 +222,12 @@ public sealed class VirtualCanBus
         for (int index = 0; index < Database.Messages.Count; index++)
         {
             var msg = Database.Messages[index];
+            if (!msg.HasCyclicSchedule) continue;
             int cycle = msg.CycleTimeMs;
-            if (cycle <= 0) continue;
+            long delay = msg.StartDelayMs;
             // Skip periods during a pause or clock jump. Disabled messages also advance
             // their schedules rather than emit a backlog when subsequently re-enabled.
-            long first = Math.Max(0, (long)Math.Ceiling((startMs - epsilonMs) / cycle)) * cycle;
+            long first = delay + Math.Max(0, (long)Math.Ceiling((startMs - delay - epsilonMs) / cycle)) * cycle;
             long due = Math.Max(nextDueMs.GetValueOrDefault(msg.Id), first);
             bool emit = !DisabledMessages.Contains(msg.Name) && !(suppressed?.Contains(msg.Name) ?? false);
             while (windowSeconds > 0 ? due < endMs - epsilonMs : due <= startMs + epsilonMs)
@@ -220,7 +270,13 @@ public sealed class VirtualCanBus
                     if (variables.TryGet(map.Variable, out var target) && target.Writable)
                     {
                         double physical = CanCodec.Decode(data, signal);
-                        if (double.IsFinite(physical)) target.Write(Math.Clamp(physical, target.Min, target.Max));
+                        if (!double.IsFinite(physical)) continue;
+                        double previous = target.Read();
+                        target.Write(Math.Clamp(physical, target.Min, target.Max));
+                        double applied = target.Read();
+                        bool recovered = activeTimeouts.Remove((SignalKey(signal), target.Path));
+                        if (recovered || applied != previous)
+                            InputApplied?.Invoke(recovered ? "CanRxRecovered" : "CanRxApplied", target.Path, applied);
                     }
         }
 
@@ -230,7 +286,14 @@ public sealed class VirtualCanBus
         {
             var (map, signal) = entry;
             if (!IsTimedOut(signal!.Message, observed) || !variables.TryGet(map.Variable, out var target)) continue;
-            if (CanWrite(target, map.TimeoutSubstitute)) target.Write(map.TimeoutSubstitute);
+            if (CanWrite(target, map.TimeoutSubstitute))
+            {
+                double previous = target.Read();
+                target.Write(map.TimeoutSubstitute);
+                double applied = target.Read();
+                if (activeTimeouts.Add((SignalKey(signal), target.Path)) || applied != previous)
+                    InputApplied?.Invoke("CanRxTimeout", target.Path, applied);
+            }
             else MappingFault ??= $"Invalid timeout substitute for '{map.Variable}'; no value written.";
         }
     }
@@ -238,14 +301,15 @@ public sealed class VirtualCanBus
     // The canned demonstration has a counter on one known signal only.
     // Arbitrary imported matrices do not get a counter merely because of their names.
     bool UseBuiltInAliveCounter(DbcSignal signal) =>
-        Database.SourceText == DbcDatabase.SampleDbc && SignalKey(signal) == "RDR_Object/RDR_AliveCounter";
+        useSampleAliveCounter && SignalKey(signal) == "RDR_Object/RDR_AliveCounter";
 
     public bool IsTimedOut(string messageName, double t)
     {
         var msg = Database.FindMessage(messageName);
-        if (msg is null || msg.CycleTimeMs <= 0) return false;
-        double timeout = 3 * msg.CycleTimeMs / 1000.0;
-        return !lastReceived.TryGetValue(msg.Id, out var last) ? t >= timeout : t - last > timeout + 1e-9;
+        if (msg is not { HasCyclicSchedule: true }) return false;
+        double timeout = 3.0 * msg.CycleTimeMs / 1000.0;
+        return !lastReceived.TryGetValue(msg.Id, out var last)
+            ? t >= msg.StartDelayMs / 1000.0 + timeout - 1e-9 : t - last > timeout + 1e-9;
     }
 
     void Add(CanFrame frame)

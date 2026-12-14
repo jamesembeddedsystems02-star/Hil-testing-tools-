@@ -39,6 +39,39 @@ public static partial class VirtualTestSuite
                     && Math.Abs(e.VirtualTime - (i + 1) * Simulation.StepSeconds) < 1e-8).All(x => x);
             return (ok, $"events={events.Count}; virtual time={F(b.Time)}");
         });
+        Test("INT-003", "Bus timeouts, recovered input and fresh changes are journaled without flooding", () =>
+        {
+            var b = new Bench();
+            b.Run(0.1);
+            b.Bus.Overrides["RDR_ObjValid"] = 0;
+            b.Run(0.1);
+            b.Bus.Overrides.Clear();
+            b.Bus.DisabledMessages.Add("RDR_Object");
+            b.Run(0.2);
+            b.Bus.DisabledMessages.Clear();
+            b.Run(0.1);
+            var changed = b.Events.Entries.Where(e => e.Source == "VirtualCanBus").ToArray();
+            var expected = new[] { "CanRxApplied", "CanRxTimeout", "CanRxRecovered" };
+            bool ok = changed.Select(e => e.Kind).SequenceEqual(expected) &&
+                changed.All(e => e.Path == Bench.RadarValidityInput) &&
+                changed.Select(e => e.Value).SequenceEqual(new double?[] { 0, 0, 1 });
+            return (ok, string.Join(", ", changed.Select(e => $"{e.Kind}@{F(e.VirtualTime)}:{e.Value}")));
+        });
+        Test("FIX-020-COUNTER", "Sample alive counter survives CRLF, but is not applied to custom DBCs", () =>
+        {
+            int[] Counter(string dbc)
+            {
+                var b = new Bench();
+                b.Bus.Load(DbcDatabase.Parse(dbc), VirtualCanBus.DefaultMappings());
+                b.Run(0.08);
+                return b.Bus.Trace.Where(x => x.Name == "RDR_Object").Select(f => f.Data[7] & 0xF).ToArray();
+            }
+            var original = Counter(DbcDatabase.SampleDbc);
+            var windows = Counter(DbcDatabase.SampleDbc.ReplaceLineEndings("\r\n") + "\r\n");
+            var custom = Counter(DbcDatabase.SampleDbc.Replace(" RADAR", " RADAR_ALT"));
+            return (original.SequenceEqual(new[] { 0, 1, 2, 3 }) && windows.SequenceEqual(original) &&
+                custom.SequenceEqual(new[] { 0, 0, 0, 0 }), $"CRLF={string.Join(',', windows)}; custom={string.Join(',', custom)}");
+        });
         Test("INT-005", "Reset and replay produce identical virtual event history", () =>
         {
             var b = new Bench(); b.Run(2);

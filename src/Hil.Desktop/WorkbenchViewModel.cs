@@ -83,6 +83,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         {
             if (!timer.IsEnabled)
             {
+                if (Bench.Bus.RepairMessage is { } repair) throw new InvalidOperationException(repair);
                 if (Bench.Bus.Enabled)
                 {
                     var mappingProblems = Bench.Bus.ValidateMappings(Bench.Variables).ToArray();
@@ -128,15 +129,29 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
                     if (journalWasComplete && Bench.Events.DroppedCount > 0)
                         Log("Virtual event journal reached its retention limit; older events are being dropped.");
                 }
+                RefreshAll();
+                Ticked?.Invoke();
             }
-            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            catch (Exception ex) when (ex is not (OutOfMemoryException or AccessViolationException))
             {
+                // This boundary owns the virtual clock: on a failed model or view update,
+                // stop immediately rather than keep running against a partially updated UI.
                 timer.Stop();
-                if (Bench.Recorder.IsRecording) Bench.Recorder.Stop();
-                Log($"Platform stopped at t = {VirtualTime:F2} s: {ex.Message}");
+                runClock.Stop();
+                Trace.TraceError("Virtual platform tick failed: {0}", ex);
+                try
+                {
+                    if (Bench.Recorder.IsRecording) Bench.Recorder.Stop();
+                    Log($"Platform stopped at t = {VirtualTime:F2} s: {ex.Message}");
+                    Notify(nameof(RunState));
+                    Notify(nameof(IsRunning));
+                    Notify(nameof(RecorderState));
+                }
+                catch (Exception reportingError) when (reportingError is not (OutOfMemoryException or AccessViolationException))
+                {
+                    Trace.TraceError("Virtual platform stop notification failed: {0}", reportingError);
+                }
             }
-            RefreshAll();
-            Ticked?.Invoke();
         };
         Log("Workbench started. Virtual platform only — no physical I/O.");
         Log($"Application {Bench.ApplicationName} loaded; scenario '{Bench.Scenario.Name}'.");
@@ -189,7 +204,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
     public void ApplyProject(HilProject project, string? path)
     {
         timer.Stop();
-        project.ApplyTo(Bench);
+        project.ApplyTo(Bench, allowLegacyBusRepair: true);
         Project = project;
         ProjectPath = path;
         savedProjectState = Project.CaptureLiveState(Bench).ToJson();
@@ -197,6 +212,12 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         TestResult = "Not run";
         Notify(nameof(TestResult));
         Log(path is null ? $"New project '{project.Name}' created." : $"Project opened: {path}");
+        if (Bench.Bus.RepairMessage is { } repair)
+        {
+            Log(repair);
+            foreach (var pending in Bench.Bus.PendingMappings)
+                Log($"Mapping #{pending.Index + 1}: '{pending.Mapping.Signal}' → '{pending.Mapping.Variable}'. Choose {string.Join(" or ", pending.Candidates)}.");
+        }
         RefreshAll();
         ProjectLoaded?.Invoke();
         PlatformReset?.Invoke();
@@ -225,7 +246,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         if (new FileInfo(d.FileName).Length > 20_000_000) throw new InvalidDataException("Project file too large.");
         var project = HilProject.FromJson(File.ReadAllText(d.FileName));
         // Check the incoming project before prompting or changing the live bench.
-        project.ApplyTo(new Bench());
+        project.ApplyTo(new Bench(), allowLegacyBusRepair: true);
         if (ConfirmProjectChange()) ApplyProject(project, d.FileName);
     }
 

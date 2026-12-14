@@ -33,6 +33,24 @@ public static partial class VirtualTestSuite
                 && Reject(Enumerable.Range(0, 33).Select(i => new VirtualTaskDefinition($"T{i}", 10, 0)).ToList()),
                 "100 releases at 10 ms; 10 offset releases starting at 5 ms; fixed plant cadence and reset unchanged.");
         });
+        Test("CFG-PROJECT-001", "Blank project, virtual board selection, editable routes and multiple application persistence", () =>
+        {
+            var project = HilProject.Blank("Blank BMS lab"); var b = new Bench(); project.ApplyTo(b);
+            var app = project.Configuration;
+            bool blank = app.Functions.Count == 0 && app.Devices.Count == 0 && app.Ports.Count == 0 && app.InstalledBoards.Count == 0 && project.Sequences.Count == 0;
+            app.PutDevice(null, "BMS", ["Supply", "Ground"]);
+            app.PutPort(null, new ModelPort { Name = "SupplyIn", Direction = "In", Variable = "Vehicle/Input/SupplyVoltage", Unit = "V" }, b.Variables);
+            app.Functions.Add(new FunctionBlock { Name = "Supply source", Type = "Voltage In", Direction = "In", Resource = "AI 1", DevicePin = "BMS/Supply", ModelPort = "SupplyIn" });
+            bool blocked = !b.LoadApplication(app).Success;
+            app.InstalledBoards.Add("Analog input");
+            app.PutDevice(app.Devices[0], "Battery ECU", ["Supply", "Ground"]);
+            bool built = b.LoadApplication(app).Success && b.IoRack.ConnectedChannelCount == 1 && app.Functions[0].DevicePin == "Battery ECU/Supply";
+            var second = SignalChainProject.Blank("Second"); project.AddApplication(second); project.SelectApplication(second);
+            var reopened = HilProject.FromJson(project.ToJson()); var old = reopened.AdditionalApplications.Single(); reopened.SelectApplication(old);
+            var newBench = new Bench(); reopened.ApplyTo(newBench);
+            bool roundTrip = reopened.Configuration.ModelName == app.ModelName && newBench.LoadApplication(reopened.Configuration).Success && newBench.IoRack.ConnectedChannelCount == 1;
+            return (blank && blocked && built && roundTrip, $"blank={blank}; missing board blocked={blocked}; built={built}; multiple app round trip={roundTrip}");
+        });
         Test("SIM-001","Fixed virtual time",()=>{
             var s=new Simulation(); for(int i=0;i<500;i++)s.Step();
             return (Math.Abs(s.Current.Time-10)<1e-8,$"time={s.Current.Time:F6} s"); });

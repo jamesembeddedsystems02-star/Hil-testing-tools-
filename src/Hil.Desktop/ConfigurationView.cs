@@ -60,6 +60,12 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
                     Ui.Command("Build real-time application", Glyph.Build, Build, "Generate the virtual real-time application (blocked by errors)"),
                     Ui.Command("Save .rta description", Glyph.Save, SaveDescription))
             }),
+            ("Project Manager", new[]
+            {
+                Ui.Group("Applications", Ui.Command("New application", Glyph.New, NewApplication), Ui.Command("Select application", Glyph.Open, SelectApplication), Ui.Command("Rename application", Glyph.Settings, RenameApplication), Ui.Command("Remove inactive", Glyph.Delete, RemoveApplication)),
+                Ui.Group("Topology", Ui.Command("Add device", Glyph.Add, () => EditDevice(null)), Ui.Command("Edit device", Glyph.Settings, () => EditDevice(SelectedDevice())), Ui.Command("Remove device", Glyph.Delete, RemoveDevice), Ui.Command("Virtual boards", Glyph.Network, EditBoards)),
+                Ui.Group("Model", Ui.Command("Model name", Glyph.Settings, EditModelName), Ui.Command("Add port", Glyph.Add, AddPort), Ui.Command("Edit port", Glyph.Settings, () => EditPort(SelectedPort())), Ui.Command("Remove port", Glyph.Delete, RemovePort))
+            }),
             ("Signal Chain", new[]
             {
                 Ui.Group("Function blocks",
@@ -164,7 +170,7 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
 
         var diagramScroll = new ScrollViewer { Content = diagram, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var centre = Ui.Rows(Ui.Pane("Signal chain — global working view", diagramScroll, summary), Ui.Pane("Function blocks (model–function mapping, hardware resources)", functions), 230);
-        propType.SelectionChanged += (_, _) => propResource.ItemsSource = SignalChainProject.Resources(propType.SelectedItem as string ?? "");
+        propType.SelectionChanged += (_, _) => propResource.ItemsSource = vm is null ? Array.Empty<string>() : Chain.AvailableResources(propType.SelectedItem as string ?? "");
         propertyPanel.Children.Add(Ui.Form(("Name", propName), ("Function type", propType), ("Direction", propDirection),
             ("Hardware resource", propResource), ("External device pin", propPin), ("Model port", propPort)));
         propertyPanel.Children.Add(Ui.Small("Apply properties", ApplyProperties));
@@ -253,28 +259,47 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
     {
         tree.Items.Clear();
         var app = Node($"Application: {Chain.ApplicationName}", true);
+        app.Tag = Chain;
         var devices = Node("External device topology", true);
         foreach (var d in Chain.Devices)
         {
-            var n = Node(d.Name, false);
+            var n = Node(d.Name, false); n.Tag = d;
+            n.ContextMenu = Menu(("Edit device and pins", () => EditDevice(d)), ("Remove device", () => { EnsureEdit(); Chain.RemoveDevice(d); Rebuild(); }));
             foreach (var p in d.Pins) n.Items.Add(Node(p, false));
             devices.Items.Add(n);
         }
-        var hardware = Node("Hardware topology: " + Chain.Platform, true);
+        devices.ContextMenu = Menu(("Add external device", () => EditDevice(null)));
+        var hardware = Node("Hardware topology: virtual SCALEXIO-style rack", true);
+        hardware.ContextMenu = Menu(("Configure virtual boards", EditBoards));
         foreach (var type in FunctionBlock.Types)
         {
-            var n = Node(type, false);
-            foreach (var r in SignalChainProject.Resources(type))
+            var n = Node(type + (Chain.InstalledBoards.Contains(SignalChainProject.BoardFor(type)) ? "" : " (not installed)"), false);
+            foreach (var r in Chain.AvailableResources(type))
             {
                 var user = Chain.Functions.FirstOrDefault(f => f.Resource == r && f.Type == type);
                 n.Items.Add(Node(user is null ? r : $"{r}  ← {user.Name}", false));
             }
             hardware.Items.Add(n);
         }
-        var model = Node("Model topology: ACC_Model", true);
-        foreach (var p in Chain.Ports) model.Items.Add(Node($"{(p.Direction == "In" ? "▶" : "◀")} {p.Name} ({p.DataType}{(p.Unit.Length > 0 ? ", " + p.Unit : "")}) → {p.Variable}", false));
+        var model = Node("Model topology: " + Chain.ModelName, true);
+        model.ContextMenu = Menu(("Add model port", AddPort), ("Rename model", EditModelName));
+        foreach (var p in Chain.Ports)
+        {
+            var node = Node($"{(p.Direction == "In" ? "▶" : "◀")} {p.Name} ({p.DataType}) → {p.Variable}", false); node.Tag = p;
+            node.ContextMenu = Menu(("Edit port", () => EditPort(p)), ("Remove port", () => { EnsureEdit(); Chain.RemovePort(p); Rebuild(); }));
+            model.Items.Add(node);
+        }
         app.Items.Add(devices); app.Items.Add(hardware); app.Items.Add(model);
+        app.ContextMenu = Menu(("Rename application", RenameApplication), ("New application", NewApplication));
         tree.Items.Add(app);
+        var others = Node("Other project applications", false);
+        foreach (var other in vm!.Project.AdditionalApplications)
+        {
+            var n = Node(other.ApplicationName, false); n.Tag = other;
+            n.ContextMenu = Menu(("Activate", () => Activate(other)), ("Remove", () => { EnsureEdit(); vm.Project.RemoveInactiveApplication(other); Rebuild(); }));
+            others.Items.Add(n);
+        }
+        tree.Items.Add(others);
     }
 
     static TreeViewItem Node(string text, bool expanded) => new() { Header = text, IsExpanded = expanded };
@@ -339,7 +364,7 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         propPin.ItemsSource = Chain.Devices.SelectMany(d => d.Pins.Select(p => $"{d.Name}/{p}")).ToList();
         propPort.ItemsSource = Chain.Ports.Select(p => p.Name).ToList();
         propName.Text = f.Name; propType.SelectedItem = f.Type; propDirection.SelectedItem = f.Direction;
-        propResource.ItemsSource = SignalChainProject.Resources(f.Type);
+        propResource.ItemsSource = Chain.AvailableResources(f.Type);
         propResource.SelectedItem = f.Resource; propPin.SelectedItem = f.DevicePin; propPort.SelectedItem = f.ModelPort;
         Draw(Chain.Validate(vm.Bench.Variables));
     }
@@ -359,7 +384,9 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
 
     void AddFunction()
     {
+        EnsureEdit();
         int n = Chain.Functions.Count + 1;
+        while (Chain.Functions.Any(f => f.Name == $"Function {n}")) n++;
         Chain.Functions.Add(new FunctionBlock { Name = $"Function {n}", Type = "Digital In", Direction = "In" });
         Rebuild();
         vm!.Log($"Function block 'Function {n}' added — assign a resource, device pin and model port.");
@@ -373,15 +400,114 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         vm!.Log($"Function block '{f.Name}' removed.");
     }
 
-    void AddPort()
+    void EnsureEdit()
     {
-        var used = Chain.Ports.Select(p => p.Variable).ToHashSet();
-        var candidate = vm!.Bench.Variables.All.FirstOrDefault(v => v.Kind == VariableKind.Measurement && !used.Contains(v.Path) && v.Group is "Plant" or "ACC" or "Sensor/Radar");
-        if (candidate is null) { vm.Log("All model outputs already have a port."); return; }
-        Chain.Ports.Add(new ModelPort { Name = candidate.Name + "_Out", Direction = "Out", DataType = candidate.Unit == "-" ? "bool" : "double", Unit = candidate.Unit == "-" ? "" : candidate.Unit, Variable = candidate.Path });
-        Rebuild();
-        vm.Log($"Model port '{candidate.Name}_Out' added for {candidate.Path}.");
+        vm!.RequireNoLiveAutomation();
+        if (vm.IsRunning || vm.Bench.Recorder.IsRecording) throw new InvalidOperationException("Stop the platform and recorder before editing topology.");
     }
+
+    ContextMenu Menu(params (string Text, Action Run)[] items)
+    {
+        var menu = new ContextMenu();
+        foreach (var item in items) { var entry = new MenuItem { Header = item.Text }; entry.Click += (_, _) => Ui.Safe(item.Run); menu.Items.Add(entry); }
+        return menu;
+    }
+
+    void EditDialog(string title, UIElement form, Action apply)
+    {
+        var panel = new StackPanel { Margin = new Thickness(12) }; panel.Children.Add(form);
+        var error = new TextBlock { Foreground = Ui.Fail, TextWrapping = TextWrapping.Wrap };
+        panel.Children.Add(error);
+        var dialog = new Window { Title = title, Width = 570, SizeToContent = SizeToContent.Height, Content = panel, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+        if (Window.GetWindow(this) is { } owner) dialog.Owner = owner;
+        panel.Children.Add(Ui.Small("Apply", () => { try { apply(); dialog.DialogResult = true; } catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { error.Text = ex.Message; } }));
+        dialog.ShowDialog();
+    }
+
+    void NewApplication()
+    {
+        EnsureEdit();
+        var name = new TextBox { Text = "Application_" + (vm!.Project.AdditionalApplications.Count + 2) };
+        var template = new ComboBox { ItemsSource = new[] { "Blank", "Copy active configuration" }, SelectedIndex = 0 };
+        EditDialog("New application", Ui.Form(("Name", name), ("Template", template)), () =>
+        {
+            var app = template.SelectedIndex == 0 ? SignalChainProject.Blank(name.Text) : SignalChainProject.FromJson(Chain.ToJson());
+            app.ApplicationName = SignalChainProject.RequireName(name.Text);
+            vm.Project.AddApplication(app); Activate(app);
+        });
+    }
+
+    void Activate(SignalChainProject app) { EnsureEdit(); vm!.SelectApplication(app); LoadTaskEditor(); Rebuild(); }
+    void SelectApplication()
+    {
+        EnsureEdit();
+        var options = vm!.Project.Applications.ToArray();
+        var choice = new ComboBox { ItemsSource = options, DisplayMemberPath = nameof(SignalChainProject.ApplicationName), SelectedItem = Chain };
+        EditDialog("Select application", Ui.Form(("Application", choice)), () => Activate((SignalChainProject)choice.SelectedItem));
+    }
+    void RenameApplication()
+    {
+        EnsureEdit();
+        var name = new TextBox { Text = Chain.ApplicationName };
+        EditDialog("Rename active application", Ui.Form(("Name", name)), () =>
+        {
+            string n = SignalChainProject.RequireName(name.Text);
+            if (vm!.Project.AdditionalApplications.Any(a => a.ApplicationName.Equals(n, StringComparison.OrdinalIgnoreCase))) throw new ArgumentException("Name already exists.");
+            Chain.ApplicationName = n; Rebuild();
+        });
+    }
+    void RemoveApplication()
+    {
+        EnsureEdit();
+        var choice = new ComboBox { ItemsSource = vm!.Project.AdditionalApplications.ToArray(), DisplayMemberPath = nameof(SignalChainProject.ApplicationName), SelectedIndex = 0 };
+        EditDialog("Remove inactive application", Ui.Form(("Application", choice)), () =>
+        {
+            if (choice.SelectedItem is not SignalChainProject app) throw new ArgumentException("Select an inactive application.");
+            vm.Project.RemoveInactiveApplication(app); Rebuild();
+        });
+    }
+    ExternalDevice SelectedDevice() => (tree.SelectedItem as TreeViewItem)?.Tag as ExternalDevice ?? throw new ArgumentException("Select an external device in Project Manager.");
+    ModelPort SelectedPort() => (tree.SelectedItem as TreeViewItem)?.Tag as ModelPort ?? throw new ArgumentException("Select a model port in Project Manager.");
+    void EditDevice(ExternalDevice? device)
+    {
+        EnsureEdit();
+        var name = new TextBox { Text = device?.Name ?? "ECU" };
+        var pins = new TextBox { Text = device is null ? "Signal, Ground" : string.Join(", ", device.Pins), TextWrapping = TextWrapping.Wrap };
+        EditDialog("External device / connector pins", Ui.Form(("Device name", name), ("Pins (comma-separated)", pins)), () =>
+        { Chain.PutDevice(device, name.Text, pins.Text.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)); Rebuild(); });
+    }
+    void RemoveDevice() { EnsureEdit(); Chain.RemoveDevice(SelectedDevice()); Rebuild(); }
+    void EditBoards()
+    {
+        EnsureEdit();
+        var panel = new StackPanel();
+        panel.Children.Add(new TextBlock { Text = "Select installed virtual board groups. No physical SCALEXIO hardware is connected.", TextWrapping = TextWrapping.Wrap });
+        var choices = SignalChainProject.BoardTypes.Select(t => new CheckBox { Content = t, IsChecked = Chain.InstalledBoards.Contains(t), Margin = new Thickness(4) }).ToArray();
+        foreach (var choice in choices) panel.Children.Add(choice);
+        EditDialog("Virtual hardware topology", panel, () => { Chain.InstalledBoards = choices.Where(x => x.IsChecked == true).Select(x => (string)x.Content).ToList(); Rebuild(); });
+    }
+    void EditModelName()
+    {
+        EnsureEdit();
+        var name = new TextBox { Text = Chain.ModelName };
+        EditDialog("Model interface name", Ui.Form(("Model", name)), () => { Chain.ModelName = SignalChainProject.RequireName(name.Text); Rebuild(); });
+    }
+    void AddPort() => EditPort(null);
+    void EditPort(ModelPort? port)
+    {
+        EnsureEdit();
+        var name = new TextBox { Text = port?.Name ?? "Port_" + (Chain.Ports.Count + 1) };
+        var direction = new ComboBox { ItemsSource = new[] { "In", "Out" }, SelectedItem = port?.Direction ?? "Out" };
+        var type = new ComboBox { ItemsSource = new[] { "double", "bool" }, SelectedItem = port?.DataType ?? "double" };
+        var variable = new ComboBox { IsEditable = true, ItemsSource = vm!.Bench.Variables.All.Select(v => v.Path).ToList(), Text = port?.Variable ?? "Plant/EgoSpeed" };
+        EditDialog("Model port", Ui.Form(("Name", name), ("Direction", direction), ("Data type", type), ("Platform variable", variable)), () =>
+        {
+            string path = variable.Text.Trim();
+            if (!vm.Bench.Variables.TryGet(path, out var v)) throw new ArgumentException("Unknown platform variable.");
+            Chain.PutPort(port, new ModelPort { Name = name.Text, Direction = (string)direction.SelectedItem, DataType = (string)type.SelectedItem, Variable = v.Path, Unit = v.Unit }, vm.Bench.Variables); Rebuild();
+        });
+    }
+    void RemovePort() { EnsureEdit(); Chain.RemovePort(SelectedPort()); Rebuild(); }
 
     void LoadTimingExample(bool overload)
     {

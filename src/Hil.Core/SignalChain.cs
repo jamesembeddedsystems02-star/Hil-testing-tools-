@@ -54,6 +54,68 @@ public sealed class SignalChainProject
     public List<FunctionBlock> Functions { get; set; } = new();
     public List<VirtualTaskDefinition> ObserverTasks { get; set; } = new();
     public List<ModelPort> Ports { get; set; } = new();
+    // One software rack; board groups enable the corresponding fixed virtual resources.
+    public static readonly string[] BoardTypes = ["CAN", "Analog input", "Analog output", "Digital input", "Digital output", "PWM output"];
+    public List<string> InstalledBoards { get; set; } = BoardTypes.ToList();
+    public string ModelName { get; set; } = "ACC_Model";
+    public bool StrictCanOutputRoutes { get; set; }
+    public static string BoardFor(string functionType) => functionType switch
+    {
+        "CAN" => "CAN", "Voltage In" => "Analog input", "Voltage Out" => "Analog output",
+        "Digital In" => "Digital input", "Digital Out" => "Digital output", "PWM Out" => "PWM output", _ => ""
+    };
+    public IReadOnlyList<string> AvailableResources(string type) => InstalledBoards.Contains(BoardFor(type)) ? Resources(type) : Array.Empty<string>();
+    public static SignalChainProject Blank(string name) => new()
+    {
+        ApplicationName = RequireName(name), ModelName = "Virtual_Model",
+        Platform = "Virtual SCALEXIO-style rack (software only)", InstalledBoards = [], StrictCanOutputRoutes = true
+    };
+    public static string RequireName(string value)
+    {
+        value = value?.Trim() ?? "";
+        if (value.Length is < 1 or > 80 || value.Contains('/') || value.Any(char.IsControl))
+            throw new ArgumentException("Enter a printable name of 1–80 characters without a slash.");
+        return value;
+    }
+    public void PutDevice(ExternalDevice? old, string name, IEnumerable<string> pins)
+    {
+        name = RequireName(name);
+        var list = pins.Select(RequireName).ToList();
+        if (list.Count == 0 || list.Distinct(StringComparer.OrdinalIgnoreCase).Count() != list.Count ||
+            Devices.Any(d => d != old && d.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
+            throw new ArgumentException("Device names and pins must be unique, with at least one pin.");
+        if (old is null) { Devices.Add(new() { Name = name, Pins = list }); return; }
+        if (!Devices.Contains(old)) throw new ArgumentException("Device is not part of this application.");
+        string prefix = old.Name + "/";
+        foreach (var f in Functions.Where(f => f.DevicePin.StartsWith(prefix, StringComparison.Ordinal)))
+        {
+            string pin = f.DevicePin[prefix.Length..];
+            f.DevicePin = list.Contains(pin) ? name + "/" + pin : "";
+        }
+        old.Name = name; old.Pins = list;
+    }
+    public void RemoveDevice(ExternalDevice device)
+    {
+        foreach (var f in Functions.Where(f => f.DevicePin.StartsWith(device.Name + "/", StringComparison.Ordinal))) f.DevicePin = "";
+        Devices.Remove(device);
+    }
+    public void PutPort(ModelPort? old, ModelPort next, VariableRegistry registry)
+    {
+        next.Name = RequireName(next.Name);
+        if (next.Direction is not ("In" or "Out") || next.DataType is not ("double" or "bool") ||
+            !registry.TryGet(next.Variable, out var v) || (next.Direction == "In" && !v.Writable) ||
+            Ports.Any(p => p != old && p.Name.Equals(next.Name, StringComparison.OrdinalIgnoreCase)))
+            throw new ArgumentException("Select a unique port name, valid direction/type and compatible platform variable.");
+        if (old is null) { Ports.Add(next); return; }
+        int i = Ports.IndexOf(old); if (i < 0) throw new ArgumentException("Port is not in this application.");
+        foreach (var f in Functions.Where(f => f.ModelPort == old.Name)) f.ModelPort = next.Name;
+        Ports[i] = next;
+    }
+    public void RemovePort(ModelPort port)
+    {
+        foreach (var f in Functions.Where(f => f.ModelPort == port.Name)) f.ModelPort = "";
+        Ports.Remove(port);
+    }
 
     public static IReadOnlyList<string> Resources(string type) => type switch
     {
@@ -96,6 +158,9 @@ public sealed class SignalChainProject
     public List<Conflict> Validate(VariableRegistry? variables = null)
     {
         var c = new List<Conflict>();
+        if (string.IsNullOrWhiteSpace(ApplicationName) || string.IsNullOrWhiteSpace(ModelName)) c.Add(new("Error", "Application", "Application and model names are required."));
+        if (InstalledBoards is null || InstalledBoards.Any(b => !BoardTypes.Contains(b)) || InstalledBoards.Distinct().Count() != InstalledBoards.Count)
+            c.Add(new("Error", "Hardware topology", "Invalid or duplicate virtual board group."));
         var pins = Devices.SelectMany(d => d.Pins.Select(p => $"{d.Name}/{p}")).ToHashSet(StringComparer.Ordinal);
         foreach (var dup in Devices.GroupBy(d => d.Name).Where(g => g.Count() > 1)) c.Add(new("Error", dup.Key, "Duplicate external device name."));
         foreach (var dup in Functions.GroupBy(f => f.Name).Where(g => g.Count() > 1)) c.Add(new("Error", dup.Key, "Duplicate function block name."));
@@ -108,7 +173,7 @@ public sealed class SignalChainProject
             if (f.Type is "Voltage In" or "Digital In" && f.Direction != "In") c.Add(new("Error", f.Name, $"{f.Type} can only provide model inputs."));
             if (f.Type is "Voltage Out" or "Digital Out" or "PWM Out" && f.Direction != "Out") c.Add(new("Error", f.Name, $"{f.Type} can only drive outputs."));
             if (string.IsNullOrWhiteSpace(f.Resource)) c.Add(new("Error", f.Name, "No hardware resource assigned."));
-            else if (!Resources(f.Type).Contains(f.Resource)) c.Add(new("Error", f.Name, $"Resource '{f.Resource}' is not available for {f.Type}."));
+            else if (InstalledBoards is null || !AvailableResources(f.Type).Contains(f.Resource)) c.Add(new("Error", f.Name, $"Resource '{f.Resource}' is not available for {f.Type}."));
             if (string.IsNullOrWhiteSpace(f.DevicePin)) c.Add(new("Warning", f.Name, "Not connected to an external device pin."));
             else if (!pins.Contains(f.DevicePin)) c.Add(new("Error", f.Name, $"Device pin '{f.DevicePin}' does not exist."));
             if (string.IsNullOrWhiteSpace(f.ModelPort)) c.Add(new("Warning", f.Name, "Not mapped to a model port."));
@@ -128,10 +193,10 @@ public sealed class SignalChainProject
         }
         foreach (var g in Functions.Where(f => !string.IsNullOrWhiteSpace(f.Resource)).GroupBy(f => f.Resource).Where(g => g.Count() > 1))
             if (!g.All(f => f.Type == "CAN")) c.Add(new("Error", g.Key, $"Hardware resource used by several functions: {string.Join(", ", g.Select(f => f.Name))}."));
-        foreach (var group in Functions.Where(f => f.Direction == "In" && f.Type != "CAN" &&
+        foreach (var group in Functions.Where(f => f.Direction == "In" &&
             !string.IsNullOrWhiteSpace(f.DevicePin)).Select(f => Ports.FirstOrDefault(p => p.Name == f.ModelPort))
             .Where(p => p is not null).GroupBy(p => p!.Variable, StringComparer.OrdinalIgnoreCase))
-            if (group.Count() > 1) c.Add(new("Error", group.Key, "Several virtual I/O inputs drive the same model variable."));
+            if (group.Count() > 1) c.Add(new("Error", group.Key, "Several virtual input routes drive the same model variable."));
         foreach (var p in Ports)
         {
             var drivers = Functions.Where(f => f.ModelPort == p.Name).ToList();
@@ -178,6 +243,8 @@ public sealed class SignalChainProject
         var b = new StringBuilder();
         b.AppendLine($"# {ApplicationName}.rta — virtual real-time application description");
         b.AppendLine($"platform: {Platform}");
+        b.AppendLine($"model: {ModelName}");
+        b.AppendLine("virtual_boards: " + string.Join(", ", InstalledBoards));
         b.AppendLine("virtual_observer_tasks (no sub-step plant execution):");
         foreach (var task in new VirtualTaskSchedule(ObserverTasks).Summarize(1000))
             b.AppendLine($"  - {task.Name}: period {task.PeriodMs} ms; offset {task.OffsetMs} ms");

@@ -185,7 +185,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         Reset = new ActionCommand(ResetPlatform);
         Test = new ActionCommand(RunRegression);
         Export = new ActionCommand(ExportRegression);
-        NewProject = new ActionCommand(() => { if (ConfirmProjectChange()) ApplyProject(new HilProject(), null); });
+        NewProject = new ActionCommand(NewProjectDialog);
         OpenProject = new ActionCommand(OpenProjectDialog);
         SaveProject = new ActionCommand(() => { if (ProjectPath is null) SaveProjectDialog(); else SaveProjectTo(ProjectPath); });
         SaveProjectAs = new ActionCommand(() => SaveProjectDialog());
@@ -420,6 +420,33 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         ProjectPath = path;
         Log($"Project saved: {path}");
         Notify(nameof(ProjectTitle));
+    }
+
+    void NewProjectDialog()
+    {
+        RequireNoLiveAutomation();
+        var name = new System.Windows.Controls.TextBox { Text = "New HIL project", MinWidth = 240 };
+        var template = new System.Windows.Controls.ComboBox { ItemsSource = new[] { "Blank virtual rack", "ACC training template" }, SelectedIndex = 0 };
+        var panel = new System.Windows.Controls.StackPanel { Margin = new Thickness(12) };
+        panel.Children.Add(Ui.Form(("Project name", name), ("Template", template)));
+        var dialog = new Window { Title = "Create HIL project", Width = 450, SizeToContent = SizeToContent.Height, Content = panel, WindowStartupLocation = WindowStartupLocation.CenterOwner, Owner = Application.Current.MainWindow };
+        HilProject? candidate = null;
+        panel.Children.Add(Ui.Small("Create project", () => { string n = SignalChainProject.RequireName(name.Text); candidate = template.SelectedIndex == 0 ? HilProject.Blank(n) : new HilProject { Name = n }; dialog.DialogResult = true; }));
+        if (dialog.ShowDialog() == true && candidate is not null && ConfirmProjectChange()) ApplyProject(candidate, null);
+    }
+
+    public void SelectApplication(SignalChainProject app)
+    {
+        RequireNoLiveAutomation();
+        if (ReferenceEquals(app, Project.Configuration)) return;
+        timer.Stop(); runClock.Stop();
+        if (Bench.Recorder.IsRecording) Bench.Recorder.Stop();
+        Project.SelectApplication(app);
+        Bench.UnloadApplication(); loadedBuildSnapshot = null; LoadedApplicationBuildSha256 = null;
+        Bench.ApplicationName = app.ApplicationName;
+        Bench.LoadObserverTasks(new VirtualTaskSchedule(app.ObserverTasks)); Bench.Reset();
+        Log($"Selected application {app.ApplicationName}; build and load required.");
+        RefreshAll(); PlatformReset?.Invoke(); Ticked?.Invoke();
     }
 
     void OpenProjectDialog()

@@ -25,6 +25,35 @@ public sealed class HilProject
     public int Version { get; set; } = FormatVersion;
     public string Name { get; set; } = "ACC virtual bench";
     public SignalChainProject Configuration { get; set; } = SignalChainProject.Default();
+    // Inactive application configurations share project-level model, bus and calibration; only one is loaded at a time.
+    public List<SignalChainProject> AdditionalApplications { get; set; } = new();
+    [JsonIgnore]
+    public IEnumerable<SignalChainProject> Applications => new[] { Configuration }.Concat(AdditionalApplications);
+    public static HilProject Blank(string name) => new()
+    {
+        Name = SignalChainProject.RequireName(name), Configuration = SignalChainProject.Blank("Application_1"),
+        BusMappings = [], RestbusEnabled = false, Sequences = [], Layout = [],
+        Scenarios = [ScenarioLibrary.Default], ActiveScenario = ScenarioLibrary.Default.Name
+    };
+    public void AddApplication(SignalChainProject app)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+        app.ApplicationName = SignalChainProject.RequireName(app.ApplicationName);
+        if (Applications.Any(a => a.ApplicationName.Equals(app.ApplicationName, StringComparison.OrdinalIgnoreCase)))
+            throw new ArgumentException("An application with that name already exists.");
+        AdditionalApplications.Add(app);
+    }
+    public void SelectApplication(SignalChainProject app)
+    {
+        if (ReferenceEquals(app, Configuration)) return;
+        int i = AdditionalApplications.IndexOf(app);
+        if (i < 0) throw new ArgumentException("Application is not in this project.");
+        AdditionalApplications[i] = Configuration; Configuration = app;
+    }
+    public void RemoveInactiveApplication(SignalChainProject app)
+    {
+        if (!AdditionalApplications.Remove(app)) throw new ArgumentException("Select another application before removing the active one.");
+    }
     public string DbcText { get; set; } = DbcDatabase.SampleDbc;
     public List<AliveCounterConfig>? BusAliveCounters { get; set; }
     public List<SignalMapping> BusMappings { get; set; } = VirtualCanBus.DefaultMappings().ToList();
@@ -148,11 +177,17 @@ public sealed class HilProject
             throw new InvalidDataException("A required project list is missing.");
         try { CalculatedVariableDefinition.ValidateList(CalculatedVariables); }
         catch (ArgumentException ex) { throw new InvalidDataException(ex.Message, ex); }
-        _ = new VirtualTaskSchedule(Configuration.ObserverTasks);
-        if (Configuration.Devices == null || Configuration.Functions == null || Configuration.Ports == null ||
-            Configuration.Devices.Any(d => d == null || d.Pins == null || d.Pins.Any(string.IsNullOrWhiteSpace)) ||
-            Configuration.Functions.Any(f => f == null) || Configuration.Ports.Any(p => p == null))
-            throw new InvalidDataException("Configuration contains a missing device, pin, function or model port.");
+        if (AdditionalApplications is null || AdditionalApplications.Count > 64 || AdditionalApplications.Any(a => a is null) ||
+            Applications.Select(a => a.ApplicationName).Distinct(StringComparer.OrdinalIgnoreCase).Count() != AdditionalApplications.Count + 1)
+            throw new InvalidDataException("Application list is missing, too large or has duplicate names.");
+        foreach (var app in Applications)
+        {
+            _ = new VirtualTaskSchedule(app.ObserverTasks);
+            if (app.Devices == null || app.Functions == null || app.Ports == null || app.InstalledBoards == null ||
+                app.Devices.Any(d => d == null || d.Pins == null || d.Pins.Any(string.IsNullOrWhiteSpace)) ||
+                app.Functions.Any(f => f == null) || app.Ports.Any(p => p == null))
+                throw new InvalidDataException("Configuration contains a missing device, pin, function, board or model port.");
+        }
         Calibration.Validate();
         for (int i = 0; i < Scenarios.Count; i++)
         {

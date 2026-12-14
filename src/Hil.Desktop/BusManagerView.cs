@@ -44,7 +44,10 @@ public sealed class BusManagerView : UserControl, ISelfCheck
                 Ui.Group("Bus simulation", restbus, pause),
                 Ui.Group("Bus monitoring",
                     Ui.Command("Clear trace", Glyph.Clear, () => { vm?.Bench.Bus.ClearTrace(); traceRows.Clear(); }),
-                    Ui.Command("Export ASC log", Glyph.Export, ExportAscDialog))
+                    Ui.Command("Export ASC log", Glyph.Export, ExportAscDialog),
+                    Ui.Command("Save virtual capture", Glyph.Export, SaveVirtualCapture),
+                    Ui.Command("Arm virtual replay", Glyph.Open, ArmVirtualReplay),
+                    Ui.Command("Stop virtual replay", Glyph.Reset, () => { vm?.Bench.Bus.StopReplay(); RefreshLive(); }))
             }),
             ("Communication Matrix", new[]
             {
@@ -190,6 +193,7 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         var timedOut = bus.Enabled ? radarMessages.Where(name => bus.IsTimedOut(name, vm.Bench.Time)).ToArray() : Array.Empty<string>();
         bool radarFaultActive = vm.Bench.Scenario.FaultActive(ScenarioDefinition.RadarMessageLoss, vm.Bench.Time);
         busStatus.Text = $"Restbus {(bus.Enabled ? "running" : "off")} · {bus.FrameCount} frames since reset";
+        if (bus.ReplayArmed) busStatus.Text += bus.ReplayComplete ? "\nVirtual replay complete; stop replay to resume restbus." : "\nVirtual replay armed (software only).";
         if (timedOut.Length > 0) busStatus.Text += "\n⚠ Receive timeout: " + string.Join(", ", timedOut);
         if (radarFaultActive && (!bus.Enabled || radarMessages.Count == 0))
             busStatus.Text += "\n⚠ Radar CAN loss requires an enabled restbus and a mapped ACC radar-validity input.";
@@ -294,6 +298,27 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         if (dropped > 0) vm.Log($"DBC changed or removed {dropped} mapped signal(s). Review and reapply those mappings before testing.");
         vm.Project.DbcText = db.SourceText;
         vm.Log($"DBC imported: {d.FileName} ({keep.Count} existing mappings kept).");
+    }
+
+    const string VirtualCaptureFilter = "Global Scalar virtual CAN capture (*.gscan)|*.gscan";
+
+    void SaveVirtualCapture()
+    {
+        var dialog = new Microsoft.Win32.SaveFileDialog { Filter = VirtualCaptureFilter, FileName = "virtual-can.gscan" };
+        if (dialog.ShowDialog() == true)
+            File.WriteAllText(dialog.FileName, VirtualBusCapture.Write(vm!.Bench.Bus.Trace));
+    }
+
+    void ArmVirtualReplay()
+    {
+        if (vm!.IsRunning) throw new InvalidOperationException("Stop the virtual platform before arming replay.");
+        var dialog = new Microsoft.Win32.OpenFileDialog { Filter = VirtualCaptureFilter };
+        if (dialog.ShowDialog() != true) return;
+        if (new FileInfo(dialog.FileName).Length > VirtualBusCapture.MaxFileBytes)
+            throw new InvalidDataException("Virtual CAN capture is too large.");
+        vm.Bench.Bus.ArmReplay(File.ReadAllText(dialog.FileName), vm.Bench.Time);
+        vm.Log("Virtual CAN replay armed. Start the platform to replay instead of restbus traffic.");
+        RefreshLive();
     }
 
     void ExportAscDialog()

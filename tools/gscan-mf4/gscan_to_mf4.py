@@ -62,6 +62,8 @@ def convert(src: Path, dst: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--assume-classic-can", action="store_true", required=True,
+                        help="confirm short native frames are known to be classic CAN")
     parser.add_argument("capture", type=Path)
     parser.add_argument("output", type=Path)
     args = parser.parse_args()

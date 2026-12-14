@@ -8,7 +8,7 @@ Open Motion in the integrated launcher. Run starts the shared longitudinal simul
 The ego vehicle stays at a camera-relative origin. Lane markings scroll according to integrated ego travel, and lead position is set from the simulated gap plus schematic vehicle length. The model steps at 20 ms of virtual time, with pose notifications at nominal 100 ms wall-clock timer intervals. No independent 30 FPS interpolation or deterministic real-time guarantee. The road is a limited straight highway, and distant objects may leave the view.
 
 ## Verification
-MOT-001 checks trapezoidal travel integration; MOT-002 checks reset and repeatability; MOT-003 checks gap consistency. The full regression suite has 45 tests (TEST_CATALOG.md); the Windows GUI smoke test loads the crossing scenario in Motion and confirms the model object is rendered.
+MOT-001 checks trapezoidal travel integration; MOT-002 checks reset and repeatability; MOT-003 checks gap consistency. Generate the [complete regression CSV](TEST_CATALOG.md#complete-model-and-toolchain-results) for the tested checkout. The Windows GUI smoke test loads the crossing scenario in Motion and confirms the model object is rendered.
 
 Manual GUI checks: launch the packaged EXE, select Motion, Run, verify lane movement and lead distance agree with Measurement; switch all three cameras; disable radar in Scenario and verify the cone disappears; Stop and verify motion freezes; Reset and verify original pose. Check right-click actions. Capture actual screenshots of each view.
 

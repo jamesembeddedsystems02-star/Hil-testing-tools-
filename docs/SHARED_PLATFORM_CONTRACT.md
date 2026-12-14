@@ -55,3 +55,7 @@ A change is **implemented-unverified** until its regression tests run. It is **v
 2. Instrument CAN and fault transitions, implement INT-003/004/007.
 3. Add GUI event viewer and project round-trip, implement INT-006/010.
 4. Then extend DBC/ARXML, XCP-like calibration and UDS simulation.
+
+### Event retention
+
+The event journal holds meaningful events (CAN input transitions, timeout/recovery, and explicit variable writes). Routine plant ticks update only last-step status; they are not exported as journal events. Use a recording for continuous samples. Capacity and dropped-event counts apply only to journal evidence, so a long nominal run does not displace an early fault solely through plant ticks.

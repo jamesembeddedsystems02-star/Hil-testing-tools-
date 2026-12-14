@@ -25,7 +25,7 @@ flowchart TD
   end
   AV --> AUTO
   CV --> CHAIN
-  CLI[Hil.SmokeTests] --> SUITE[VirtualTestSuite: 48 tests]
+  CLI[Hil.SmokeTests] --> SUITE[VirtualTestSuite]
   UI[Hil.UiSmoke] --> MW
 ```
 

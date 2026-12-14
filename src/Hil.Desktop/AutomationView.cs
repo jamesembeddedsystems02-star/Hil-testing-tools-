@@ -498,8 +498,15 @@ public sealed class AutomationView : UserControl, ISelfCheck
         return n;
     }
 
+    void RequireHealthyWorkbench()
+    {
+        if (vm!.RequiresUiRecovery)
+            throw new InvalidOperationException("Reset the virtual platform or reopen a known-good project before generating test evidence.");
+    }
+
     SequenceResult Execute(TestSequence s)
     {
+        RequireHealthyWorkbench();
         var r = SequenceRunner.Run(s, vm!.Project.Scenarios, vm.Bench.Model.Parameters, vm.Bench.Bus, vm.Bench.Scenario, includeLiveBusManipulations.IsChecked == true, vm.Project.AutomationAliases);
         results[s] = r;
         vm.Log($"{r.Summary} — {r.VirtualDuration:F1} s virtual in {r.WallTime.TotalMilliseconds:F0} ms. {r.Evidence?.BusManipulation.Describe()}");
@@ -542,6 +549,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
 
     SequenceResult[] ReportableRuns()
     {
+        RequireHealthyWorkbench();
         string setup = CurrentSetup();
         return vm!.Project.Sequences.Select(s => CurrentResult(s, setup)).OfType<SequenceResult>().ToArray();
     }
@@ -578,6 +586,20 @@ public sealed class AutomationView : UserControl, ISelfCheck
     public IEnumerable<string> RunSelfCheck()
     {
         if (vm is null) throw new InvalidOperationException("View not attached.");
+        vm.ContainUiFailure(new FormatException("Automation recovery fixture"));
+        static bool BlocksWhileRecovering(Action action)
+        {
+            try { action(); return false; }
+            catch (InvalidOperationException e) { return e.Message.Contains("before generating test evidence"); }
+        }
+        try
+        {
+            if (!BlocksWhileRecovering(() => Execute(vm.Project.Sequences.First())) ||
+                !BlocksWhileRecovering(() => ReportableRuns()))
+                throw new InvalidOperationException("Automation generated evidence while UI recovery was pending.");
+        }
+        finally { vm.Reset.Execute(null); }
+        yield return "Automation run and report are blocked until workbench recovery completes.";
         RunAll();
         yield return resultSummary.Text;
         var failed = results.Values.Where(r => r.Verdict != Verdict.Passed).Select(r => r.Name).ToList();

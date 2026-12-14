@@ -90,3 +90,7 @@ On frame loss, the existing timeout is three message cycles: before the first fr
 ### Opening projects with old unqualified DBC mappings
 
 If a saved bare signal name now exists in multiple DBC messages, the native project opens in bus mapping repair mode. In **Bus Manager → Signal mapping**, find the legacy rows and their candidate **Message/Signal** names, select the intended candidate in the **Signal** column, and choose **Mapping → Apply mapping**. Save the project after repair. Until then virtual start and offline sequence execution are blocked, even with the restbus disabled. Saving without applying a repair preserves the unresolved mapping; importing or replacing the DBC is blocked to avoid discarding it accidentally.
+
+### Virtual A2L metadata
+
+To export the virtual model's variable descriptions, use **Measurement → Calibration → Export virtual A2L**. See [virtual A2L export and limits](VIRTUAL_A2L.md). This does not export calibration values or usable ECU addresses.

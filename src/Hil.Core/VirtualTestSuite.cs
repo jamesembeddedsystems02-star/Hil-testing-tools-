@@ -63,6 +63,7 @@ public static partial class VirtualTestSuite
         AddDbcMuxTests(Test);
         AddRadarMappingTests(Test);
         AddProjectPersistenceTests(Test);
+        AddVirtualA2lTests(Test);
         return results;
     }
     public static string ToCsv(IEnumerable<TestResult> results)

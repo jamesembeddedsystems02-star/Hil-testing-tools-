@@ -6,6 +6,26 @@ public static partial class VirtualTestSuite
 {
     static void AddBusIssueTests(Action<string, string, Func<(bool, string)>> Test)
     {
+        Test("RBS-FIRST-DEADLINE", "Never-received radar frame times out at deadline, not one 20 ms step early", () =>
+        {
+            var b = new Bench();
+            b.Bus.DisabledMessages.Add("RDR_Object");
+            b.Run(0.06);
+            var before = b.Events.Entries.Where(e => e.Kind == "CanRxTimeout").ToArray();
+            bool notEarly = before.Length == 0;
+            b.Run(0.02);
+            var timedOut = b.Events.Entries.Where(e => e.Kind == "CanRxTimeout").ToArray();
+            bool atDeadline = timedOut.Length == 1 &&
+                Math.Abs(timedOut[0].VirtualTime - 0.06) < 1e-8 &&
+                timedOut[0].Path == Bench.RadarValidityInput;
+            b.Bus.DisabledMessages.Clear();
+            b.Run(0.04);
+            var recovered = b.Events.Entries.Where(e => e.Kind == "CanRxRecovered").ToArray();
+            bool didRecover = recovered.Length == 1 && recovered[0].VirtualTime >= 0.08;
+            return (notEarly && atDeadline && didRecover,
+                $"beforeDeadline={before.Length}; timeout={string.Join(",", timedOut.Select(e => e.VirtualTime))}; recovery={recovered.Length}");
+        });
+
 
         Test("BUS-11-FORMAT", "Native capture preserves extended CAN FD records and rejects invalid order", () =>
         {

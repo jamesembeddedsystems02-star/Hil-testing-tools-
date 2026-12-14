@@ -425,7 +425,15 @@ public sealed class VirtualCanBus
             if (signal!.MultiplexValue is ulong branch &&
                 (!lastMultiplexValues.TryGetValue(signal.Message, out ulong lastSelector) || branch != lastSelector))
                 continue;
-            if (!IsTimedOut(signal.Message, observed) || !variables.TryGet(map.Variable, out var target)) continue;
+            // A never-received frame must first time out at the *start* of the
+            // model step that reaches its deadline. Looking ahead to the end of
+            // this window made the journal report the initial fault one step early.
+            // Already-received frames retain their existing exclusive-window
+            // supervision so recovery and recurrent loss timing are unchanged.
+            var busMessage = Database.FindMessage(signal.Message);
+            double timeoutCheckTime = busMessage is not null && lastReceived.ContainsKey(busMessage.Id)
+                ? observed : t;
+            if (!IsTimedOut(signal.Message, timeoutCheckTime) || !variables.TryGet(map.Variable, out var target)) continue;
             if (CanWrite(target, map.TimeoutSubstitute))
             {
                 double previous = target.Read();

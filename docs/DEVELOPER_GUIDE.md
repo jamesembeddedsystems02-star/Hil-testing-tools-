@@ -97,3 +97,7 @@ Create a feature branch from `main`, add or update tests, run `Hil.SmokeTests` l
 
 ## Planned extensions
 See DSPACE_GAP_REVIEW.md section 3 for the remaining gaps per tool.
+
+## Virtual timing teaching model
+
+`Hil.Core/VirtualTimingLab.cs` implements a deterministic, non-preemptive, single-CPU event simulation independent of `Bench` and its 20 ms plant. It models configured virtual execution costs, not actual OS timing. The Configuration UI uses the same engine as `TIMING-LAB-001..003`. See [roadmap](HIL_LEARNING_LAB_ROADMAP.md) for future scheduler integration.

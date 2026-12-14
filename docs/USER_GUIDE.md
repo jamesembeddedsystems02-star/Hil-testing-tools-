@@ -79,6 +79,12 @@ Pull requests and pushes to main still run the repository CI workflow. Publishin
 
 - [dSPACE workflow and file-format parity audit](DSPACE_WORKFLOW_FILE_FORMAT_AUDIT.md)
 
+### DBC multiplexed messages
+
+This virtual Bus Manager supports one unsigned integer **M** selector per message and simple **m0**, **m1**, … branch markers. The selector's wire value (raw bits, before scaling) picks the branch. Map the selector to a model source or force its physical value in Signal manipulation, just as for other DBC signals. The trace and Properties show common signals and only the active branch; if no branch matches the raw selector, only common signals appear. An inactive branch does not overwrite its model destination. You can preconfigure its override, but the override sends nothing until the branch is active. Keep one BusToModel source per destination.
+
+On frame loss, the existing timeout is three message cycles: before the first frame, only common signals can get timeout substitutes; after a frame, common signals and only its last selected branch are supervised. If the last selector had no matching branch, only common signals are supervised. Receipt of a new branch drops the prior branch's timeout state without writing to the inactive destination. Extended `SG_MUL_VAL_` ranges, nested selectors and overlapping fields that can be active together are rejected at import. This is software-only, not physical bus verification.
+
 ### Opening projects with old unqualified DBC mappings
 
 If a saved bare signal name now exists in multiple DBC messages, the native project opens in bus mapping repair mode. In **Bus Manager → Signal mapping**, find the legacy rows and their candidate **Message/Signal** names, select the intended candidate in the **Signal** column, and choose **Mapping → Apply mapping**. Save the project after repair. Until then virtual start and offline sequence execution are blocked, even with the restbus disabled. Saving without applying a repair preserves the unresolved mapping; importing or replacing the DBC is blocked to avoid discarding it accidentally.

@@ -6,6 +6,70 @@ public static partial class VirtualTestSuite
 {
     static void AddDbcCodecTests(Action<string, string, Func<(bool, string)>> Test)
     {
+        Test("DBC-START-001", "DBC raw start values initialize unmapped signals and preserve override priority", () =>
+        {
+            var db = DbcDatabase.Parse("""
+                BU_: A B
+                BO_ 100 Temp: 2 A
+                 SG_ CoolantTemp : 0|8@1+ (1,-40) [-40|215] "degC" B
+                 SG_ Status : 8|4@1+ (1,0) [0|15] "" B
+                BA_ "GenMsgCycleTime" BO_ 100 100;
+                BA_ "GenSigStartValue" SG_ 100 CoolantTemp 130;
+                BA_ "GenSigStartValue" SG_ 100 Status 15;
+                """);
+            var bus = new VirtualCanBus(db, []);
+            var variables = new VariableRegistry();
+            bus.Process(0, variables);
+            var first = bus.LatestFrame("Temp")!;
+            bus.Overrides["Temp/CoolantTemp"] = 50;
+            bus.Process(.1, variables);
+            var forced = bus.LatestFrame("Temp")!;
+            bus.Overrides.Clear(); bus.Reset(); bus.Process(0, variables);
+            bool pass = first.Data.SequenceEqual(new byte[] { 130, 15 }) &&
+                db.FindSignal("Temp/CoolantTemp")!.StartPhysical == 90 &&
+                forced.Data[0] == 90 && bus.LatestFrame("Temp")!.Data[0] == 130;
+            return (pass, $"initial={first.Data[0]}, {first.Data[1]}; override={forced.Data[0]}; reset={bus.LatestFrame("Temp")!.Data[0]}");
+        });
+
+        Test("DBC-START-002", "Signed, default and multiplexed DBC initial values use raw encoding", () =>
+        {
+            var db = DbcDatabase.Parse("""
+                BO_ 101 Mux: 3 A
+                 SG_ Selector M : 0|8@1+ (1,0) [0|255] "" B
+                 SG_ Signed m1 : 8|8@1- (1,0) [-128|127] "" B
+                 SG_ Common : 16|8@1+ (2,1) [1|511] "" B
+                BA_ "GenMsgCycleTime" BO_ 101 20;
+                BA_DEF_DEF_ "GenSigStartValue" 3;
+                BA_ "GenSigStartValue" SG_ 101 Selector 1;
+                BA_ "GenSigStartValue" SG_ 101 Signed -2;
+                """);
+            var bus = new VirtualCanBus(db, []);
+            bus.Process(0, new VariableRegistry());
+            var data = bus.LatestFrame("Mux")!.Data;
+            return (data.SequenceEqual(new byte[] { 1, 254, 3 }) &&
+                db.FindSignal("Mux/Signed")!.StartPhysical == -2 &&
+                db.FindSignal("Mux/Common")!.StartPhysical == 7,
+                $"raw={Convert.ToHexString(data)}");
+        });
+
+        Test("DBC-START-003", "Out-of-range raw start rejected; 64-bit value preserved exactly", () =>
+        {
+            const string small = """
+                BO_ 102 Small: 1 A
+                 SG_ Signal : 0|8@1+ (1,0) [0|255] "" B
+                """;
+            var invalid = Throws<InvalidDataException>(() => DbcDatabase.Parse(small + "\nBA_ \"GenSigStartValue\" SG_ 102 Signal 256;"));
+            var wide = DbcDatabase.Parse("""
+                BO_ 103 Wide: 8 A
+                 SG_ Value : 0|64@1+ (1,0) [0|18446744073709551615] "" B
+                BA_ "GenSigStartValue" SG_ 103 Value 18446744073709551615;
+                BA_ "GenMsgCycleTime" BO_ 103 20;
+                """);
+            var bus = new VirtualCanBus(wide, []);
+            bus.Process(0, new VariableRegistry());
+            return (invalid && bus.LatestFrame("Wide")!.Data.All(x => x == 255), $"invalid rejected={invalid}; exact 64-bit start={wide.FindSignal("Wide/Value")!.StartRawBits}");
+        });
+
         Test("DBC-101", "CANdb++ independent-signal placeholder is not a bus message", () =>
         {
             var db = DbcDatabase.Parse("""

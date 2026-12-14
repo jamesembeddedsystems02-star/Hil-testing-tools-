@@ -70,7 +70,8 @@ internal abstract class Instrument : Border
 internal sealed class TimePlotter : Instrument
 {
     const double Window = 10, W = 470, H = 170, Left = 46, Bottom = 22;
-    readonly List<(double T, double[] V)> history = new();
+    readonly VirtualPlotBuffer buffer;
+    readonly Line triggerMarker = new() { Stroke = Brushes.DarkOrange, StrokeThickness = 1.5, StrokeDashArray = new DoubleCollection { 4, 2 }, Visibility = Visibility.Collapsed };
     readonly Canvas canvas = new() { Width = W, Height = H, ClipToBounds = true, Background = Ui.Brush("#FBFCFD") };
     readonly Polyline[] lines;
     readonly TextBlock[] legend;
@@ -78,6 +79,7 @@ internal sealed class TimePlotter : Instrument
 
     public TimePlotter(Bench bench, InstrumentSpec spec) : base(bench, spec, W + 12, H + 62)
     {
+        buffer = new VirtualPlotBuffer(bench.Variables, spec.Variables.Take(4), spec.PlotRasterMs, spec.PlotTrigger);
         int n = Math.Min(4, spec.Variables.Count);
         lines = new Polyline[n]; legend = new TextBlock[n];
         for (int y = 0; y <= 4; y++)
@@ -110,6 +112,7 @@ internal sealed class TimePlotter : Instrument
             legend[i] = new TextBlock { Foreground = stroke, FontSize = 11, Margin = new Thickness(0, 0, 12, 0) };
             legendPanel.Children.Add(legend[i]);
         }
+        canvas.Children.Add(triggerMarker);
         var stack = new DockPanel();
         DockPanel.SetDock(legendPanel, Dock.Bottom);
         stack.Children.Add(legendPanel);
@@ -119,21 +122,16 @@ internal sealed class TimePlotter : Instrument
 
     internal Polyline TraceLine(int index) => lines[index];
 
-    public override void OnStep()
-    {
-        var values = new double[lines.Length];
-        for (int i = 0; i < lines.Length; i++) values[i] = Var(i).Read();
-        double t = Bench.Time;
-        if (history.Count > 0 && t < history[^1].T) history.Clear();
-        history.Add((t, values));
-        while (history.Count > 0 && history[0].T < t - Window) history.RemoveAt(0);
-    }
+    internal VirtualPlotBuffer DisplayBuffer => buffer;
+    public override void OnStep() => buffer.Sample(Bench.Time);
 
-    public override void Clear() { history.Clear(); OnStep(); Refresh(); }
+    public override void Clear() { buffer.Reset(); OnStep(); Refresh(); }
 
     public override void Refresh()
     {
-        if (history.Count == 0) OnStep();
+        if (buffer.Points.Count == 0) OnStep();
+        var history = buffer.Points;
+        if (history.Count == 0) return;
         double min = double.MaxValue, max = double.MinValue;
         foreach (var h in history) foreach (var v in h.V) { min = Math.Min(min, v); max = Math.Max(max, v); }
         if (Spec.YMin is double lo && Spec.YMax is double hi && hi > lo) { min = lo; max = hi; }   // fixed axis from instrument properties
@@ -142,8 +140,13 @@ internal sealed class TimePlotter : Instrument
             if (max - min < 1e-6) { max += 1; min -= 1; }
             double pad = (max - min) * 0.08; max += pad; min -= pad;
         }
-        double t1 = history[^1].T, t0 = Math.Max(0, t1 - Window);
-        if (t1 - t0 < Window) t1 = t0 + Window;
+        double t0 = buffer.SweepStart ?? Math.Max(0, history[^1].T - Window), t1 = t0 + Window;
+        triggerMarker.Visibility = buffer.TriggerTime.HasValue ? Visibility.Visible : Visibility.Collapsed;
+        if (buffer.TriggerTime is double triggerTime)
+        {
+            triggerMarker.X1 = triggerMarker.X2 = Left + (W - 6 - Left) * (triggerTime - t0) / Window;
+            triggerMarker.Y1 = 6; triggerMarker.Y2 = H - Bottom;
+        }
         for (int i = 0; i < lines.Length; i++)
         {
             var pts = new PointCollection(history.Count);
@@ -154,7 +157,7 @@ internal sealed class TimePlotter : Instrument
             legend[i].Text = $"■ {Short(v.Path)} = {Format(v, history[^1].V[i])} {v.Unit}";
         }
         yMax.Text = Ui.Num(max, "0.#"); yMin.Text = Ui.Num(min, "0.#");
-        xLabel.Text = $"{t0:F1} s … {t1:F1} s";
+        xLabel.Text = $"{t0:F1}–{t1:F1} s · {buffer.Status}" + (buffer.TriggerTime is double tt ? $" @ {tt:F2} s" : "") + $" · {Spec.PlotRasterMs} ms";
     }
 }
 

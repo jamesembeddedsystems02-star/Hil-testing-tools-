@@ -60,6 +60,14 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
     readonly ComboBox propTrace = new(), propColor = new() { ItemsSource = new[] { "Auto", "Blue", "Red", "Green", "Purple", "Black" } },
         propPattern = new() { ItemsSource = new[] { "Solid", "Dash", "Dot", "Dash-dot" } };
     readonly TextBox propTitle = Ui.Field(width: 170), propYMin = Ui.Field(width: 70), propYMax = Ui.Field(width: 70);
+    readonly ComboBox plotRaster = new() { ItemsSource = VirtualPlotBuffer.Rasters, SelectedItem = 20 };
+    readonly CheckBox plotTriggerOn = new() { Content = "Enable display trigger" };
+    readonly ComboBox plotTriggerVariable = new() { IsEditable = true, MaxWidth = 170 };
+    readonly ComboBox plotTriggerOperator = new() { ItemsSource = SequenceRunner.Operators, SelectedItem = ">=" };
+    readonly ComboBox plotTriggerMode = new() { ItemsSource = Enum.GetValues<RecorderTriggerMode>(), SelectedItem = RecorderTriggerMode.Rising };
+    readonly TextBox plotTriggerLevel = Ui.Field("1", width: 70), plotPreTrigger = Ui.Field("1", width: 70);
+    readonly CheckBox plotRepeat = new() { Content = "Repeat (re-arm after sweep)" };
+    readonly StackPanel plotTriggerProperties = new();
     readonly TextBox layoutName = new() { Width = 110, Margin = new Thickness(2, 14, 2, 2), ToolTip = "Name for New layout / Rename" };
     readonly List<VariableRow> rows = new();
     readonly List<ParameterRow> parameters = new();
@@ -185,6 +193,13 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
         props.Children.Add(Ui.Form(("Title", propTitle), ("Y axis min", propYMin), ("Y axis max", propYMax)));
         props.Children.Add(Ui.Form(("Plot trace", propTrace), ("Line color", propColor), ("Line style", propPattern)));
         propTrace.SelectionChanged += (_, _) => ShowTraceStyle();
+        plotTriggerProperties.Children.Add(Ui.Label("Time Plotter — display acquisition", 12, true));
+        plotTriggerProperties.Children.Add(Ui.Form(("Leading raster (ms)", plotRaster), ("", plotTriggerOn),
+            ("Trigger variable", plotTriggerVariable), ("Condition", plotTriggerOperator), ("Level", plotTriggerLevel),
+            ("Edge / level", plotTriggerMode), ("Pre-trigger (s)", plotPreTrigger), ("", plotRepeat)));
+        plotTriggerProperties.Children.Add(Ui.Label("Independent of recording. Trigger checked every 20 ms; display raster 20/100/500 ms.", 11, color: Ui.Muted));
+        plotTriggerProperties.Children.Add(Ui.Small("Re-arm display", () => { if (selected is TimePlotter plot) plot.Clear(); }));
+        props.Children.Add(plotTriggerProperties);
         props.Children.Add(Ui.Small("Apply properties", ApplyInstrumentProperties));
         props.Children.Add(Ui.Label("Leave Y min/max empty for automatic scaling (Time Plotter).", 11, color: Ui.Muted));
         var right = Ui.Rows(Ui.Pane("Instrument Selector", selector), Ui.Pane("Properties", new ScrollViewer { Content = props }), 330);
@@ -458,6 +473,20 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
         propTrace.ItemsSource = selected?.Spec is { Type: "Time Plotter" } plot ? plot.Variables.Take(4).ToList() : null;
         propTrace.SelectedIndex = propTrace.HasItems ? 0 : -1;
         ShowTraceStyle();
+        plotTriggerProperties.Visibility = selected?.Spec.Type == "Time Plotter" ? Visibility.Visible : Visibility.Collapsed;
+        if (selected?.Spec is { Type: "Time Plotter" } plotSpec && vm is not null)
+        {
+            plotRaster.SelectedItem = plotSpec.PlotRasterMs;
+            plotTriggerVariable.ItemsSource = vm.Bench.Variables.All.Select(v => v.Path).ToList();
+            var trigger = plotSpec.PlotTrigger;
+            plotTriggerOn.IsChecked = trigger is not null;
+            plotTriggerVariable.Text = trigger?.Variable ?? plotSpec.Variables[0];
+            plotTriggerOperator.SelectedItem = trigger?.Operator ?? ">=";
+            plotTriggerLevel.Text = Ui.Num(trigger?.Level ?? 1);
+            plotTriggerMode.SelectedItem = trigger?.Mode ?? RecorderTriggerMode.Rising;
+            plotPreTrigger.Text = Ui.Num(trigger?.PreTrigger ?? 1);
+            plotRepeat.IsChecked = trigger?.Repeat ?? false;
+        }
         if (selected is null || vm is null) { propInfo.Text = "Select an instrument on the layout."; propTitle.Text = propYMin.Text = propYMax.Text = ""; return; }
         var s = selected.Spec;
         var vars = s.Variables.Select(p => vm.Bench.Variables[p]).Select(v => $"• {v.Path} [{v.Unit}] {(v.Writable ? "(writable)" : "(read-only)")}");
@@ -485,6 +514,19 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
         double? lo = Read(propYMin, "Y axis min"), hi = Read(propYMax, "Y axis max");
         if (lo.HasValue != hi.HasValue || (lo.HasValue && hi <= lo)) throw new ArgumentException("Give both Y min and Y max (min < max), or leave both empty.");
         var spec = selected.Spec with { Title = propTitle.Text.Trim(), YMin = lo, YMax = hi };
+        if (spec.Type == "Time Plotter")
+        {
+            PlotTriggerSettings? trigger = null;
+            if (plotTriggerOn.IsChecked == true)
+            {
+                if (!Ui.TryParse(plotTriggerLevel.Text, out var level) || !Ui.TryParse(plotPreTrigger.Text, out var pre))
+                    throw new ArgumentException("Enter a valid trigger level and pre-trigger time.");
+                trigger = new(plotTriggerVariable.Text.Trim(), (string?)plotTriggerOperator.SelectedItem ?? ">=", level,
+                    (RecorderTriggerMode?)plotTriggerMode.SelectedItem ?? RecorderTriggerMode.Rising, pre, plotRepeat.IsChecked == true);
+                trigger.Validate(vm!.Bench.Variables);
+            }
+            spec = spec with { PlotRasterMs = (int?)plotRaster.SelectedItem ?? 20, PlotTrigger = trigger };
+        }
         int traceIndex = propTrace.SelectedIndex;
         if (spec.Type == "Time Plotter" && traceIndex >= 0)
         {
@@ -695,6 +737,29 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
             roundTrip.TraceStyles?.FirstOrDefault() != new PlotTraceStyle("Red", "Dash"))
             throw new InvalidOperationException("TC-MEAS-03: plot trace style not applied and preserved.");
         yield return "TC-MEAS-03: plot trace color and dash rendered and persisted.";
+        plotRaster.SelectedItem = 100;
+        plotTriggerOn.IsChecked = true;
+        plotTriggerVariable.Text = "ACC/SetSpeed";
+        plotTriggerOperator.SelectedItem = ">=";
+        plotTriggerLevel.Text = "100";
+        plotPreTrigger.Text = "1";
+        plotRepeat.IsChecked = true;
+        ApplyInstrumentProperties();
+        var triggeredPlot = (TimePlotter)instruments[^1];
+        var triggerRoundTrip = HilProject.FromJson(vm.Project.ToJson()).Layout.Last();
+        if (triggerRoundTrip.PlotRasterMs != 100 || triggerRoundTrip.PlotTrigger is not { Variable: "ACC/SetSpeed", Level: 100, PreTrigger: 1, Repeat: true })
+            throw new InvalidOperationException("TC-MEAS-07: display trigger properties were not persisted.");
+        vm.Bench.Variables.Write("ACC/SetSpeed", 80);
+        triggeredPlot.Clear();
+        vm.Bench.Step();
+        vm.Bench.Variables.Write("ACC/SetSpeed", 120);
+        vm.Bench.Step(); triggeredPlot.OnStep(); triggeredPlot.Refresh();
+        if (triggeredPlot.DisplayBuffer.TriggerTime is null)
+            throw new InvalidOperationException("TC-MEAS-07: actual Time Plotter did not detect trigger.");
+        vm.Bench.Variables.Write("ACC/SetSpeed", 80);
+        plotTriggerOn.IsChecked = false; plotRaster.SelectedItem = 20;
+        ApplyInstrumentProperties();
+        yield return "TC-MEAS-07: independent display trigger and leading raster rendered and persisted.";
         yield return $"layout '{ActiveLayout}' with {instruments.Count(i => i.Spec.Layout == "Bus signals")} instrument; axis {instruments[^1].Spec.YMin}..{instruments[^1].Spec.YMax}";
         variables.SelectedItems.Clear();
         variables.SelectedItems.Add(rows.First(r => r.Path == "Simulation/Time"));

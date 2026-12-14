@@ -9,7 +9,7 @@ namespace Hil.Core;
 /// Layout = name of the layout (document tab) it belongs to; YMin/YMax = fixed plotter axis (null = automatic).
 /// </summary>
 public sealed record InstrumentSpec(string Type, IReadOnlyList<string> Variables, string Title = "", double X = -1, double Y = -1,
-    string Layout = "Layout 1", double? YMin = null, double? YMax = null, IReadOnlyList<PlotTraceStyle?>? TraceStyles = null);
+    string Layout = "Layout 1", double? YMin = null, double? YMax = null, IReadOnlyList<PlotTraceStyle?>? TraceStyles = null, int PlotRasterMs = 20, PlotTriggerSettings? PlotTrigger = null);
 
 public sealed record PlotTraceStyle(string Color = "Auto", string Pattern = "Solid");
 
@@ -174,6 +174,15 @@ public sealed class HilProject
                 (instrument.Type == "XY Plotter" && instrument.Variables.Count != 2) ||
                 (instrument.Type is ("Index Plotter" or "Multistate Display") && instrument.Variables.Count != 1))
                 throw new InvalidDataException($"Measurement instrument #{i + 1} is missing its type, layout, or variables.");
+            if (instrument.Type == "Time Plotter")
+            {
+                if (instrument.Variables.Count > 4 || !VirtualPlotBuffer.Rasters.Contains(instrument.PlotRasterMs))
+                    throw new InvalidDataException($"Measurement plotter #{i + 1} has invalid signals or leading raster.");
+                try { instrument.PlotTrigger?.Validate(); }
+                catch (ArgumentException ex) { throw new InvalidDataException($"Measurement plotter #{i + 1}: {ex.Message}", ex); }
+            }
+            else if (instrument.PlotTrigger is not null)
+                throw new InvalidDataException($"Measurement instrument #{i + 1}: display triggers require a Time Plotter.");
         }
     }
 
@@ -195,6 +204,10 @@ public sealed class HilProject
     {
         ArgumentNullException.ThrowIfNull(bench);
         ValidateReadableContent();
+        foreach (var instrument in Layout)
+            if (instrument.PlotTrigger is { } trigger)
+                try { trigger.Validate(bench.Variables); }
+                catch (ArgumentException ex) { throw new InvalidDataException(ex.Message, ex); }
         if (AutomationAliases is null) throw new InvalidDataException("Project is missing its Automation alias map.");
         if (AutomationVariableAliases.Validate(AutomationAliases, bench.Variables) is { } aliasProblem)
             throw new InvalidDataException(aliasProblem);

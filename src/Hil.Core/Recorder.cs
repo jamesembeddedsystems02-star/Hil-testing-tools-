@@ -64,6 +64,8 @@ public sealed class Recorder
     public int SampleCount => time.Count;
     public double Duration => time.Count == 0 ? 0 : time[^1] - time[0];
     public RecordingData? Last { get; private set; }
+    /// <summary>Emitted once per completed capture, including stop-on-reset and capacity limits.</summary>
+    public event Action<RecordingData>? Finished;
     public bool Truncated { get; private set; }
     /// <summary>Optional start trigger. While armed, only the last PreTrigger seconds are kept.</summary>
     public RecorderTrigger? Trigger { get; set; }
@@ -140,6 +142,7 @@ public sealed class Recorder
         IsRecording = false;
         IsArmed = false;
         Last = new RecordingData(active.Select(v => (v.Path, v.Unit)).ToList(), time.ToArray(), columns.Select(c => c.ToArray()).ToArray(), startUtc);
+        Finished?.Invoke(Last);
         return Last;
     }
 

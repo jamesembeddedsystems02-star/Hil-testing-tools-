@@ -79,6 +79,14 @@ public sealed class VirtualIoRack
         Reset();
     }
 
+    // Calculated definitions replace registry objects; keep compiled routes bound to the current path.
+    internal void RefreshModelBindings(VariableRegistry registry)
+    {
+        foreach (var ch in channels)
+            if (ch.Model is { } old && CalculatedVariableDefinition.IsManagedPath(old.Path))
+                ch.Model = registry.TryGet(old.Path, out var current) ? current : null;
+    }
+
     internal void Unload()
     {
         foreach (var ch in channels) ch.Model = null;

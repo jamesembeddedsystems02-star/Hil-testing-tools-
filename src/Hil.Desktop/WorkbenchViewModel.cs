@@ -633,6 +633,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
             }
             var result = await SequenceRunner.RunOnPlatformAsync(sequence, Bench, Project.Configuration, Project.Scenarios,
                 Project.AutomationAliases, Update, cancellation.Token);
+            foreach (var warning in result.ResidualElectricalFaults) Log(warning);
             if (paced && pacingClock.IsRunning)
             {
                 pacingClock.Stop();

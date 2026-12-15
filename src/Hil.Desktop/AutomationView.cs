@@ -107,6 +107,8 @@ public sealed class AutomationView : UserControl, ISelfCheck
         library.Children.Add(Ui.Label("Platform access (XIL MAPort)", 11, true, Ui.Muted));
         foreach (var k in new[] { BlockKind.Write, BlockKind.Ramp, BlockKind.Waveform, BlockKind.WaitUntil })
             library.Children.Add(LibraryButton(k));
+        library.Children.Add(Ui.Label("Electrical errors (virtual EES)", 11, true, Ui.Muted));
+        library.Children.Add(LibraryButton(BlockKind.SetPinFault));
         library.Children.Add(Ui.Label("Evaluation", 11, true, Ui.Muted));
         foreach (var k in new[] { BlockKind.Check, BlockKind.CheckWhile })
             library.Children.Add(LibraryButton(k));
@@ -146,6 +148,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
         props.Children.Add(Ui.Form(("Value 2 / upper / rel. %", value2), ("Time 2 / window end [s]", time2), ("Limit [s]", limit),
             ("Variable 2 (event)", variable2), ("Operator 2", op2)));
         props.Children.Add(Ui.Small("Apply block properties", ApplyBlock));
+        props.Children.Add(Ui.Label("Electrical fault: select IO/.../Fault or alias; Value 0=clear, 1=open, 2=ground, 3=supply. Wait before checking the model. Online faults persist until clear or reset; software only.", 11, color: Ui.Muted));
         props.Children.Add(Ui.Label("Waveform uses Time and Text: step: 0=40; 1=60; 2=50 (hold), linear: 0=40; 2=60, or sine: 50; 10; 1 (offset; amplitude; period). Times use 20 ms increments.", 11, color: Ui.Muted));
         props.Children.Add(Ui.Label("Write: Variable := Value. Wait: Time. Wait until: condition with timeout. Check: condition now. " +
             "Check while: condition held for Time. Load scenario: downloads and resets the offline platform.", 11, color: Ui.Muted));
@@ -212,7 +215,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
     static string Pretty(BlockKind k) => k switch
     {
         BlockKind.WaitUntil => "Wait until", BlockKind.CheckWhile => "Check while", BlockKind.LoadScenario => "Load scenario",
-        BlockKind.EndIf => "End if", BlockKind.EndLoop => "End loop", BlockKind.Ramp => "Ramp (stimulus)",
+        BlockKind.EndIf => "End if", BlockKind.EndLoop => "End loop", BlockKind.Ramp => "Ramp (stimulus)", BlockKind.SetPinFault => "Set / clear pin fault",
         BlockKind.Step => "Step", BlockKind.EvaluateBand => "Eval: band", BlockKind.EvaluateReference => "Eval: reference",
         BlockKind.EvaluateRiseTime => "Eval: rise time", BlockKind.EvaluateSettling => "Eval: settling", BlockKind.EvaluateEventWithin => "Eval: event delay",
         _ => k.ToString()
@@ -439,6 +442,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
         if (k is BlockKind.Write) { b.Variable = "Environment/LeadSpeed"; b.Value = 30; }
         if (k is BlockKind.WaitUntil or BlockKind.Check or BlockKind.CheckWhile or BlockKind.Log or BlockKind.If) { b.Variable = "Environment/Gap"; b.Value = 5; }
         if (k is BlockKind.Loop) b.Value = 3;
+        if (k == BlockKind.SetPinFault) { b.Variable = "IO/AI1/Fault"; b.Value = 1; }
         if (k == BlockKind.Waveform) { b.Variable = "ACC/SetSpeed"; b.Time = 2; b.Text = "step: 0=40; 1=60; 2=50"; }
         if (k is BlockKind.Ramp) { b.Variable = "Environment/LeadSpeed"; b.Value = 30; }
         if (k is BlockKind.LoadScenario) b.Text = vm!.Project.Scenarios[0].Name;
@@ -1031,6 +1035,22 @@ public sealed class AutomationView : UserControl, ISelfCheck
         }
         finally { DeleteSequence(); }
         yield return "Automation waveform: built in the editor, verified endpoint and Acceptance report.";
+        NewSequence();
+        try
+        {
+            AddBlock(BlockKind.Write); variable.Text="ACC/SetSpeed"; value.Text="80"; ApplyBlock();
+            AddBlock(BlockKind.SetPinFault); variable.Text="IO/AI1/Fault"; value.Text="1"; ApplyBlock();
+            AddBlock(BlockKind.Wait); time.Text="0.02"; ApplyBlock();
+            AddBlock(BlockKind.Check); variable.Text="ACC/SetSpeed"; op.SelectedItem="=="; value.Text="0"; ApplyBlock();
+            AddBlock(BlockKind.SetPinFault); variable.Text="IO/AI1/Fault"; value.Text="0"; ApplyBlock();
+            AddBlock(BlockKind.Wait); time.Text="0.02"; ApplyBlock();
+            AddBlock(BlockKind.Check); variable.Text="ACC/SetSpeed"; op.SelectedItem="=="; value.Text="80"; ApplyBlock();
+            RunCurrent(); var faultRun=ReportableRuns().Single(r=>r.Name==current!.Name);
+            if (faultRun.Verdict != Verdict.Passed || !SequenceRunner.HtmlReport([faultRun]).Contains("OpenCircuit"))
+                throw new InvalidOperationException("AUT-EES-UI-001: virtual electrical fault and recovery did not pass.");
+        }
+        finally { DeleteSequence(); }
+        yield return "AUT-EES-UI-001: electrical error library authored open/clear steps, observed input change and recovery, and produced report.";
         yield return VerifyEvaluationLibrary();
         var priorScenario = vm.Bench.Scenario.Clone();
         var measurement = vm.Bench.Recorder;

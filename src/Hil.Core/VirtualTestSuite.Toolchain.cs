@@ -467,6 +467,19 @@ public static partial class VirtualTestSuite
             bool nrc = d.Request([0x22]).SequenceEqual(new byte[] {0x7F,0x22,0x13}) && d.Request([0x22,0,0]).SequenceEqual(new byte[] {0x7F,0x22,0x31}) && d.Request([0x27,1]).SequenceEqual(new byte[] {0x7F,0x27,0x11});
             return (debounce && under && did && over && clear && requalified && recovered && nrc, $"debounce={debounce}; under={under}; over={over}; DID={did}; clear={clear}; requalified={requalified}; recovered={recovered}; NRC={nrc}");
         });
+        Test("DIA-STATES-004", "All DTC monitors retain their first qualification time until cleared", () =>
+        {
+            var b=new Bench(); var d=b.Diagnostics;
+            b.Variables.Write("Vehicle/Input/SupplyVoltage",7); b.Run(.1);
+            var initial=d.ReadDtcStates();
+            bool under=initial.Count==3 && initial[1].Active && initial[1].Stored && Math.Abs(initial[1].FirstFailure!.Value-.1)<1e-9;
+            b.Variables.Write("Vehicle/Input/SupplyVoltage",17); b.Run(.1);
+            var states=d.ReadDtcStates();
+            bool over=!states[1].Active && states[1].Stored && states[1].FirstFailure==initial[1].FirstFailure && states[2].Active && Math.Abs(states[2].FirstFailure!.Value-.2)<1e-9;
+            d.Request([0x14,0xFF,0xFF,0xFF]); bool clear=d.ReadDtcStates().All(s=>s.Status==0 && s.FirstFailure is null);
+            b.Run(.1); bool requal=d.ReadDtcStates()[2].Active && Math.Abs(d.ReadDtcStates()[2].FirstFailure!.Value-.3)<1e-9;
+            return (under && over && clear && requal,$"under={under}; over={over}; clear={clear}; requal={requal}");
+        });
         Test("RBS-003", "Bus manipulation of RDR_ObjValid reaches the ACC", () =>
         {
             var b = new Bench(); b.Run(1); b.Bus.Overrides["RDR_ObjValid"] = 0; b.Run(0.2);
@@ -796,6 +809,59 @@ public static partial class VirtualTestSuite
             bool pass = level.TriggerTime == 0 && Math.Abs(falling.TriggerTime!.Value - .02) < 1e-8 &&
                 saved.PlotRasterMs == 100 && saved.PlotTrigger == settings;
             return (pass, $"level={level.TriggerTime}; falling={falling.TriggerTime}; round trip={saved.PlotTrigger == settings}");
+        });
+        Test("AUT-EES-001", "Virtual electrical fault blocks execute on compiled pins, reject unconnected routes and recover", () =>
+        {
+            var config=SignalChainProject.Default();
+            var s=new TestSequence { Name="Virtual electrical fault training", Blocks = {
+                new() { Kind=BlockKind.LoadScenario, Text=ScenarioLibrary.Default.Name },
+                new() { Kind=BlockKind.Write, Variable="ACC/SetSpeed", Value=80 },
+                new() { Kind=BlockKind.SetPinFault, Variable="$PotFault", Value=1 },
+                new() { Kind=BlockKind.Wait, Time=.02 },
+                new() { Kind=BlockKind.Check, Variable="ACC/SetSpeed", Operator="==", Value=0 },
+                new() { Kind=BlockKind.SetPinFault, Variable="$PotFault", Value=3 },
+                new() { Kind=BlockKind.Wait, Time=.02 },
+                new() { Kind=BlockKind.Check, Variable="ACC/SetSpeed", Operator="==", Value=216 },
+                new() { Kind=BlockKind.SetPinFault, Variable="$PotFault", Value=0 },
+                new() { Kind=BlockKind.Wait, Time=.02 },
+                new() { Kind=BlockKind.Check, Variable="ACC/SetSpeed", Operator="==", Value=80 } } };
+            var aliases=new Dictionary<string,string> { ["PotFault"]="IO/AI1/Fault" };
+            var offline=SequenceRunner.Run(s,application:config,variableAliases:aliases);
+            var live=new Bench(); live.LoadApplication(config);
+            var online=SequenceRunner.RunOnPlatformAsync(s,live,config,ScenarioLibrary.BuiltIn(),aliases).GetAwaiter().GetResult();
+            var disconnected=SequenceRunner.Run(s,application:SignalChainProject.Blank("Disconnected"),variableAliases:aliases);
+            bool rejects=SequenceRunner.ValidateBlock(new TestBlock {Kind=BlockKind.SetPinFault,Variable="ACC/SetSpeed",Value=1},live.Variables)!=null && SequenceRunner.ValidateBlock(new TestBlock {Kind=BlockKind.SetPinFault,Variable="IO/AI1/Fault",Value=1.5},live.Variables)!=null;
+            bool recovery=live.Variables.Read("IO/AI1/Fault")==0 && live.Variables.Read("ACC/SetSpeed")==80;
+            bool report=SequenceRunner.HtmlReport([online]).Contains("OpenCircuit") && SequenceRunner.HtmlReport([online]).Contains("ShortToSupply");
+            return (offline.Verdict==Verdict.Passed && online.Verdict==Verdict.Passed && disconnected.Verdict==Verdict.Error && rejects && recovery && report,$"offline={offline.Verdict}; online={online.Verdict}; disconnected={disconnected.Verdict}; invalid={rejects}; recovery={recovery}; report={report}");
+        });
+        Test("AUT-EES-ERROR-ABORT", "Online electrical error and cancellation report latched pins; explicit cleanup clears them", () =>
+        {
+            var cfg = SignalChainProject.Default();
+            TestBlock Load() => new(){Kind=BlockKind.LoadScenario,Text=ScenarioLibrary.Default.Name};
+            TestBlock Fault(int value) => new(){Kind=BlockKind.SetPinFault,Variable="$Pin",Value=value};
+            TestBlock Error() => new(){Kind=BlockKind.Write,Variable="Parameters/TimeGapFactor/X1",Value=0};
+            var aliases = new Dictionary<string,string>{{"Pin","IO/AI1/Fault"}};
+            var b = new Bench(); b.LoadApplication(cfg);
+            var error = SequenceRunner.RunOnPlatformAsync(new TestSequence{Name="error",Blocks={Load(),Fault(1),new(){Kind=BlockKind.Wait,Time=.02},Error(),Fault(0)}},b,cfg,ScenarioLibrary.BuiltIn(),aliases).GetAwaiter().GetResult();
+            bool warned = error.Verdict==Verdict.Error && b.Variables.Read("IO/AI1/Fault")==1 && error.ResidualElectricalFaults.Count==1 &&
+                SequenceRunner.HtmlReport([error]).Contains("Electrical fault still active: IO/AI1/Fault");
+            using var cts = new CancellationTokenSource();
+            var abort = SequenceRunner.RunOnPlatformAsync(new TestSequence{Name="abort",Blocks={Load(),Fault(3),new(){Kind=BlockKind.Wait,Time=.1},Fault(0)}},b,cfg,ScenarioLibrary.BuiltIn(),aliases,
+                update: loaded=>{if(!loaded)cts.Cancel();return Task.CompletedTask;},cancellationToken:cts.Token).GetAwaiter().GetResult();
+            bool aborted = abort.Verdict==Verdict.Aborted && b.Variables.Read("IO/AI1/Fault")==3 && abort.ResidualElectricalFaults.Count==1 &&
+                SequenceRunner.HtmlReport([abort]).Contains("Electrical fault still active: IO/AI1/Fault");
+            var cleanup = SequenceRunner.RunOnPlatformAsync(new TestSequence{Name="cleanup",Blocks={
+                Load(),new(){Kind=BlockKind.Step,Text="Stimulus"},Fault(1),Error(),new(){Kind=BlockKind.Step,Text="Cleanup"},Fault(0),new(){Kind=BlockKind.Wait,Time=.02}}},b,cfg,ScenarioLibrary.BuiltIn(),aliases).GetAwaiter().GetResult();
+            bool cleared = cleanup.Verdict==Verdict.Error && b.Variables.Read("IO/AI1/Fault")==0 && cleanup.ResidualElectricalFaults.Count==0;
+            return (warned && aborted && cleared,$"error warning={warned}; abort warning={aborted}; explicit cleanup={cleared}");
+        });
+        Test("AUT-CALC-APP-001", "Offline compilation installs calculated monitor variables before loading the application", () =>
+        {
+            var cfg=SignalChainProject.Default(); cfg.ObserverTasks.Add(new("CalculatedSpeed",5,0,"Calculated/Copy"));
+            var s=new TestSequence {Name="Calculated observer", Blocks={new(){Kind=BlockKind.Write,Variable="ACC/SetSpeed",Value=80},new(){Kind=BlockKind.Wait,Time=.02},new(){Kind=BlockKind.Check,Variable="Calculated/Copy",Operator="==",Value=80}}};
+            var result=SequenceRunner.Run(s,application:cfg,calculatedVariables:[new("Copy","[ACC/SetSpeed]")]);
+            return (result.Verdict==Verdict.Passed,$"offline={result.Verdict}");
         });
         Test("IO-LAB-001", "Compiled analog input scales virtual voltage and models faults and recovery", () =>
         {

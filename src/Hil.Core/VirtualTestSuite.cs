@@ -83,6 +83,38 @@ public static partial class VirtualTestSuite
             chain.Functions.Remove(z); bool built = b.LoadApplication(chain).Success && b.IoRack.ConnectedChannelCount==1;
             return (rejected && atomic && built, $"rejected={rejected}; atomic={atomic}; executable={built}");
         });
+        Test("RACK-QUALITY-001", "Invalid calculated output preserves invalid pin evidence across analog, digital and PWM", () =>
+        {
+            var b = new Bench();
+            b.ApplyCalculatedVariables([new("Probe","1/0","-",0,10)]);
+            var app = SignalChainProject.Blank("Output quality");
+            app.InstalledBoards.AddRange(["Analog output","Digital output","PWM output"]);
+            app.PutDevice(null,"ECU",["A","D","P"]);
+            app.PutPort(null,new ModelPort { Name="Probe",Direction="Out",Variable="Calculated/Probe" },b.Variables);
+            app.Functions.AddRange([
+                new FunctionBlock {Name="Analog",Type="Voltage Out",Direction="Out",Resource="AO 1",DevicePin="ECU/A",ModelPort="Probe"},
+                new FunctionBlock {Name="Digital",Type="Digital Out",Direction="Out",Resource="DO 1",DevicePin="ECU/D",ModelPort="Probe"},
+                new FunctionBlock {Name="PWM",Type="PWM Out",Direction="Out",Resource="PWM 1",DevicePin="ECU/P",ModelPort="Probe"}
+            ]);
+            if (!b.LoadApplication(app).Success) return (false,"Fixture did not build");
+            string[] pins=["IO/AO1","IO/DO1","IO/PWM1"];
+            bool Invalid() => pins.All(p=>double.IsNaN(b.Variables[p+"/Value"].ReadForEvidence()));
+            bool initial=Invalid(); b.Step(); bool step=Invalid();
+            foreach(string pin in pins) b.Variables.Write(pin+"/Fault",2);
+            b.Step(); bool fault=Invalid();
+            bool rejected=false;
+            try { _=b.Variables["IO/AO1/Value"].ReadChecked(); } catch(InvalidOperationException) { rejected=true; }
+            foreach(string pin in pins) b.Variables.Write(pin+"/Fault",0);
+            b.ApplyCalculatedVariables([new("Probe","0","-",0,10)]); b.Step();
+            bool zero=pins.All(p=>b.Variables[p+"/Value"].ReadChecked()==0);
+            b.ApplyCalculatedVariables([new("Probe","8","-",0,10)]); b.Step();
+            bool recovery=Math.Abs(b.Variables.Read("IO/AO1/Value")-4)<1e-8 &&
+                b.Variables.Read("IO/DO1/Value")==1 && Math.Abs(b.Variables.Read("IO/PWM1/Value")-80)<1e-8;
+            b.Reset();
+            bool reset=Math.Abs(b.Variables.Read("IO/AO1/Value")-4)<1e-8;
+            return (initial&&step&&fault&&rejected&&zero&&recovery&&reset,
+                $"init={initial}; step={step}; fault={fault}; checked read rejects={rejected}; valid zero={zero}; recovery={recovery}; reset={reset}");
+        });
         Test("REVIEW-120-RACK-REBIND", "Editing a calculated output refreshes compiled rack binding", () =>
         {
             var b = new Bench(); b.ApplyCalculatedVariables([new("Probe", "1", "-", 0, 10)]);

@@ -23,7 +23,8 @@ public enum BlockKind
     Loop,           // control flow: repeat the enclosed blocks Value times
     EndLoop,        // control flow: end of a Loop
     Waveform = 14,  // native table or sine stimulus (Text = waveform specification)
-    Ramp = 13       // XIL stimulus: change Variable linearly from its current value to Value over Time seconds
+    Ramp = 13,      // XIL stimulus: change Variable linearly from its current value to Value over Time seconds
+    SetPinFault = 15 // virtual electrical error selection
 }
 
 public sealed class TestBlock
@@ -59,6 +60,7 @@ public sealed class TestBlock
             BlockKind.EndLoop => "End loop",
             BlockKind.Waveform => $"Waveform {Variable} over {t} s: {Text}",
             BlockKind.Ramp => $"Ramp {Variable} → {v} over {t} s",
+            BlockKind.SetPinFault => $"Electrical fault {Variable}: {(Value >= 0 && Value <= 3 && Value == Math.Truncate(Value) ? ((VirtualPinFault)(int)Value).ToString() : v)}",
             _ => Kind.ToString()
         };
     }
@@ -224,10 +226,11 @@ public static class SequenceRunner
             if (live && (!bench.HasLoadedApplication || sequence.Blocks.FirstOrDefault()?.Kind != BlockKind.LoadScenario))
                 throw new InvalidOperationException("Live execution requires a loaded application and an explicit first Load scenario block.");
             if (!live && projectBus is not null) bench.Bus.ConfigureAliveCounters(projectBus.ConfiguredAliveCounters());
+            // Calculated variables must exist before compiling model ports and observer monitors.
+            if (!live && calculatedVariables is { Count: > 0 }) bench.ApplyCalculatedVariables(calculatedVariables);
             if (!live && application is not null && !bench.LoadApplication(application).Success)
                 throw new InvalidOperationException("Build and load a valid application before executing Automation.");
-            // The offline bench gets the experiment's calculated variables; a live bench already has them.
-            if (!live && calculatedVariables is { Count: > 0 }) bench.ApplyCalculatedVariables(calculatedVariables);
+
             if (AutomationVariableAliases.Validate(aliases, bench.Variables) is { } aliasProblem)
                 throw new InvalidOperationException(aliasProblem);
             if (bench.Bus.RepairMessage is { } repair) throw new InvalidOperationException(repair);
@@ -412,7 +415,7 @@ public static class SequenceRunner
             if (string.IsNullOrWhiteSpace(block.Text)) return "Select a scenario.";
             if (library != null && ResolveScenario(library, block.Text, out var problem) == null) return problem;
         }
-        if (block.Kind is BlockKind.Write or BlockKind.Ramp or BlockKind.Waveform or BlockKind.Check or BlockKind.WaitUntil or BlockKind.CheckWhile or BlockKind.If or BlockKind.Log)
+        if (block.Kind is BlockKind.Write or BlockKind.Ramp or BlockKind.Waveform or BlockKind.Check or BlockKind.WaitUntil or BlockKind.CheckWhile or BlockKind.If or BlockKind.Log or BlockKind.SetPinFault)
         {
             if (string.IsNullOrWhiteSpace(block.Variable)) return "Select a variable.";
             if (block.Variable.StartsWith('$') && !AutomationVariableAliases.ValidName(block.Variable[1..]))
@@ -423,6 +426,16 @@ public static class SequenceRunner
                 string? path = AutomationVariableAliases.Resolve(block.Variable, aliases);
                 if (path is null) return $"Unmapped Automation alias '{block.Variable}'.";
                 if (!registry.TryGet(path, out variable!)) return $"Unknown variable '{path}' (reference '{block.Variable}').";
+            }
+            if (block.Kind == BlockKind.SetPinFault)
+            {
+                if (!double.IsFinite(block.Value) || block.Value != Math.Truncate(block.Value) || block.Value < 0 || block.Value > 3)
+                    return "Electrical fault must be 0 (clear), 1 (open), 2 (ground), or 3 (supply).";
+                string candidate = variable?.Path ?? block.Variable;
+                if ((!candidate.StartsWith('$') || registry is not null) && (!candidate.StartsWith("IO/", StringComparison.OrdinalIgnoreCase) || !candidate.EndsWith("/Fault", StringComparison.OrdinalIgnoreCase)))
+                    return "Select a virtual rack IO/.../Fault variable or an alias to it.";
+                if (registry is not null && (variable is not { Writable: true } || !registry.Contains(candidate[..^6] + "/Connected")))
+                    return "Select an existing virtual rack fault channel.";
             }
             if (block.Kind == BlockKind.Waveform)
             {
@@ -507,6 +520,16 @@ public static class SequenceRunner
             case BlockKind.Write:
                 bench.Variables.Write(Path(), b.Value);
                 return new(index, d, Verdict.Info, bench.Time, $"{b.Variable} = {Value(bench.Variables.Read(Path()))}");
+            case BlockKind.SetPinFault:
+            {
+                string path = Path();
+                if (!bench.HasLoadedApplication || bench.Variables.Read(path[..^6] + "/Connected") != 1)
+                    throw new InvalidOperationException($"Electrical fault channel '{path}' is not connected in the loaded application.");
+                var before = (VirtualPinFault)(int)bench.Variables.Read(path);
+                var fault = (VirtualPinFault)(int)b.Value;
+                bench.Variables.Write(path, b.Value);
+                return new(index, d, Verdict.Info, bench.Time, $"{path}: {before} → {fault}; applied to the virtual pin on the next platform step.");
+            }
             case BlockKind.Wait:
                 CheckTime(bench, b.Time);
                 for (long i = 0, steps = Bench.DurationSteps(b.Time); i < steps; i++) await step();

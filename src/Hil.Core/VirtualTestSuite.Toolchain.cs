@@ -797,6 +797,38 @@ public static partial class VirtualTestSuite
                 saved.PlotRasterMs == 100 && saved.PlotTrigger == settings;
             return (pass, $"level={level.TriggerTime}; falling={falling.TriggerTime}; round trip={saved.PlotTrigger == settings}");
         });
+        Test("AUT-EES-001", "Virtual electrical fault blocks execute on compiled pins, reject unconnected routes and recover", () =>
+        {
+            var config=SignalChainProject.Default();
+            var s=new TestSequence { Name="Virtual electrical fault training", Blocks = {
+                new() { Kind=BlockKind.LoadScenario, Text=ScenarioLibrary.Default.Name },
+                new() { Kind=BlockKind.Write, Variable="ACC/SetSpeed", Value=80 },
+                new() { Kind=BlockKind.SetPinFault, Variable="$PotFault", Value=1 },
+                new() { Kind=BlockKind.Wait, Time=.02 },
+                new() { Kind=BlockKind.Check, Variable="ACC/SetSpeed", Operator="==", Value=0 },
+                new() { Kind=BlockKind.SetPinFault, Variable="$PotFault", Value=3 },
+                new() { Kind=BlockKind.Wait, Time=.02 },
+                new() { Kind=BlockKind.Check, Variable="ACC/SetSpeed", Operator="==", Value=216 },
+                new() { Kind=BlockKind.SetPinFault, Variable="$PotFault", Value=0 },
+                new() { Kind=BlockKind.Wait, Time=.02 },
+                new() { Kind=BlockKind.Check, Variable="ACC/SetSpeed", Operator="==", Value=80 } } };
+            var aliases=new Dictionary<string,string> { ["PotFault"]="IO/AI1/Fault" };
+            var offline=SequenceRunner.Run(s,application:config,variableAliases:aliases);
+            var live=new Bench(); live.LoadApplication(config);
+            var online=SequenceRunner.RunOnPlatformAsync(s,live,config,ScenarioLibrary.BuiltIn(),aliases).GetAwaiter().GetResult();
+            var disconnected=SequenceRunner.Run(s,application:SignalChainProject.Blank("Disconnected"),variableAliases:aliases);
+            bool rejects=SequenceRunner.ValidateBlock(new TestBlock {Kind=BlockKind.SetPinFault,Variable="ACC/SetSpeed",Value=1},live.Variables)!=null && SequenceRunner.ValidateBlock(new TestBlock {Kind=BlockKind.SetPinFault,Variable="IO/AI1/Fault",Value=1.5},live.Variables)!=null;
+            bool recovery=live.Variables.Read("IO/AI1/Fault")==0 && live.Variables.Read("ACC/SetSpeed")==80;
+            bool report=SequenceRunner.HtmlReport([online]).Contains("OpenCircuit") && SequenceRunner.HtmlReport([online]).Contains("ShortToSupply");
+            return (offline.Verdict==Verdict.Passed && online.Verdict==Verdict.Passed && disconnected.Verdict==Verdict.Error && rejects && recovery && report,$"offline={offline.Verdict}; online={online.Verdict}; disconnected={disconnected.Verdict}; invalid={rejects}; recovery={recovery}; report={report}");
+        });
+        Test("AUT-CALC-APP-001", "Offline compilation installs calculated monitor variables before loading the application", () =>
+        {
+            var cfg=SignalChainProject.Default(); cfg.ObserverTasks.Add(new("CalculatedSpeed",5,0,"Calculated/Copy"));
+            var s=new TestSequence {Name="Calculated observer", Blocks={new(){Kind=BlockKind.Write,Variable="ACC/SetSpeed",Value=80},new(){Kind=BlockKind.Wait,Time=.02},new(){Kind=BlockKind.Check,Variable="Calculated/Copy",Operator="==",Value=80}}};
+            var result=SequenceRunner.Run(s,application:cfg,calculatedVariables:[new("Copy","[ACC/SetSpeed]")]);
+            return (result.Verdict==Verdict.Passed,$"offline={result.Verdict}");
+        });
         Test("IO-LAB-001", "Compiled analog input scales virtual voltage and models faults and recovery", () =>
         {
             var b = new Bench(); var c = SignalChainProject.Default();

@@ -83,6 +83,53 @@ public static partial class VirtualTestSuite
             chain.Functions.Remove(z); bool built = b.LoadApplication(chain).Success && b.IoRack.ConnectedChannelCount==1;
             return (rejected && atomic && built, $"rejected={rejected}; atomic={atomic}; executable={built}");
         });
+        Test("REVIEW-120-RACK-REBIND", "Editing a calculated output refreshes compiled rack binding", () =>
+        {
+            var b = new Bench(); b.ApplyCalculatedVariables([new("Probe", "1", "-", 0, 10)]);
+            var app = SignalChainProject.Blank("Rack rebind"); app.InstalledBoards.Add("Analog output");
+            app.PutDevice(null, "ECU", ["Output"]);
+            app.PutPort(null, new ModelPort { Name="Probe", Direction="Out", Variable="Calculated/Probe" }, b.Variables);
+            app.Functions.Add(new FunctionBlock { Name="Output", Type="Voltage Out", Direction="Out", Resource="AO 1", DevicePin="ECU/Output", ModelPort="Probe" });
+            if (!b.LoadApplication(app).Success) return (false, "Fixture did not build");
+            b.Step(); double initial = b.Variables.Read("IO/AO1/Value");
+            b.ApplyCalculatedVariables([new("Probe", "9", "-", 0, 10)]); b.Step();
+            double edited = b.Variables.Read("IO/AO1/Value");
+            return (Math.Abs(initial-.5)<1e-9 && Math.Abs(edited-4.5)<1e-9, $"initial={initial}; edited={edited}");
+        });
+        Test("REVIEW-121-CAN-QUALITY", "Invalid calculated CAN source suppresses frame and recovers with valid zero", () =>
+        {
+            var b = new Bench();
+            const string dbc = """
+                BO_ 100 Probe: 1 ECU
+                 SG_ V : 0|8@1+ (1,0) [0|255] "" ECU
+                BA_ "GenMsgCycleTime" BO_ 100 20;
+                """;
+            b.Bus.Load(Bus.DbcDatabase.Parse(dbc), [new("Probe/V", "Calculated/Probe", Bus.MappingDirection.ModelToBus)]);
+            b.ApplyCalculatedVariables([new("Probe", "1/0")]); b.Step();
+            bool blocked = b.Bus.Trace.Count == 0 && b.Bus.MappingFault?.Contains("Calculated/Probe") == true;
+            b.ApplyCalculatedVariables([new("Probe", "0")]); b.Step();
+            bool recovery = b.Bus.MappingFault is null && b.Bus.Trace.Count == 1 && b.Bus.LatestFrame("Probe")?.Data[0] == 0;
+            return (blocked && recovery, $"invalid blocked={blocked}; zero recovery={recovery}");
+        });
+        Test("REVIEW-122-TRAFFIC-CONTACT", "Initial and lateral overlap latch traffic collision; adjacent and cleared objects do not", () =>
+        {
+            bool Collides(TrafficObject obj, double seconds)
+            {
+                var b = new Bench(); var scenario = new ScenarioDefinition { Initial = new(0,0,100,0), Traffic = { obj } };
+                b.LoadScenario(scenario); b.Run(seconds); return b.Model.Collided;
+            }
+            bool initial = Collides(new("Contact", "Car", 0, 0, 0), .02);
+            bool lateral = Collides(new("Cut in", "Car", -1, -3, 0, 1, 0, 3), 3);
+            bool adjacent = !Collides(new("Adjacent", "Car", -1, -3, 0), 3);
+            bool cleared = !Collides(new("Cleared", "Car", -6, 0, 0), 3);
+            return (initial && lateral && adjacent && cleared, $"initial={initial}; lateral={lateral}; adjacent clear={adjacent}; longitudinal clear={cleared}");
+        });
+        Test("REVIEW-123-WAVEFORM-NULL", "Missing waveform specification is a controlled validation failure", () =>
+        {
+            var block = new TestBlock { Kind=BlockKind.Waveform, Variable="ACC/SetSpeed", Time=.1, Text=null! };
+            var problem = SequenceRunner.ValidateBlock(block, new Bench().Variables);
+            return (problem?.Contains("waveform specification") == true, problem ?? "Unexpected acceptance");
+        });
         Test("SIM-001","Fixed virtual time",()=>{
             var s=new Simulation(); for(int i=0;i<500;i++)s.Step();
             return (Math.Abs(s.Current.Time-10)<1e-8,$"time={s.Current.Time:F6} s"); });

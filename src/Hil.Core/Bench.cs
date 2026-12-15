@@ -154,6 +154,8 @@ public sealed class Bench
             HashSet<string>? suppressed = Scenario.FaultActive(ScenarioDefinition.RadarMessageLoss, t)
                 ? new HashSet<string>(radarMessages, StringComparer.Ordinal) : null;
             Bus.Process(t, Variables, suppressed, Simulation.StepSeconds, applicationCanInputs, applicationCanOutputs);
+            if (Bus.MappingFault is { } fault)
+                Events.Append((long)Math.Round(t / Simulation.StepSeconds), t, "VirtualCanBus", "MappingFault", fault, null);
         }
         if (radarMessages.Count == 0) Model.RadarValid = SensorValid;
         IoRack.ApplyInputs();
@@ -356,5 +358,6 @@ public sealed class Bench
             Variables.Remove(old.Path);
         foreach (var v in list) Variables.Add(v);
         calculated = definitions.ToList();
+        IoRack.RefreshModelBindings(Variables);
     }
 }

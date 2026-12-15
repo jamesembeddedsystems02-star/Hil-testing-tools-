@@ -521,6 +521,7 @@ public static class SequenceRunner
             if (block.Kind == BlockKind.Waveform)
             {
                 if (variable is { Writable: false }) return $"'{block.Variable}' is read-only.";
+                if (string.IsNullOrWhiteSpace(block.Text)) return "Enter a waveform specification.";
                 try { _ = AutomationWaveform.Parse(block.Text, block.Time, variable); }
                 catch (ArgumentException ex) { return ex.Message; }
             }

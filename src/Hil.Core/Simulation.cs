@@ -93,7 +93,8 @@ public sealed class Simulation
         double gap = Math.Max(0, rawGap);
         double time = ++stepCount * StepSeconds;
 
-        // Contact detection: the lead vehicle, or any in-path object whose near edge we just passed.
+        // Contact detection: primary lead, or overlapping traffic at the ego front-bumper reference.
+        // The simplified model uses the participant's longitudinal length, not a full ego body.
         bool collision = false;
         if (rawGap <= 0 && s.Gap > 0) { collision = true; CollisionWith = "Lead vehicle"; ImpactSpeed = meanSpeed - LeadSpeed; }
         foreach (var obj in Traffic)
@@ -101,13 +102,33 @@ public sealed class Simulation
             if (collision) break;
             var before = obj.StateAt(t, previousTravel);
             var after = obj.StateAt(time, EgoTravel);
-            if (before.Distance > 0 && after.Distance <= 0 && (obj.InPath(before.Lateral) || obj.InPath(after.Lateral)))
-            { collision = true; CollisionWith = obj.Name; ImpactSpeed = meanSpeed - obj.Speed; }
+            if (TrafficContact(obj, before, after))
+            { collision = true; CollisionWith = obj.Name; ImpactSpeed = Math.Abs(meanSpeed - obj.Speed); }
         }
         if (collision) { mode = ModeCollision; a = 0; }
         var next = FindTarget(time, gap);
         return Current = new(time, v, LeadSpeed, gap, a, RadarValid, mode)
         { Collision = collision, TargetDistance = next.Distance, TargetSpeed = next.Speed, Target = next.Name };
+    }
+
+    // Intersect the two swept overlap intervals on the same 20 ms tick; merely
+    // being in the lane at a different instant does not establish contact.
+    static bool TrafficContact(TrafficObject obj, (double Distance, double Lateral) before,
+        (double Distance, double Lateral) after)
+    {
+        double enter = 0, exit = 1;
+        bool Clip(double start, double end, double min, double max)
+        {
+            double delta = end - start;
+            if (delta == 0) return start >= min && start <= max;
+            double a = (min - start) / delta, b = (max - start) / delta;
+            enter = Math.Max(enter, Math.Min(a, b));
+            exit = Math.Min(exit, Math.Max(a, b));
+            return enter <= exit;
+        }
+        double width = TrafficObject.EgoHalfWidth + obj.HalfWidth;
+        return Clip(before.Distance, after.Distance, -obj.Length, 0) &&
+            Clip(before.Lateral, after.Lateral, -width, width);
     }
 
     // Simplified post-impact behaviour: the ego is held against the struck object (no rebound or damage model).

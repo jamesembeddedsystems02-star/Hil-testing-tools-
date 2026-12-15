@@ -20,9 +20,9 @@ public static partial class VirtualTestSuite
                 && evt.Verdict == Verdict.Passed && rise.Verdict == Verdict.Passed && settle.Verdict == Verdict.Passed;
             // The reference check fails where the ego vehicle starts braking, after the lead brakes at 5 s.
             bool where = reference.Evidence.Contains("at t = 6.22 s", StringComparison.Ordinal)
-                && reference.Plot!.Markers.Single().Time is > 6.2 and < 6.25;
+                && reference.Plot is { Markers.Count: 1 } referencePlot && referencePlot.Markers[0].Time is > 6.2 and < 6.25;
             bool plots = new[] { band, reference, evt, rise, settle }.All(b => b.Plot is { Panels.Count: > 0 })
-                && evt.Plot!.Panels.Count == 2 && reference.Plot.Panels[0].Series.Count == 4;
+                && evt.Plot is { Panels.Count: 2 } && reference.Plot is { Panels.Count: > 0 } plot && plot.Panels[0].Series.Count == 4;
             string html = SequenceRunner.HtmlReport([r], "TC-AUT-08");
             bool htmlPlots = html.Contains("<h3>Evaluation plots</h3>", StringComparison.Ordinal)
                 && html.Split("<svg xmlns", StringSplitOptions.None).Length - 1 == 5 && html.Contains("left tolerance 6.22 s", StringComparison.Ordinal);

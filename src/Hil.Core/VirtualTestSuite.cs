@@ -118,7 +118,9 @@ public static partial class VirtualTestSuite
                 var b = new Bench(); var scenario = new ScenarioDefinition { Initial = new(0,0,100,0), Traffic = { obj } };
                 b.LoadScenario(scenario); b.Run(seconds); return b.Model.Collided;
             }
-            bool initial = Collides(new("Contact", "Car", 0, 0, 0), .02);
+            var initialBench = new Bench();
+            initialBench.LoadScenario(new ScenarioDefinition { Initial = new(0,0,100,0), Traffic = { new("Contact", "Car", 0, 0, 0) } });
+            bool initial = initialBench.Model.Collided && Collides(new("Contact", "Car", 0, 0, 0), .02);
             bool lateral = Collides(new("Cut in", "Car", -1, -3, 0, 1, 0, 3), 3);
             bool adjacent = !Collides(new("Adjacent", "Car", -1, -3, 0), 3);
             bool cleared = !Collides(new("Cleared", "Car", -6, 0, 0), 3);
@@ -129,6 +131,15 @@ public static partial class VirtualTestSuite
             var block = new TestBlock { Kind=BlockKind.Waveform, Variable="ACC/SetSpeed", Time=.1, Text=null! };
             var problem = SequenceRunner.ValidateBlock(block, new Bench().Variables);
             return (problem?.Contains("waveform specification") == true, problem ?? "Unexpected acceptance");
+        });
+        Test("REVIEW-EVAL-QUALITY", "Evaluation cannot pass invalid calculated evidence and preserves genuine zero", () =>
+        {
+            var s = new TestSequence { Name="Quality evaluation", Blocks = {
+                new() { Kind=BlockKind.Wait, Time=.02 },
+                new() { Kind=BlockKind.EvaluateBand, Variable="Calculated/Probe", Value=-1, Value2=1 } } };
+            var invalid = SequenceRunner.Run(s, calculatedVariables:[new("Probe","1/0")]);
+            var valid = SequenceRunner.Run(s, calculatedVariables:[new("Probe","0")]);
+            return (invalid.Verdict==Verdict.Error && invalid.Blocks.Any(b=>b.Evidence.Contains("Invalid recorded evidence")) && valid.Verdict==Verdict.Passed, $"invalid={invalid.Verdict}; genuine zero={valid.Verdict}");
         });
         Test("SIM-001","Fixed virtual time",()=>{
             var s=new Simulation(); for(int i=0;i<500;i++)s.Step();

@@ -46,6 +46,18 @@ public sealed class Simulation
             CollisionWith = "Lead vehicle";
             ImpactSpeed = Math.Max(0, config.EgoSpeed - config.LeadSpeed);
         }
+        else
+        {
+            foreach (var obj in Traffic)
+            {
+                var atStart = obj.StateAt(0, 0);
+                if (!TrafficContact(obj, atStart, atStart)) continue;
+                CollisionWith = obj.Name;
+                ImpactSpeed = Math.Abs(config.EgoSpeed - obj.Speed);
+                Current = Current with { Collision = true, Mode = ModeCollision, TargetDistance = 0, TargetSpeed = obj.Speed, Target = obj.Name };
+                break;
+            }
+        }
     }
 
     static Sample Initial(VirtualBenchConfig c) =>

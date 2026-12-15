@@ -116,13 +116,13 @@ public sealed class Bench
         // or bus state. Discarding here silently lost active captures (#73).
         if (Recorder.IsRecording) Recorder.Stop();
         var calibration = Model.Parameters;
+        Model.Traffic.Clear();
+        Model.Traffic.AddRange(Scenario.Traffic);
         Model.Reset(Scenario.Initial);
         Model.Parameters = calibration;
         VehicleEcus.Reset();
         VehicleEcus.Advance(Model.Current, Model.EgoTravel, 0);
         releasedLeadConditions.Clear();
-        Model.Traffic.Clear();
-        Model.Traffic.AddRange(Scenario.Traffic);
         RadarSensorOk = Scenario.Initial.RadarValid;
         SensorValid = RadarSensorOk;
         ObserverTasks.Reset();

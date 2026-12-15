@@ -80,7 +80,7 @@ public sealed class EvaluationTrace
     {
         if (time.Count >= MaxSamples) { Truncated = true; return; }
         time.Add(clock() - origin);
-        for (int i = 0; i < variables.Length; i++) values[i].Add(variables[i].Read());
+        for (int i = 0; i < variables.Length; i++) values[i].Add(variables[i].ReadForEvidence());
     }
 
     public double[] Time() => time.ToArray();
@@ -222,6 +222,14 @@ public static class AutomationEvaluation
         string path = Resolve(b.Variable);
         var variable = registry[path];
         var V = trace.Values(path);
+        // Plots include the full phase. Reject invalid evidence in any plotted input
+        // rather than allowing NaN comparisons or display fallback to yield PASS.
+        string? InvalidEvidence(string source, double[] samples)
+        {
+            int bad = Array.FindIndex(samples, v => !double.IsFinite(v));
+            return bad < 0 ? null : $"Invalid recorded evidence: {source} at t = {S(T[bad])} s. Guard the expression or record a valid phase.";
+        }
+        if (InvalidEvidence(path, V) is { } invalid) return Result(Verdict.Error, invalid);
         string unit = variable.Unit;
         string label = b.Variable == path ? path : $"{b.Variable} ({path})";
 
@@ -252,6 +260,7 @@ public static class AutomationEvaluation
             {
                 var reference = ReferenceSignal.Parse(b.Text);
                 double[] R = reference.Variable is { } rv ? trace.Values(Resolve(rv)) : T.Select(reference.At).ToArray();
+                if (InvalidEvidence(reference.Variable ?? "reference", R) is { } invalidReference) return Result(Verdict.Error, invalidReference);
                 var upper = new double[i1 - i0 + 1];
                 var lower = new double[upper.Length];
                 int bad = 0, first = -1, worst = i0;
@@ -328,6 +337,7 @@ public static class AutomationEvaluation
             {
                 string eventPath = Resolve(b.Variable2!.Trim());
                 var E = trace.Values(eventPath);
+                if (InvalidEvidence(eventPath, E) is { } invalidEvent) return Result(Verdict.Error, invalidEvent);
                 string eventUnit = registry[eventPath].Unit;
                 string trigger = $"{b.Variable} {b.Operator} {N(b.Value)}", eventText = $"{b.Variable2} {b.Operator2} {N(b.Value2)}";
                 int it = -1;

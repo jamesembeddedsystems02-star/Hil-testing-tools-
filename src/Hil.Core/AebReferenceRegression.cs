@@ -47,7 +47,9 @@ public static class AebReferenceRegression
             blocks.Add(new() { Kind = BlockKind.Comment, Text = $"Stationary-target phase: {speed} km/h, gap {distance} m." });
             blocks.Add(Check("Plant/EgoSpeed", "==", speed));
             blocks.Add(Check("Environment/Gap", "==", distance));
-            blocks.Add(new() { Kind = BlockKind.CheckWhile, Variable = "Environment/Gap", Operator = ">", Value = 0, Time = 15 });
+            blocks.Add(Wait(15));
+            // A tiny positive lower bound rejects contact without treating zero gap as acceptable.
+            blocks.Add(new() { Kind = BlockKind.EvaluateBand, Variable = "Environment/Gap", Value = 0.000001, Value2 = 10000, Time = 0, Time2 = 15 });
             blocks.Add(Check("Simulation/Collision", "==", 0));
             blocks.Add(new()
             {

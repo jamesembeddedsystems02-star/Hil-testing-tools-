@@ -285,7 +285,7 @@ public sealed class HilProject
                 {
                     // Check non-identity fields independently; candidate conflicts are validated after selection.
                     var replacement = mapping with { Signal = candidates[0] };
-                    var repairErrors = new VirtualCanBus(database, [replacement]).ValidateMappings(bench.Variables).ToArray();
+                    var repairErrors = new VirtualCanBus(database, [replacement]).ValidateMappings(scratch.Variables).ToArray();
                     if (repairErrors.Length > 0) throw new InvalidDataException(string.Join(" ", repairErrors));
                     pending.Add(new PendingBusMapping(index, mapping, candidates));
                     continue;
@@ -295,7 +295,7 @@ public sealed class HilProject
         }
         var candidateBus = new VirtualCanBus(database, active);
         candidateBus.ConfigureAliveCounters(BusAliveCounters);
-        var problems = candidateBus.ValidateMappings(bench.Variables).ToArray();
+        var problems = candidateBus.ValidateMappings(scratch.Variables).ToArray();
         if (problems.Length > 0) throw new InvalidDataException(string.Join(" ", problems));
         // The previous project's application must not remain runnable after a
         // different signal chain and communication matrix are applied.

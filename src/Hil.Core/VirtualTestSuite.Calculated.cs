@@ -123,6 +123,25 @@ public static partial class VirtualTestSuite
             return (validity && verdicts && noTrigger && recorded && setup1!=setup2, $"validity={validity}; verdicts={verdicts}; trigger blocked={noTrigger}; quality recorded={recorded}; setup invalidation={setup1!=setup2}");
         });
 
+        Test("CALC-PROJECT-005", "Calculated CAN mappings reopen against incoming project registry, not outgoing bench", () =>
+        {
+            var def = new CalculatedVariableDefinition("SetCopy", "[ACC/SetSpeed]", "km/h", 0, 250);
+            var project = new HilProject { CalculatedVariables = [def] };
+            project.BusMappings = project.BusMappings.Select(m=>m.Signal.EndsWith("ACC_SetSpeed",StringComparison.Ordinal) && m.Direction==Bus.MappingDirection.ModelToBus ? m with { Variable="Calculated/SetCopy" } : m).ToList();
+            var reopened = HilProject.FromJson(project.ToJson());
+            var fresh = new Bench(); reopened.ApplyTo(fresh); fresh.Step();
+            bool freshOk = fresh.Bus.MappingFault is null && fresh.Bus.LatestFrame("ACC_Status") is not null;
+            var existing = new Bench(); existing.ApplyCalculatedVariables([def]); reopened.ApplyTo(existing); existing.Step();
+            bool same = existing.Bus.MappingFault is null && fresh.Bus.LatestFrame("ACC_Status")!.Data.SequenceEqual(existing.Bus.LatestFrame("ACC_Status")!.Data);
+            var invalid = HilProject.FromJson(project.ToJson()); invalid.CalculatedVariables.Clear();
+            string before = project.CaptureLiveState(existing).ToJson(); double time=existing.Time;
+            bool rejected=false; try { invalid.ApplyTo(existing); } catch (InvalidDataException ex) { rejected=ex.Message.Contains("Calculated/SetCopy"); }
+            bool atomic=existing.Time==time && existing.Variables.Contains("Calculated/SetCopy") && project.CaptureLiveState(existing).ToJson()==before;
+            var legacy = new HilProject { CalculatedVariables=[def], DbcText="BO_ 10 One: 1 ECU\n SG_ V : 0|8@1+ (1,0) [0|255] \"\" ECU\nBO_ 11 Two: 1 ECU\n SG_ V : 0|8@1+ (1,0) [0|255] \"\" ECU", BusMappings=[new("V","Calculated/SetCopy",Bus.MappingDirection.ModelToBus)] };
+            var scratch = new Bench(); legacy.ApplyTo(scratch,allowLegacyBusRepair:true);
+            bool repair=scratch.Bus.PendingMappings.Count==1 && scratch.Variables.Contains("Calculated/SetCopy");
+            return (freshOk && same && rejected && atomic && repair, $"fresh={freshOk}; identical={same}; invalid rejected={rejected}; unchanged={atomic}; legacy repair={repair}");
+        });
         Test("VAR-CALC-002", "Invalid calculated variable rejects the project before touching the live bench", () =>
         {
             var bench = new Bench();

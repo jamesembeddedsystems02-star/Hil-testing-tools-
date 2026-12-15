@@ -18,6 +18,7 @@ public sealed class Bench
     HashSet<string>? applicationCanOutputs;
     (string Path, double Value)[] simulatedInputs = [];
     bool simulatedRadarInput;
+    bool simulatedRadarCommand = true;
     public IReadOnlyCollection<string> LoadedCanOutputs => applicationCanOutputs?.ToArray() ?? Array.Empty<string>();
     public bool HasLoadedApplication => applicationCanInputs != null;
     public IReadOnlyCollection<string> LoadedCanInputs =>
@@ -129,7 +130,8 @@ public sealed class Bench
         VehicleEcus.Advance(Model.Current, Model.EgoTravel, 0);
         releasedLeadConditions.Clear();
         RadarSensorOk = Scenario.Initial.RadarValid;
-        SensorValid = RadarSensorOk;
+        SensorValid = RadarSensorOk && !Scenario.FaultActive(ScenarioDefinition.RadarInvalid, 0);
+        simulatedRadarCommand = true;
         ObserverTasks.Reset();
         Bus.Reset();
         Events.Reset();
@@ -139,7 +141,7 @@ public sealed class Bench
             Variables.Write(input.Path, input.Value);
             Events.Append(0, 0, "Configuration", "SimulatedInputInitialValue", input.Path, input.Value);
         }
-        SensorValid = RadarSensorOk;
+        if (simulatedRadarInput) Model.RadarValid = simulatedRadarCommand && SensorValid;
         IoRack.Reset();
     }
 
@@ -168,7 +170,14 @@ public sealed class Bench
             if (Bus.MappingFault is { } fault)
                 Events.Append((long)Math.Round(t / Simulation.StepSeconds), t, "VirtualCanBus", "MappingFault", fault, null);
         }
-        if (radarMessages.Count == 0 && !simulatedRadarInput) Model.RadarValid = SensorValid;
+        if (simulatedRadarInput)
+        {
+            bool effective = simulatedRadarCommand && SensorValid;
+            if (effective != Model.RadarValid)
+                Events.Append((long)Math.Round(t / Simulation.StepSeconds), t, "Configuration", "SimulatedRadarEffectiveChanged", RadarValidityInput, effective ? 1 : 0);
+            Model.RadarValid = effective;
+        }
+        else if (radarMessages.Count == 0) Model.RadarValid = SensorValid;
         IoRack.ApplyInputs();
         // Sample-and-hold observer releases for [t, t + 20 ms) read the start-of-step state.
         ObserverTasks.AdvancePlantStep(Variables);
@@ -232,7 +241,15 @@ public sealed class Bench
         r.Add(new Variable("Sensor/Radar/ObjValid", "-", VariableKind.Measurement, 0, 1, "Radar reports valid data", () => SensorValid ? 1 : 0));
         r.Add(new Variable("Sensor/Radar/TTC", "s", VariableKind.Measurement, 0, 99, "Time to collision with tracked object (99 = not closing)", TimeToCollision));
         r.Add(new Variable(RadarValidityInput, "-", VariableKind.Input, 0, 1, "Radar validity received through the mapped CAN signal",
-            () => Model.RadarValid ? 1 : 0, v => Model.RadarValid = v >= 0.5));
+            () => Model.RadarValid ? 1 : 0, v =>
+            {
+                if (simulatedRadarInput)
+                {
+                    simulatedRadarCommand = v >= 0.5;
+                    Model.RadarValid = simulatedRadarCommand && SensorValid;
+                }
+                else Model.RadarValid = v >= 0.5;
+            }));
         r.Add(new Variable("ACC/SetSpeed", "km/h", VariableKind.Input, 0, 216, "Driver set speed", () => Model.SetSpeed * 3.6, v => Model.SetSpeed = v / 3.6));
         r.Add(new Variable("ACC/Mode", "-", VariableKind.Measurement, 0, 4, "0 Ready, 1 ACC, 2 AEB, 3 Radar unavailable, 4 Collision",
             () => VariableRegistry.ModeCode(Model.Current.Mode)));

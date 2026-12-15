@@ -196,7 +196,7 @@ public static partial class VirtualTestSuite
             var events=b.Events.Entries.Where(e=>e.Kind.StartsWith("CanTxQuality")).ToArray();
             bool transitions=events.Length==2 && events[0].Kind=="CanTxQualitySuppressed" && events[1].Kind=="CanTxQualitySuppressionEnded" &&
                 Math.Abs(events[0].VirtualTime)<1e-8 && Math.Abs(events[1].VirtualTime-.1)<1e-8;
-            bool frames=b.Bus.Trace.Count==5 && b.Bus.Trace.All(x=>x.Seconds>=.1-1e-8);
+            bool frames=b.Bus.Trace.Count==5 && b.Bus.Trace.All(x=>x.Time>=.1-1e-8);
             bool evidence=result.Blocks.Any(x=>x.Evidence.Contains("CanTxQualitySuppressed")) &&
                 result.Blocks.Any(x=>x.Evidence.Contains("CanTxQualitySuppressionEnded"));
             bool recovered=b.Bus.MappingFault is null && !b.Bus.HasOutputSuppression("Probe");

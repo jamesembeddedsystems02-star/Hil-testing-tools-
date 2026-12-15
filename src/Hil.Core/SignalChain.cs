@@ -250,7 +250,7 @@ public sealed class SignalChainProject
         var log = new List<string> { $"Build started {DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}", $"Application: {ApplicationName}", $"Platform: {Platform}" };
         var conflicts = Validate(variables);
         VirtualTaskSchedule? schedule = null;
-        try { schedule = new VirtualTaskSchedule(ObserverTasks); }
+        try { schedule = new VirtualTaskSchedule(ObserverTasks, variables); }
         catch (ArgumentException ex) { conflicts.Add(new("Error", "Virtual observer tasks", ex.Message)); }
         foreach (var x in conflicts) log.Add($"{x.Severity}: {x.Element}: {x.Message}");
         int errors = conflicts.Count(x => x.Severity == "Error");
@@ -261,7 +261,7 @@ public sealed class SignalChainProject
         }
         log.Add($"Validated the virtual bindings for {Functions.Count} function block(s) and {Ports.Count} model port(s); no hardware I/O code generated.");
         log.Add("Plant configuration: fixed 20 ms (model step, bus cycle, recorder).");
-        log.Add("Observer release preview [0,1000 ms): virtual timestamps, no sub-step execution or hardware timing guarantee.");
+        log.Add("Observer release forecast [0,1000 ms): independent read-only sample callbacks on held plant state; no sub-step plant execution or hardware timing guarantee.");
         foreach (var task in schedule!.Summarize(1000))
             log.Add($"Observer {task.Name}: {task.PeriodMs} ms period, {task.OffsetMs} ms offset, {task.Releases} releases, first {task.FirstMs?.ToString() ?? "—"} ms, last {task.LastMs?.ToString() ?? "—"} ms.");
         log.Add($"Build finished: {ApplicationName}.rta (virtual) — {conflicts.Count(x => x.Severity == "Warning")} warning(s).");
@@ -282,7 +282,7 @@ public sealed class SignalChainProject
         b.AppendLine("virtual_boards: " + string.Join(", ", InstalledBoards));
         b.AppendLine("virtual_observer_tasks (no sub-step plant execution):");
         foreach (var task in new VirtualTaskSchedule(ObserverTasks).Summarize(1000))
-            b.AppendLine($"  - {task.Name}: period {task.PeriodMs} ms; offset {task.OffsetMs} ms");
+            b.AppendLine($"  - {task.Name}: period {task.PeriodMs} ms; offset {task.OffsetMs} ms; priority {task.Priority}; monitor {task.MonitorVariable}");
         b.AppendLine("io:");
         foreach (var f in Functions)
             b.AppendLine($"  - {f.Name}: {f.Type} {f.Direction} on {f.Resource}; device {f.DevicePin}; model port {f.ModelPort}");

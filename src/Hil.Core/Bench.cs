@@ -43,7 +43,7 @@ public sealed class Bench
             .Where(f => f.Direction == "Out" && f.Type == "CAN" && !string.IsNullOrWhiteSpace(f.DevicePin))
             .Select(f => compiled.Ports.FirstOrDefault(p => p.Name == f.ModelPort && p.Direction == "Out"))
             .OfType<ModelPort>().Select(p => p.Variable).ToHashSet(StringComparer.OrdinalIgnoreCase) : null;
-        LoadObserverTasks(new VirtualTaskSchedule(compiled.ObserverTasks));
+        LoadObserverTasks(new VirtualTaskSchedule(compiled.ObserverTasks, Variables));
         ApplicationName = compiled.ApplicationName;
         Reset();
         return result;
@@ -157,10 +157,11 @@ public sealed class Bench
         }
         if (radarMessages.Count == 0) Model.RadarValid = SensorValid;
         IoRack.ApplyInputs();
+        // Sample-and-hold observer releases for [t, t + 20 ms) read the start-of-step state.
+        ObserverTasks.AdvancePlantStep(Variables);
         var sample = Model.Step();
         VehicleEcus.Advance(sample, Model.EgoTravel, Simulation.StepSeconds);
         IoRack.SampleOutputs();
-        ObserverTasks.AdvancePlantStep();
         Diagnostics.Observe(sample, Variables.Read("Vehicle/Input/SupplyVoltage"));
         Events.ObserveModelStep((long)Math.Round(Model.Current.Time / Simulation.StepSeconds), Model.Current.Time);
         Recorder.Capture();

@@ -33,6 +33,24 @@ public static partial class VirtualTestSuite
                 && Reject(Enumerable.Range(0, 33).Select(i => new VirtualTaskDefinition($"T{i}", 10, 0)).ToList()),
                 "100 releases at 10 ms; 10 offset releases starting at 5 ms; fixed plant cadence and reset unchanged.");
         });
+        Test("TASK-EXEC-001", "Independent observer callbacks execute at ordered virtual releases with invalid samples and reset", () =>
+        {
+            var registry = new VariableRegistry(); var observed = new List<string>(); double voltage = 12;
+            registry.Add(new Variable("Fast", "-", VariableKind.Measurement, 0, 20, "", () => { observed.Add("F"); return voltage; }));
+            registry.Add(new Variable("Slow", "-", VariableKind.Measurement, 0, 20, "", () => { observed.Add("S"); return voltage; }));
+            var schedule = new VirtualTaskSchedule([new("Fast", 5, 0, "Fast", 10), new("Slow", 10, 0, "Slow", 1)], registry);
+            schedule.AdvancePlantStep(registry); bool order = string.Join("", observed) == "SFFSFF";
+            voltage=double.NaN; schedule.AdvancePlantStep(registry); var stats=schedule.Snapshot();
+            bool invalid=stats[0].Releases==8 && stats[0].ValidSamples==4 && stats[0].InvalidSamples==4 && stats[0].LastValue is null && stats[0].Minimum==12;
+            voltage=7; schedule.AdvancePlantStep(registry); stats=schedule.Snapshot();
+            bool recovery=stats[0].LastValue==7 && stats[0].Minimum==7 && stats[0].Maximum==12 && stats[1].Releases==6;
+            schedule.Reset(); bool reset=schedule.Snapshot().All(s=>s.Releases==0 && s.ValidSamples==0 && s.LastValue is null);
+            var bench=new Bench(); var cfg=SignalChainProject.Default(); cfg.ObserverTasks.Add(new("Supply",5,1,"Vehicle/Input/SupplyVoltage",2));
+            bool built=bench.LoadApplication(SignalChainProject.FromJson(cfg.ToJson())).Success; bench.Run(.1);
+            var sample=bench.ObserverTasks.Snapshot().Single(); bool held=sample.ValidSamples==20 && sample.FirstMs==1 && sample.LastMs==96 && sample.LastValue==13.5;
+            cfg.ObserverTasks.Add(new("Missing",10,0,"No/Such/Variable")); bool rejected=!cfg.Build(bench.Variables).Success;
+            return (order && invalid && recovery && reset && built && held && rejected, $"order={order}; invalid={invalid}; recovery={recovery}; reset={reset}; real callback count={sample.ValidSamples}; missing rejected={rejected}");
+        });
         Test("CFG-PROJECT-001", "Blank project, virtual board selection, editable routes and multiple application persistence", () =>
         {
             var project = HilProject.Blank("Blank BMS lab"); var b = new Bench(); project.ApplyTo(b);

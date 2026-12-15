@@ -120,7 +120,7 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         bottom.Items.Add(new TabItem { Header = "Build log", Content = buildLog });
         var taskPanel = new DockPanel();
         var taskControls = new StackPanel();
-        taskControls.Children.Add(Ui.Label("Name, period ms, offset ms per line. Example: Monitor, 10, 0. Plant cadence stays fixed at 20 ms.", 11.5));
+        taskControls.Children.Add(Ui.Label("Name, period ms, offset ms[, monitor variable, priority 0–255] per line. Example: Voltage, 5, 0, Vehicle/Input/SupplyVoltage, 1. Read-only observers sample held 20 ms plant state; lower priority number runs first.", 11.5));
         taskEditor.MinHeight = 45;
         taskEditor.MaxHeight = 80;
         taskControls.Children.Add(taskEditor);
@@ -645,7 +645,7 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
     void LoadTaskEditor()
     {
         taskEditor.Text = string.Join(Environment.NewLine, Chain.ObserverTasks.Select(task =>
-            FormattableString.Invariant($"{task.Name}, {task.PeriodMs}, {task.OffsetMs}")));
+            FormattableString.Invariant($"{task.Name}, {task.PeriodMs}, {task.OffsetMs}, {task.MonitorVariable}, {task.Priority}")));
         RefreshTaskSummary();
     }
 
@@ -657,9 +657,11 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
             var fields = line.Split(',', StringSplitOptions.TrimEntries);
-            if (fields.Length != 3 || !int.TryParse(fields[1], out int period) || !int.TryParse(fields[2], out int offset))
-                throw new ArgumentException("Each virtual task needs a name, whole-number period ms, and whole-number offset ms.");
-            tasks.Add(new(fields[0], period, offset));
+            int priority = 0;
+            if (fields.Length is < 3 or > 5 || !int.TryParse(fields[1], out int period) || !int.TryParse(fields[2], out int offset) ||
+                (fields.Length == 5 && !int.TryParse(fields[4], out priority)))
+                throw new ArgumentException("Each virtual task needs name, integer period, offset and optional monitor path and priority.");
+            tasks.Add(new(fields[0], period, offset, fields.Length >= 4 ? fields[3] : "", priority));
         }
         return tasks;
     }
@@ -668,9 +670,10 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
     {
         if (vm is null) return;
         var schedule = vm.Bench.ObserverTasks;
-        var lines = new List<string> { $"Loaded observer releases [0,{schedule.ElapsedMs} ms) since build or reset. Virtual timestamps only." };
+        var lines = new List<string> { $"Executed observer releases [0,{schedule.ElapsedMs} ms) since build/reset. Held plant state; virtual timestamps only." };
         lines.AddRange(schedule.Snapshot().Select(task =>
-            $"{task.Name}: {task.Releases} releases; first {task.FirstMs?.ToString() ?? "—"} ms; last {task.LastMs?.ToString() ?? "—"} ms"));
+            $"{task.Name}: {task.Releases} releases; first {task.FirstMs?.ToString() ?? "—"} ms; last {task.LastMs?.ToString() ?? "—"} ms" +
+            (task.MonitorVariable.Length == 0 ? "" : $" | {task.MonitorVariable}: {task.ValidSamples} valid, {task.InvalidSamples} invalid; last {task.LastValue?.ToString("G6") ?? "Invalid"}; min {task.Minimum?.ToString("G6") ?? "—"}; max {task.Maximum?.ToString("G6") ?? "—"}")));
         taskSummary.ItemsSource = lines;
     }
 
@@ -683,7 +686,7 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         try
         {
             taskDefinitions = ReadTaskEditor();
-            schedule = new(taskDefinitions);
+            schedule = new(taskDefinitions, vm.Bench.Variables);
         }
         catch (ArgumentException ex)
         {
@@ -748,12 +751,15 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         LoadTimingExample(false);
         yield return "Timing learning lab: nominal and overloaded virtual CPU cases analyzed.";
         string priorTasks = taskEditor.Text;
-        taskEditor.Text = "Monitor, 10, 0\nStaggered, 100, 5";
+        taskEditor.Text = "Monitor, 10, 0, Vehicle/Input/SupplyVoltage, 1\nStaggered, 100, 5";
         bottom.SelectedIndex = 2;
         taskBuild.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, taskBuild));
         if (Chain.ObserverTasks.Count != 2 || !buildLog.Items.OfType<string>().Any(line => line.Contains("100 releases"))
             || !buildLog.Items.OfType<string>().Any(line => line.Contains("first 5 ms")))
             throw new InvalidOperationException("The Configuration task editor did not build 10 ms and offset tasks.");
+        vm.Bench.Run(.1); RefreshTaskSummary();
+        if (!taskSummary.Items.OfType<string>().Any(line => line.Contains("10 valid, 0 invalid")))
+            throw new InvalidOperationException("Runtime observer did not execute ten independent voltage samples.");
         taskEditor.Text = priorTasks;
         Build();
         yield return "virtual observer editor built 100 releases and a 5 ms first release";

@@ -224,6 +224,8 @@ public sealed class SignalChainProject
                         c.Add(new("Error", f.Name, $"Simulation-only input requires a writable model input and initial value in {input.Min}..{input.Max} {input.Unit}."));
                 }
                 c.Add(new("Info", f.Name, "Simulation-only I/O: input initialized at reset in model units; output measurable, no physical channel."));
+                if (f.Direction == "In" && simulatedPort != null && simulatedPort.Variable.Equals(Bench.RadarValidityInput, StringComparison.OrdinalIgnoreCase))
+                    c.Add(new("Info", f.Name, "Simulated radar command is gated by scenario sensor validity; sensor faults take precedence and clear restores the command."));
             }
             else if (string.IsNullOrWhiteSpace(f.Resource)) c.Add(new("Error", f.Name, "No hardware resource assigned."));
             else if (InstalledBoards is null || !AvailableResources(f.Type).Contains(f.Resource)) c.Add(new("Error", f.Name, $"Resource '{f.Resource}' is not available for {f.Type}."));

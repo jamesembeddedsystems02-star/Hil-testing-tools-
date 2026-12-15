@@ -23,6 +23,12 @@ internal static class Program
     {
         string outDir = args.Length > 0 ? args[0] : "screenshots";
         Directory.CreateDirectory(outDir);
+        // An unexpected native modal dialog or dispatcher deadlock must fail, not occupy a runner for hours.
+        using var watchdog = new System.Threading.Timer(_ =>
+        {
+            Console.Error.WriteLine("FAIL UI suite exceeded its six-minute process deadline; last completed stage is in ui-smoke.log.");
+            Environment.Exit(124);
+        }, null, TimeSpan.FromMinutes(6), Timeout.InfiniteTimeSpan);
         // Isolate layout preferences from the runner account and exercise persistence.
         string preferencesPath = Path.GetFullPath(Path.Combine(outDir, "tool-panes-test-layout.json"));
         File.WriteAllText(preferencesPath, """
@@ -84,7 +90,13 @@ internal static class Program
                     new Hil.Core.TestBlock { Kind = Hil.Core.BlockKind.Check, Variable = "Simulation/Time", Operator = "==", Value = 60 }
                 }};
                 Task<Hil.Core.SequenceResult>? task = null;
-                Dispatcher.CurrentDispatcher.BeginInvoke(new Action(() => task = vm.RunLiveAutomationAsync(sequence, false)));
+                Dispatcher.CurrentDispatcher.BeginInvoke(new Action(() =>
+                {
+                    // Reproduce the host context that previously dispatched WPF continuations to a pool thread.
+                    var saved = SynchronizationContext.Current;
+                    try { SynchronizationContext.SetSynchronizationContext(null); task = vm.RunLiveAutomationAsync(sequence, false); }
+                    finally { SynchronizationContext.SetSynchronizationContext(saved); }
+                }));
                 var pacingTestClock = Stopwatch.StartNew();
                 while ((task is null || !task.IsCompleted) && pacingTestClock.Elapsed.TotalSeconds < 90) Pump(10);
                 if (task is null || !task.IsCompleted)
@@ -357,7 +369,9 @@ internal static class Program
             }
             catch (Exception ex) { failures.Add("Recording provenance: " + ex.Message); }
             vm.SaveProjectTo(Path.Combine(outDir, "ui-smoke-project.gshil"));
+            Console.WriteLine("[BLANK-UI] Starting blank project wizard and topology.");
             CheckBlankProjectWorkflow(window, tabs, outDir);
+            Console.WriteLine("[BLANK-UI] Returned from blank project workflow.");
 
             // Persist a hidden pane, close the entire workbench and reopen it as a fresh
             // MainWindow instance. This detects layout preferences that exist only in memory.
@@ -373,6 +387,9 @@ internal static class Program
                 if (rememberedPane.Visibility != Visibility.Collapsed || !File.Exists(preferencesPath))
                     failures.Add("Pane did not save hidden state to user preferences.");
             }
+            Console.WriteLine("[Close] Saving restored project before closing the first workbench.");
+            vm.SaveProjectTo(Path.Combine(outDir, "ui-smoke-project.gshil"));
+            if (vm.HasUnsavedProjectChanges) throw new InvalidOperationException("Project remained dirty immediately after save.");
             window.Close();
 
             var reopenedWindow = new MainWindow
@@ -430,6 +447,9 @@ internal static class Program
                 }
             }
             CheckLegacyMappingRepair(reopenedWindow, reopenedTabs, outDir);
+            var reopenedVm = (WorkbenchViewModel)reopenedWindow.DataContext;
+            reopenedVm.SaveProjectTo(Path.Combine(outDir, "ui-smoke-reopened.gshil"));
+            if (reopenedVm.HasUnsavedProjectChanges) throw new InvalidOperationException("Reopened workbench remained dirty immediately after save.");
             reopenedWindow.Close();
             Console.WriteLine("[Layout] Pane visibility and floating dimensions tested across a fresh workbench.");
         }
@@ -502,6 +522,7 @@ internal static class Program
         }
         void Dialog(string title, string apply, Action open, Action<Window> edit)
         {
+            Console.WriteLine("[BLANK-UI] Opening " + title);
             Exception? failure = null; bool seen = false;
             var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
             timer.Tick += (_,_) =>
@@ -529,6 +550,7 @@ internal static class Program
             try { open(); } finally { timer.Stop(); watchdog.Stop(); }
             if (failure is not null) throw failure;
             if (!seen) throw new InvalidOperationException("Expected modal UI did not open: " + title);
+            Console.WriteLine("[BLANK-UI] Accepted " + title);
             Pump(150);
         }
         try
@@ -591,6 +613,7 @@ internal static class Program
             Find<TextBox>(automation,t=>t.Name=="AutomationValueEditor").Text="9"; Click(automation,"Apply block properties");
             if(vm.Project.Sequences.Single().Blocks.Count!=4) throw new InvalidOperationException("UI sequence was not assembled.");
             Ribbon(automation,"Home");
+            Console.WriteLine("[BLANK-UI] Executing online voltage sequence.");
             var last=vm.Bench.Recorder.Last; Click(automation,"Run on platform");
             var clock=Stopwatch.StartNew(); while(vm.LiveAutomationActive && clock.Elapsed.TotalSeconds<15) Pump(100);
             Pump(300);
@@ -609,7 +632,7 @@ internal static class Program
                 throw new InvalidOperationException("UI-created topology and test did not survive native save/reopen.");
             Console.WriteLine("[BLANK-UI-001] Wizard, board, device, model port, function, context-menu wiring, build, live run, online DTC test, captured measurement and report, and project round trip passed. Harness supplies output paths.");
         }
-        catch(Exception ex) { failures.Add("Blank project UI workflow: "+ex); }
+        catch(Exception ex) { Console.Error.WriteLine("FAIL Blank project UI workflow: " + ex); failures.Add("Blank project UI workflow: "+ex); }
         finally
         {
             if(vm.LiveAutomationActive) { vm.AbortLiveAutomation(); Pump(500); }

@@ -40,6 +40,7 @@ jobs:
 
   ui-smoke:
     runs-on: windows-latest
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -52,7 +53,11 @@ jobs:
       - name: Open the workbench, exercise every workspace and capture screenshots
         env:
           HIL_PRINT_SCREENSHOTS: ${{ inputs.print_screenshots && 'true' || 'false' }}
-        run: dotnet run --project tests/Hil.UiSmoke/Hil.UiSmoke.csproj -c Release -- screenshots
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force screenshots | Out-Null
+          dotnet run --project tests/Hil.UiSmoke/Hil.UiSmoke.csproj -c Release -- screenshots 2>&1 | Tee-Object -FilePath screenshots/ui-smoke.log
+          exit $LASTEXITCODE
       - uses: actions/upload-artifact@v4
         if: always()
         with:

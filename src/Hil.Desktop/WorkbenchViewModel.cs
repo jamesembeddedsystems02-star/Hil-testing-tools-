@@ -533,8 +533,28 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
 
     /// <summary>Serial UI-thread ownership of the existing virtual bench.
     /// The ordinary platform timer is stopped; cooperative pacing is not real-time scheduling.</summary>
-    public async Task<SequenceResult> RunLiveAutomationAsync(TestSequence sequence, bool recordMeasurement, bool paced = true)
+    public Task<SequenceResult> RunLiveAutomationAsync(TestSequence sequence, bool recordMeasurement, bool paced = true)
     {
+        // WPF owns the shared bench, recorder, observable collections and all subscribers.
+        // Routed events raised by an STA test or other host can enter with no current
+        // SynchronizationContext. Install the owning dispatcher context for the async
+        // call, then restore the caller's context. All awaited continuations in the
+        // core runner consequently return to the owning dispatcher, including cleanup.
+        var dispatcher = timer.Dispatcher;
+        if (!dispatcher.CheckAccess())
+            return dispatcher.InvokeAsync(() => RunLiveAutomationAsync(sequence, recordMeasurement, paced)).Task.Unwrap();
+        var previous = SynchronizationContext.Current;
+        try
+        {
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(dispatcher));
+            return RunLiveAutomationCoreAsync(sequence, recordMeasurement, paced);
+        }
+        finally { SynchronizationContext.SetSynchronizationContext(previous); }
+    }
+
+    async Task<SequenceResult> RunLiveAutomationCoreAsync(TestSequence sequence, bool recordMeasurement, bool paced)
+    {
+        timer.Dispatcher.VerifyAccess();
         RequireNoLiveAutomation();
         if (RequiresUiRecovery || !IsApplicationCurrent)
             throw new InvalidOperationException("Build and load a healthy, current application first.");
@@ -559,6 +579,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         {
             async Task Update(bool scenarioLoaded)
             {
+                timer.Dispatcher.VerifyAccess();
                 if (scenarioLoaded)
                 {
                     PlatformReset?.Invoke();
@@ -592,6 +613,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
                     if (scenarioLoaded || steps % 5 == 0)
                         SetOnlinePacingStatus($"Online lag {lag:F1} ms · overruns {overruns}/{steps}");
                 }
+                timer.Dispatcher.VerifyAccess();
                 if (!IsApplicationCurrent)
                     throw new InvalidOperationException("Application configuration changed during the live run; evidence cannot continue.");
                 cancellation.Token.ThrowIfCancellationRequested();
@@ -614,6 +636,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
             }
             finally
             {
+                timer.Dispatcher.VerifyAccess();
                 liveAutomationCancellation = null;
                 if (completedPacing is { } timing)
                 {

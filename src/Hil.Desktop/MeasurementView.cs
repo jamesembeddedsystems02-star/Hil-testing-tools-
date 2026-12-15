@@ -483,7 +483,7 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
     void Add(InstrumentSpec spec)
     {
         var canvas = CanvasFor(spec.Layout);
-        var i = Instrument.Create(vm!.Bench, spec);
+        var i = Instrument.Create(vm!.Bench, spec, vm, navigator.Rebuild);
         if (spec.X < 0 || spec.Y < 0) { var (x, y) = FreeSpot(spec.Layout, i.Width, i.Height); i.Spec = spec with { X = x, Y = y }; }
         Canvas.SetLeft(i, i.Spec.X); Canvas.SetTop(i, i.Spec.Y);
         i.Selected += Select;
@@ -580,7 +580,7 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
         }
         if (selected is null || vm is null) { propInfo.Text = "Select an instrument on the layout."; propTitle.Text = propYMin.Text = propYMax.Text = ""; return; }
         var s = selected.Spec;
-        var vars = s.Variables.Select(p => vm.Bench.Variables[p]).Select(v => $"• {v.Path} [{v.Unit}] {(v.Writable ? "(writable)" : "(read-only)")}");
+        var vars = HilProject.IsBusInstrument(s.Type) ? new[] { $"• Bus target: {s.BusTarget}" } : s.Variables.Select(p => vm.Bench.Variables[p]).Select(v => $"• {v.Path} [{v.Unit}] {(v.Writable ? "(writable)" : "(read-only)")}");
         propInfo.Text = $"Instrument: {s.Type}\nLayout: {s.Layout}\nPosition: {s.X:0}, {s.Y:0} · size {selected.Width:0} × {selected.Height:0}\nConnected variables:\n{string.Join("\n", vars)}";
         propTitle.Text = s.Title;
         propYMin.Text = s.YMin is double lo ? Ui.Num(lo) : "";
@@ -641,10 +641,20 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
     void AddInstrumentForSelection()
     {
         if (vm is null) return;
-        var paths = variables.SelectedItems.OfType<VariableRow>().Select(r => r.Path).ToList();
-        if (paths.Count == 0) { vm.Log("Select one or more variables in the Variable Browser first."); return; }
         string type = selector.SelectedItem as string ?? "Display";
         string layout = ActiveLayout;
+        if (HilProject.IsBusInstrument(type))
+        {
+            bottom.SelectedItem = navigatorTab;
+            string? target = type == "Bus Message Switch" ? navigator.SelectedMessage : navigator.SelectedSignal;
+            if (string.IsNullOrWhiteSpace(target)) { vm.Log("Select the message or signal in Bus Navigator first."); return; }
+            Add(new InstrumentSpec(type, [], type + ": " + target, Layout: layout, BusTarget: target));
+            StoreLayout();
+            vm.Log($"{type} added to '{layout}' for {target}.");
+            return;
+        }
+        var paths = variables.SelectedItems.OfType<VariableRow>().Select(r => r.Path).ToList();
+        if (paths.Count == 0) { vm.Log("Select one or more variables in the Variable Browser first."); return; }
         if (type == "Table Editor")
         {
             var table = paths.Select(Bench.FindTable).FirstOrDefault(t => t is not null);
@@ -865,6 +875,25 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
             bench.Run(.5);
             if (bus.Overrides.Count != 0 || vm.Project.CaptureLiveState(bench).BusNavigator is not null)
                 throw new InvalidOperationException("TC-BUS-10: releasing the override left manipulation behind.");
+            // Layout instruments operate on the same manipulation state as the Navigator.
+            var switchSpec = new InstrumentSpec("Bus Message Switch", [], "Radar switch", Layout: "Bus controls", BusTarget: radar);
+            var overrideSpec = new InstrumentSpec("Bus Signal Override", [], "Radar validity", Layout: "Bus controls", BusTarget: validity);
+            var sw = (BusControlInstrument)Instrument.Create(bench, switchSpec, vm, navigator.Rebuild);
+            var ov = (BusControlInstrument)Instrument.Create(bench, overrideSpec, vm, navigator.Rebuild);
+            sw.SetTransmission(false); bench.Run(1);
+            if (bench.Model.Current.Mode != Simulation.ModeRadarLost) throw new InvalidOperationException("BUS-LAYOUT-001: switch did not affect simulation.");
+            sw.SetTransmission(true); bench.Run(1);
+            ov.SetOverride(0); bench.Run(.5);
+            if (bench.Model.Current.Mode != Simulation.ModeRadarLost) throw new InvalidOperationException("BUS-LAYOUT-001: override did not affect simulation.");
+            ov.SetOverride(null);
+            var layoutFixture = vm.Project.CaptureLiveState(bench);
+            layoutFixture.Layout.AddRange([switchSpec, overrideSpec]);
+            var restoredLayout = HilProject.FromJson(layoutFixture.ToJson()).Layout.Where(i=>i.Layout=="Bus controls").ToArray();
+            if (restoredLayout.Length!=2 || restoredLayout[0].BusTarget!=radar || restoredLayout[1].BusTarget!=validity ||
+                !restoredLayout.All(i=>i.Variables.Count==0) || BusConfiguration(layoutFixture)!=configBefore)
+                throw new InvalidOperationException("BUS-LAYOUT-001: persisted control targets or bus config incorrect.");
+            foreach (var spec in restoredLayout) Instrument.Create(bench, spec, vm).Refresh();
+            vm.Log("BUS-LAYOUT-001: switch and override layout controls execute and restore.");
             return $"TC-BUS-10: Bus Navigator switched {radar} off (timeout → {Simulation.ModeRadarLost}) and on again, forced {validity}=0; saved with the experiment, bus configuration unchanged.";
         }
         finally

@@ -46,8 +46,10 @@ internal abstract class Instrument : Border
     public abstract void Refresh();
     public virtual void Clear() { }
 
-    public static Instrument Create(Bench bench, InstrumentSpec spec)
+    public static Instrument Create(Bench bench, InstrumentSpec spec, WorkbenchViewModel? vm = null, Action? busChanged = null)
     {
+        if (HilProject.IsBusInstrument(spec.Type))
+            return new BusControlInstrument(bench, spec, vm ?? throw new ArgumentException("Bus controls need an attached workbench."), busChanged);
         foreach (var v in spec.Variables)
             if (!bench.Variables.Contains(v)) throw new KeyNotFoundException($"Variable '{v}' does not exist.");
         bool writable = bench.Variables[spec.Variables[0]].Writable;
@@ -416,5 +418,95 @@ internal sealed class TableEditor : Instrument
     {
         var d = new Microsoft.Win32.SaveFileDialog { Filter = "CSV (*.csv)|*.csv", FileName = table.Name + ".csv" };
         if (d.ShowDialog() == true) System.IO.File.WriteAllText(d.FileName, table.ToCsv(Bench.Variables));
+    }
+}
+
+
+/// <summary>Live bus controls retain a stable message/signal key and resolve it against the current DBC.</summary>
+internal sealed class BusControlInstrument : Instrument
+{
+    readonly WorkbenchViewModel vm;
+    readonly Action? changed;
+    readonly TextBlock status = Ui.Label("", 12);
+    readonly TextBox entry = Ui.Field("0");
+    readonly StackPanel body = new() { Margin = new Thickness(5) };
+    readonly WrapPanel controls = new();
+    bool IsMessage => Spec.Type == "Bus Message Switch";
+    string Target => Spec.BusTarget ?? "";
+    public BusControlInstrument(Bench bench, InstrumentSpec spec, WorkbenchViewModel vm, Action? changed)
+        : base(bench, spec, 300, spec.Type == "Bus Message Switch" ? 115 : 148)
+    {
+        this.vm = vm; this.changed = changed;
+        body.Children.Add(Ui.Label(Target, 11));
+        body.Children.Add(status);
+        if (IsMessage)
+        {
+            controls.Children.Add(Ui.Small("Transmit on", () => SetTransmission(true)));
+            controls.Children.Add(Ui.Small("Transmit off", () => SetTransmission(false)));
+        }
+        else
+        {
+            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            row.Children.Add(Ui.Label("Physical value", 11)); row.Children.Add(entry);
+            body.Children.Add(row);
+            controls.Children.Add(Ui.Small("Apply override", () => {
+                if (!Ui.TryParse(entry.Text, out var value)) throw new ArgumentException("Enter a finite physical value.");
+                SetOverride(value);
+            }));
+            controls.Children.Add(Ui.Small("Release", () => SetOverride(null)));
+        }
+        body.Children.Add(controls); SetBody(body); Refresh();
+    }
+
+    internal void SetTransmission(bool enabled)
+    {
+        vm.RequireNoLiveAutomation();
+        if (!IsMessage || Bench.Bus.Database.FindMessage(Target) is null)
+            throw new InvalidOperationException("Bus message target is unavailable.");
+        if (enabled) Bench.Bus.DisabledMessages.Remove(Target); else Bench.Bus.DisabledMessages.Add(Target);
+        vm.Log($"Layout Bus Navigator: {Target} transmission {(enabled ? "on" : "off")}.");
+        changed?.Invoke(); Refresh();
+    }
+
+    internal void SetOverride(double? value)
+    {
+        vm.RequireNoLiveAutomation();
+        if (IsMessage || Bench.Bus.ResolveSignal(Target) is not { } signal ||
+            Hil.Core.Bus.VirtualCanBus.SignalKey(signal) != Target)
+            throw new InvalidOperationException("Bus signal target is unavailable.");
+        if (value is double v)
+        {
+            if (!double.IsFinite(v) || v < signal.Min || v > signal.Max)
+                throw new ArgumentException($"Enter a finite value in {signal.Min}..{signal.Max} {signal.Unit}.");
+            Bench.Bus.Overrides[Target] = v;
+        }
+        else
+        {
+            Bench.Bus.Overrides.Remove(Target);
+            if (Bench.Bus.ResolveSignal(signal.Name) == signal) Bench.Bus.Overrides.Remove(signal.Name);
+        }
+        vm.Log($"Layout Bus Navigator: {Target} {(value.HasValue ? "forced to " + Ui.Num(value.Value) : "released")}.");
+        changed?.Invoke(); Refresh();
+    }
+
+    public override void Refresh()
+    {
+        if (IsMessage)
+        {
+            bool available = Bench.Bus.Database.FindMessage(Target) is not null;
+            controls.IsEnabled = available;
+            status.Text = !available ? "Target unavailable in current matrix" : !Bench.Bus.Enabled ? "Restbus off" :
+                Bench.Bus.DisabledMessages.Contains(Target) ? "Transmit off" : Bench.Bus.IsTimedOut(Target, Bench.Time) ? "Timeout" : "Transmit on";
+            return;
+        }
+        var signal = Bench.Bus.ResolveSignal(Target);
+        bool valid = signal is not null && Hil.Core.Bus.VirtualCanBus.SignalKey(signal) == Target;
+        controls.IsEnabled = valid; entry.IsEnabled = valid;
+        if (!valid || signal is null) { status.Text = "Target unavailable in current matrix"; return; }
+        var frame = Bench.Bus.LatestFrame(signal.Message);
+        string live = frame is null ? "—" :
+            !signal.IsActiveFor(Bench.Bus.Database.FindMessage(signal.Message)?.ReadMultiplexValue(frame.Data)) ? "inactive" :
+            Ui.Num(Hil.Core.Bus.CanCodec.Decode(frame.Data, signal), "0.###");
+        status.Text = $"Live: {live} {signal.Unit} · " + (Bench.Bus.TryGetOverride(signal, out var forced) ? $"Forced: {Ui.Num(forced)}" : "Not forced");
     }
 }

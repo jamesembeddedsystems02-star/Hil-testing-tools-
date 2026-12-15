@@ -13,6 +13,20 @@ public static partial class VirtualTestSuite
             p.DbcText, p.BusMappings, p.BusAliveCounters, p.RestbusEnabled
         });
 
+        Test("BUS-LAYOUT-PERSIST-001", "Bus control instruments persist stable targets separately from model variable paths", () =>
+        {
+            var p = new HilProject();
+            p.Layout.Add(new("Bus Message Switch", [], "Message", Layout:"Bus controls", BusTarget:"Radar_Status"));
+            p.Layout.Add(new("Bus Signal Override", [], "Signal", Layout:"Bus controls", BusTarget:"Radar_Status/RadarValid"));
+            var reopened = HilProject.FromJson(p.ToJson());
+            var controls = reopened.Layout.Where(x=>x.Layout=="Bus controls").ToArray();
+            bool restored = controls.Length==2 && controls[0].BusTarget=="Radar_Status" &&
+                controls[1].BusTarget=="Radar_Status/RadarValid" && controls.All(x=>x.Variables.Count==0) &&
+                BusConfiguration(p)==BusConfiguration(reopened);
+            p.Layout.Add(new("Bus Signal Override", [], "Missing", Layout:"Bus controls"));
+            bool rejected=false; try { _=HilProject.FromJson(p.ToJson()); } catch(InvalidDataException) { rejected=true; }
+            return (restored && rejected,$"layout restored={restored}; missing target rejected={rejected}");
+        });
         Test("TC-BUS-10", "Bus Navigator: switch off the radar message at run time; state persists with the experiment, bus configuration unchanged", () =>
         {
             var project = new HilProject();

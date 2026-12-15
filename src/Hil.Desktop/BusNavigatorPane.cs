@@ -74,6 +74,8 @@ internal sealed class BusNavigatorPane : DockPanel
     internal IReadOnlyList<MessageRow> MessageRows => messageRows;
     internal IReadOnlyList<SignalRow> SignalRows => signalRows;
     internal string Status => status.Text;
+    internal string? SelectedMessage => (messages.SelectedItem as MessageRow)?.Name;
+    internal string? SelectedSignal => (signals.SelectedItem as SignalRow)?.Signal;
 
     /// <summary>Rebuilds the rows for the bus's current communication matrix.</summary>
     public void Rebuild()

@@ -9,7 +9,8 @@ namespace Hil.Core;
 /// Layout = name of the layout (document tab) it belongs to; YMin/YMax = fixed plotter axis (null = automatic).
 /// </summary>
 public sealed record InstrumentSpec(string Type, IReadOnlyList<string> Variables, string Title = "", double X = -1, double Y = -1,
-    string Layout = "Layout 1", double? YMin = null, double? YMax = null, IReadOnlyList<PlotTraceStyle?>? TraceStyles = null, int PlotRasterMs = 20, PlotTriggerSettings? PlotTrigger = null);
+    string Layout = "Layout 1", double? YMin = null, double? YMax = null, IReadOnlyList<PlotTraceStyle?>? TraceStyles = null, int PlotRasterMs = 20, PlotTriggerSettings? PlotTrigger = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? BusTarget = null);
 
 public sealed record PlotTraceStyle(string Color = "Auto", string Pattern = "Solid");
 
@@ -20,7 +21,8 @@ public sealed record PlotTraceStyle(string Color = "Auto", string Pattern = "Sol
 public sealed class HilProject
 {
     public const int FormatVersion = 1;
-    public static readonly string[] InstrumentTypes = { "Time Plotter", "XY Plotter", "Index Plotter", "Multistate Display", "Display", "Gauge", "Slider", "Check Button", "Lamp", "Table Editor" };
+    public static readonly string[] InstrumentTypes = { "Time Plotter", "XY Plotter", "Index Plotter", "Multistate Display", "Display", "Gauge", "Slider", "Check Button", "Lamp", "Table Editor", "Bus Message Switch", "Bus Signal Override" };
+    public static bool IsBusInstrument(string type) => type is "Bus Message Switch" or "Bus Signal Override";
 
     public int Version { get; set; } = FormatVersion;
     public string Name { get; set; } = "ACC virtual bench";
@@ -214,7 +216,8 @@ public sealed class HilProject
             var instrument = Layout[i];
             if (instrument == null || !InstrumentTypes.Contains(instrument.Type) ||
                 string.IsNullOrWhiteSpace(instrument.Layout) ||
-                instrument.Variables == null || instrument.Variables.Count == 0 ||
+                instrument.Variables == null ||
+                (IsBusInstrument(instrument.Type) ? instrument.Variables.Count != 0 || string.IsNullOrWhiteSpace(instrument.BusTarget) : instrument.Variables.Count == 0 || instrument.BusTarget != null) ||
                 instrument.Variables.Any(string.IsNullOrWhiteSpace) ||
                 (instrument.Type == "XY Plotter" && instrument.Variables.Count != 2) ||
                 (instrument.Type is ("Index Plotter" or "Multistate Display") && instrument.Variables.Count != 1))

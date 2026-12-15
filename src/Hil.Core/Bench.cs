@@ -16,6 +16,8 @@ public sealed class Bench
     // loaded desktop application restricts CAN writes to its connected input ports.
     HashSet<string>? applicationCanInputs;
     HashSet<string>? applicationCanOutputs;
+    (string Path, double Value)[] simulatedInputs = [];
+    bool simulatedRadarInput;
     public IReadOnlyCollection<string> LoadedCanOutputs => applicationCanOutputs?.ToArray() ?? Array.Empty<string>();
     public bool HasLoadedApplication => applicationCanInputs != null;
     public IReadOnlyCollection<string> LoadedCanInputs =>
@@ -38,6 +40,9 @@ public sealed class Bench
             .Select(f => inputPorts[f.ModelPort].Variable)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         IoRack.Compile(compiled, Variables);
+        simulatedInputs = compiled.Functions.Where(f => f.SimulatedIo && f.Direction == "In")
+            .Select(f => (inputPorts[f.ModelPort].Variable, f.InitialModelValue)).ToArray();
+        simulatedRadarInput = simulatedInputs.Any(p => p.Path.Equals(RadarValidityInput, StringComparison.OrdinalIgnoreCase));
         applicationCanInputs = connectedInputs;
         applicationCanOutputs = compiled.StrictCanOutputRoutes ? compiled.Functions
             .Where(f => f.Direction == "Out" && f.Type == "CAN" && !string.IsNullOrWhiteSpace(f.DevicePin))
@@ -50,7 +55,7 @@ public sealed class Bench
     }
 
     /// <summary>Project changes invalidate the old loaded application.</summary>
-    public void UnloadApplication() { applicationCanInputs = null; applicationCanOutputs = null; IoRack.Unload(); }
+    public void UnloadApplication() { applicationCanInputs = null; applicationCanOutputs = null; simulatedInputs = []; simulatedRadarInput = false; IoRack.Unload(); }
     public void LoadObserverTasks(VirtualTaskSchedule schedule)
     {
         ObserverTasks = schedule ?? throw new ArgumentNullException(nameof(schedule));
@@ -129,6 +134,12 @@ public sealed class Bench
         Bus.Reset();
         Events.Reset();
         Diagnostics.Reset();
+        foreach (var input in simulatedInputs)
+        {
+            Variables.Write(input.Path, input.Value);
+            Events.Append(0, 0, "Configuration", "SimulatedInputInitialValue", input.Path, input.Value);
+        }
+        SensorValid = RadarSensorOk;
         IoRack.Reset();
     }
 
@@ -157,7 +168,7 @@ public sealed class Bench
             if (Bus.MappingFault is { } fault)
                 Events.Append((long)Math.Round(t / Simulation.StepSeconds), t, "VirtualCanBus", "MappingFault", fault, null);
         }
-        if (radarMessages.Count == 0) Model.RadarValid = SensorValid;
+        if (radarMessages.Count == 0 && !simulatedRadarInput) Model.RadarValid = SensorValid;
         IoRack.ApplyInputs();
         // Sample-and-hold observer releases for [t, t + 20 ms) read the start-of-step state.
         ObserverTasks.AdvancePlantStep(Variables);

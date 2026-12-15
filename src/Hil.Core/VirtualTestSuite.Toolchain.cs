@@ -561,6 +561,51 @@ public static partial class VirtualTestSuite
             return (r.Verdict == Verdict.Passed && time && branch && bad1 != null && bad2 != null && bad3.Verdict == Verdict.Error,
                 $"verdict={r.Verdict}; t={F(r.VirtualDuration)} s; then-branch={branch}; errors: '{bad1?.Message}', '{bad2?.Message}'");
         });
+        Test("CFG-SIMIO-001", "Intentional unassigned scalar I/O initializes model at load/reset and preserves strict validation", () =>
+        {
+            var bench = new Bench();
+            var project = HilProject.Blank("Simulation only");
+            var cfg = project.Configuration;
+            cfg.Ports.Add(new(){Name="Speed",Direction="In",Variable="ACC/SetSpeed",Unit="km/h"});
+            cfg.Functions.Add(new(){Name="Speed source",Type="Voltage In",Direction="In",ModelPort="Speed",SimulatedIo=true,InitialModelValue=72});
+            cfg.Ports.Add(new(){Name="Radar",Direction="In",DataType="bool",Variable=Bench.RadarValidityInput});
+            cfg.Functions.Add(new(){Name="Radar source",Type="Digital In",Direction="In",ModelPort="Radar",SimulatedIo=true,InitialModelValue=0});
+            cfg.Ports.Add(new(){Name="Accel",Direction="Out",Variable="ACC/AccelRequest"});
+            cfg.Functions.Add(new(){Name="Observed output",Type="Voltage Out",Direction="Out",ModelPort="Accel",SimulatedIo=true});
+            bool built = bench.LoadApplication(cfg).Success;
+            bool initialized = Math.Abs(bench.Variables.Read("ACC/SetSpeed")-72)<1e-8 && bench.Variables.Read(Bench.RadarValidityInput)==0 && bench.IoRack.ConnectedChannelCount==0;
+            bench.Step();
+            bool radarHeld = bench.Variables.Read(Bench.RadarValidityInput)==0;
+            bench.Variables.Write("ACC/SetSpeed",90);
+            bench.Step();
+            bool editable = Math.Abs(bench.Variables.Read("ACC/SetSpeed")-90)<1e-8;
+            var snap = new ApplicationConfigurationSnapshot(cfg,bench.Bus);
+            cfg.Functions[0].InitialModelValue=100;
+            bool stale = !snap.Matches(cfg,bench.Bus);
+            bench.Reset();
+            bool reset = Math.Abs(bench.Variables.Read("ACC/SetSpeed")-72)<1e-8 &&
+                bench.Events.Entries.Any(e=>e.Kind=="SimulatedInputInitialValue" && e.Path=="ACC/SetSpeed");
+            var reopened = HilProject.FromJson(project.ToJson());
+            bool persisted = reopened.Configuration.Functions[0].SimulatedIo && reopened.Configuration.Functions[0].InitialModelValue==100 &&
+                bench.LoadApplication(reopened.Configuration).Success && Math.Abs(bench.Variables.Read("ACC/SetSpeed")-100)<1e-8;
+            var bad = reopened.Configuration;
+            bad.Functions[0].SimulatedIo=false;
+            bool strict = !bench.LoadApplication(bad).Success;
+            bad.Functions[0].SimulatedIo=true; bad.Functions[0].Resource="AI 1";
+            bool conflict = !bench.LoadApplication(bad).Success;
+            bad.Functions[0].Resource=""; bad.Functions[0].InitialModelValue=999;
+            bool range = !bench.LoadApplication(bad).Success;
+            bad.Functions[0].InitialModelValue=72; bad.Functions[1].InitialModelValue=.5;
+            bool digital = !bench.LoadApplication(bad).Success;
+            bad.Functions[1].InitialModelValue=0;
+            bad.Ports.Add(new(){Name="Duplicate",Direction="In",Variable="ACC/SetSpeed"});
+            bad.Functions.Add(new(){Name="Duplicate",Type="Voltage In",Direction="In",ModelPort="Duplicate",SimulatedIo=true});
+            bool duplicate = !bench.LoadApplication(bad).Success;
+            bench.Reset();
+            bool failedBuildPreserves = Math.Abs(bench.Variables.Read("ACC/SetSpeed")-100)<1e-8;
+            return (built && initialized && radarHeld && editable && stale && reset && persisted && strict && conflict && range && digital && duplicate && failedBuildPreserves,
+                $"built={built}; init={initialized}; radar={radarHeld}; online edit={editable}; stale={stale}; reset={reset}; persisted={persisted}; strict={strict}; conflict={conflict}; range={range}; bool={digital}; duplicate={duplicate}; atomic={failedBuildPreserves}");
+        });
         Test("CFG-002", "Default signal chain has no conflicts and builds", () =>
         {
             var chain = SignalChainProject.Default(); var b = new Bench();

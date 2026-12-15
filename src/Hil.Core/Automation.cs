@@ -334,6 +334,18 @@ public static class SequenceRunner
                 }
             return false;
         }
+        var qualityEvidence = new List<string>();
+        int omittedQualityEvents = 0;
+        void OnOutputQuality(string kind, string path, double value)
+        {
+            if (kind is not ("CanTxQualitySuppressed" or "CanTxQualitySuppressionEnded")) return;
+            if (qualityEvidence.Count < 1000)
+                qualityEvidence.Add(FormattableString.Invariant($"{kind}: {path} at {bench.Time:F3} s"));
+            else omittedQualityEvents++;
+        }
+        bench.Bus.InputApplied += OnOutputQuality;
+        try
+        {
         while (structureError is null && pc < sequence.Blocks.Count)
         {
             var block = sequence.Blocks[pc];
@@ -416,7 +428,12 @@ public static class SequenceRunner
                 }
                 else
                 {
+                    qualityEvidence.Clear(); omittedQualityEvents = 0;
                     var r = await ExecuteAsync(bench, block, pc, aliases, StepAsync, trace);
+                    if (qualityEvidence.Count > 0)
+                        r = r with { Evidence = r.Evidence + " | " + string.Join(" | ", qualityEvidence) +
+                            (omittedQualityEvents > 0 ? $" | {omittedQualityEvents} additional quality events omitted from block evidence." : "") };
+                    qualityEvidence.Clear(); omittedQualityEvents = 0;
                     if (live && block.Kind == BlockKind.SetPinFault)
                         touchedPins.Add(AutomationVariableAliases.Resolve(block.Variable, aliases)!);
                     results.Add(r with { Evidence = r.Evidence + iteration, Phase = phases.Count + 1, Step = step });
@@ -441,6 +458,8 @@ public static class SequenceRunner
             }
             pc++;
         }
+        }
+        finally { bench.Bus.InputApplied -= OnOutputQuality; }
         // Warn explicitly about residual virtual electrical faults; never step on abort.
         var residualFaults = new List<string>();
         if (live && results.Any(r => r.Verdict is Verdict.Error or Verdict.Aborted or Verdict.Failed))

@@ -163,7 +163,22 @@ public sealed class VirtualCanBus
     public DateTime? TraceStartUtc { get; private set; }
     public bool TraceIsPartial => TraceDroppedCount > 0;
     public long TraceVersion { get; private set; }
+    // Configuration faults are fatal. Invalid runtime data suppresses only affected frames.
     public string? MappingFault { get; private set; }
+    readonly Dictionary<string, HashSet<string>> suppressedOutputs = new(StringComparer.Ordinal);
+    public bool HasOutputSuppression(string message) => suppressedOutputs.ContainsKey(message);
+    public int SuppressedOutputSignalCount => suppressedOutputs.Values.Sum(signals => signals.Count);
+
+    void UpdateOutputSuppression(string message, HashSet<string>? invalid)
+    {
+        if (suppressedOutputs.TryGetValue(message, out var previous))
+            foreach (string key in previous.Order(StringComparer.Ordinal))
+                if (invalid?.Contains(key) != true) InputApplied?.Invoke("CanTxQualitySuppressionEnded", key, 0);
+        if (invalid is null || invalid.Count == 0) { suppressedOutputs.Remove(message); return; }
+        foreach (string key in invalid.Order(StringComparer.Ordinal))
+            if (previous?.Contains(key) != true) InputApplied?.Invoke("CanTxQualitySuppressed", key, 1);
+        suppressedOutputs[message] = invalid;
+    }
     public IReadOnlyCollection<CanFrame> Trace => trace;
     public event Action<CanFrame>? FrameTransmitted;
     /// <summary>A changed decoded input, timeout entry, or resumed reception at the model update boundary.</summary>
@@ -212,6 +227,7 @@ public sealed class VirtualCanBus
         activeTimeouts.Clear();
         lastMultiplexValues.Clear(); lastChangePayload.Clear(); lastTxMs.Clear(); oneShotMessages.Clear();
         MappingFault = null;
+        suppressedOutputs.Clear();
     }
 
     public void ClearTrace()
@@ -413,7 +429,7 @@ public sealed class VirtualCanBus
                 // when deciding whether an on-change frame's content changed.
                 int? counterNext = null;
                 DbcSignal? counterSignal = null;
-                bool invalidSource = false;
+                HashSet<string>? invalidSources = null;
                 void EncodeSignal(DbcSignal signal)
                 {
                     double value = 0;
@@ -439,8 +455,7 @@ public sealed class VirtualCanBus
                             value = v.ReadForEvidence();
                             if (!double.IsFinite(value))
                             {
-                                MappingFault ??= $"Invalid ModelToBus source '{v.Path}' for '{SignalKey(signal)}'; frame suppressed.";
-                                invalidSource = true;
+                                (invalidSources ??= new(StringComparer.Ordinal)).Add(SignalKey(signal));
                                 return;
                             }
                         }
@@ -455,12 +470,13 @@ public sealed class VirtualCanBus
                 // Encode first even when the selector was declared after its branches. Read
                 // the actual raw bits, rather than comparing the selector's physical value.
                 if (msg.Multiplexer is { } selector) EncodeSignal(selector);
-                if (invalidSource) { lastChangePayload.Remove(msg.Id); continue; }
+                if (invalidSources is not null) { UpdateOutputSuppression(msg.Name, invalidSources); lastChangePayload.Remove(msg.Id); continue; }
                 ulong? selectorValue = msg.ReadMultiplexValue(data);
                 var activeSignals = msg.ActiveSignals(selectorValue).ToArray();
                 foreach (var signal in activeSignals)
                     if (!signal.IsMultiplexer) EncodeSignal(signal);
-                if (invalidSource) { lastChangePayload.Remove(msg.Id); continue; }
+                UpdateOutputSuppression(msg.Name, invalidSources);
+                if (invalidSources is not null) { lastChangePayload.Remove(msg.Id); continue; }
                 // Compare encoded payload rather than unquantized floating-point inputs,
                 // with any alive-counter bits masked so a counter alone is not a change.
                 if (entry.Change && lastChangePayload.TryGetValue(msg.Id, out var prior) && SameContent(prior, data, counterSignal)) continue;

@@ -174,6 +174,7 @@ internal sealed class BusNavigatorPane : DockPanel
             string last = frame is null ? "—" : Ui.Num(frame.Time, "0.000");
             string state = !Bus.Enabled ? "restbus off"
                 : Bus.DisabledMessages.Contains(m.Name) ? "switched off"
+                : Bus.HasOutputSuppression(m.Name) ? "invalid source; suppressed"
                 : Bus.IsTimedOut(m.Name, vm.Bench.Time) ? "⚠ timeout"
                 : frame is null ? "no frame yet" : "ok";
             if (last == Last && state == State) return;

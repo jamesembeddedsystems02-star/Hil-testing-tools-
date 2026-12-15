@@ -26,9 +26,16 @@ public static partial class VirtualTestSuite
                 && replay.Blocks.All(b => SequenceRunner.ValidateBlock(b, bench.Variables, scenarios) is null);
             var run = SequenceRunner.Run(replay, scenarios);
             var evaluations = run.Blocks.Where(b => b.Index >= 0 && b.Index < replay.Blocks.Count && replay.Blocks[b.Index].IsEvaluation).ToArray();
-            var faultChecks = run.Blocks.Where(b => b.Phase == 4 && b.Index >= 0 && b.Index < replay.Blocks.Count
+            // Offline execution captures an initial setup phase before the first explicit LoadScenario.
+            // Bind assertions to the actual load block, not a hard-coded phase number.
+            int faultLoad = replay.Blocks.FindLastIndex(b => b.Kind == BlockKind.LoadScenario);
+            var faultPhase = run.Blocks.Single(b => b.Index == faultLoad).Phase;
+            var faultChecks = run.Blocks.Where(b => b.Phase == faultPhase && b.Index > faultLoad && b.Index < replay.Blocks.Count
                 && replay.Blocks[b.Index].Kind == BlockKind.Check).ToArray();
-            bool evidence = run.Phases.Count == 4 && evaluations.Length == 6
+            var loads = run.Blocks.Where(b => b.Index >= 0 && b.Index < replay.Blocks.Count
+                && replay.Blocks[b.Index].Kind == BlockKind.LoadScenario).ToArray();
+            bool evidence = run.Phases.Count == 5 && loads.Length == 4 && loads.Select(b => b.Phase).Distinct().Count() == 4
+                && evaluations.Length == 6
                 && evaluations.All(b => b.Plot is not null && b.Verdict is Verdict.Passed or Verdict.Failed)
                 && faultChecks.Length == 5 && faultChecks.All(b => b.Verdict == Verdict.Passed)
                 && run.Verdict is Verdict.Passed or Verdict.Failed;

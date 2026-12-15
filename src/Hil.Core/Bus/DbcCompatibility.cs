@@ -11,6 +11,7 @@ public static class DbcCompatibility
         return target is not null && oldFrame is not null && newFrame is not null
             && oldFrame.Id == newFrame.Id && oldFrame.Dlc == newFrame.Dlc && oldFrame.CycleTimeMs == newFrame.CycleTimeMs
             && oldFrame.StartDelayMs == newFrame.StartDelayMs && oldFrame.HasCyclicSchedule == newFrame.HasCyclicSchedule
+            && oldFrame.HasChangeSchedule == newFrame.HasChangeSchedule
             && SameEncoding(source, target)
             && (!source.MultiplexValue.HasValue ||
                 oldFrame.Multiplexer is { } oldSelector && newFrame.Multiplexer is { } newSelector &&

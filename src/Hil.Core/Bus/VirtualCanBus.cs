@@ -369,7 +369,7 @@ public sealed class VirtualCanBus
         }
         else
         {
-            var schedule = new List<(double Due, int Index, DbcMessage Message, bool Manual)>();
+            var schedule = new List<(double Due, int Index, DbcMessage Message, bool Manual, bool Change)>();
             for (int index = 0; index < Database.Messages.Count; index++)
             {
                 var msg = Database.Messages[index];
@@ -377,15 +377,18 @@ public sealed class VirtualCanBus
                 // A one-shot is consumed on the next processing boundary, even if the
                 // message becomes disabled or a scenario suppresses it before dispatch.
                 bool manual = oneShotMessages.Remove(msg.Name) && emit;
-                if (manual) schedule.Add((startMs, index, msg, true));
-                if (msg.HasChangeSchedule)
+                if (manual) schedule.Add((startMs, index, msg, true, false));
+                // Change detection runs once per processing boundary. For cyclic-and-on-change
+                // send types it is added after the cycle, so a cyclic frame due at the same instant
+                // goes first and the change check then compares against that frame (no duplicate).
+                // A change frame never shifts the cyclic schedule.
+                bool changeDue = msg.HasChangeSchedule && emit && !manual && startMs + epsilonMs >= msg.StartDelayMs &&
+                    (!lastTxMs.TryGetValue(msg.Id, out double last) || startMs - last + epsilonMs >= msg.MinimumSendIntervalMs);
+                if (!msg.HasCyclicSchedule)
                 {
-                    if (emit && !manual && startMs + epsilonMs >= msg.StartDelayMs &&
-                        (!lastTxMs.TryGetValue(msg.Id, out double last) || startMs - last + epsilonMs >= msg.MinimumSendIntervalMs))
-                        schedule.Add((startMs, index, msg, false));
+                    if (changeDue) schedule.Add((startMs, index, msg, false, true));
                     continue;
                 }
-                if (!msg.HasCyclicSchedule) continue;
                 int cycle = msg.CycleTimeMs;
                 long delay = msg.StartDelayMs;
                 // Skip periods during a pause or clock jump. Disabled messages also advance
@@ -394,10 +397,11 @@ public sealed class VirtualCanBus
                 long due = Math.Max(nextDueMs.GetValueOrDefault(msg.Id), first);
                 while (windowSeconds > 0 ? due < endMs - epsilonMs : due <= startMs + epsilonMs)
                 {
-                    if (emit && !(manual && Math.Abs(due - startMs) <= epsilonMs)) schedule.Add((due, index, msg, false));
+                    if (emit && !(manual && Math.Abs(due - startMs) <= epsilonMs)) schedule.Add((due, index, msg, false, false));
                     due += cycle;
                 }
                 nextDueMs[msg.Id] = due;
+                if (changeDue) schedule.Add((startMs, index, msg, false, true));
             }
 
             foreach (var entry in schedule.OrderBy(x => x.Due).ThenBy(x => x.Index))
@@ -405,6 +409,10 @@ public sealed class VirtualCanBus
                 var msg = entry.Message;
                 double sentAt = entry.Due / 1000.0;
                 var data = new byte[msg.Dlc];
+                // Alive counters advance only when the frame is really sent, and are ignored
+                // when deciding whether an on-change frame's content changed.
+                int? counterNext = null;
+                DbcSignal? counterSignal = null;
                 void EncodeSignal(DbcSignal signal)
                 {
                     double value = 0;
@@ -412,7 +420,7 @@ public sealed class VirtualCanBus
                     {
                         int next = aliveCounters.GetValueOrDefault(msg.Id);
                         CanCodec.InsertRaw(data, signal, (ulong)next);
-                        aliveCounters[msg.Id] = (next + 1) % (1 << config.Width);
+                        counterNext = (next + 1) % (1 << config.Width); counterSignal = signal;
                         return;
                     }
                     if (TryGetOverride(signal, out var forced)) value = forced;
@@ -420,7 +428,7 @@ public sealed class VirtualCanBus
                     {
                         aliveCounters.TryGetValue(msg.Id, out int counter);
                         value = counter;
-                        aliveCounters[msg.Id] = (counter + 1) % (1 << Math.Min(signal.Length, 16));
+                        counterNext = (counter + 1) % (1 << Math.Min(signal.Length, 16)); counterSignal = signal;
                     }
                     else
                     {
@@ -441,13 +449,22 @@ public sealed class VirtualCanBus
                 var activeSignals = msg.ActiveSignals(selectorValue).ToArray();
                 foreach (var signal in activeSignals)
                     if (!signal.IsMultiplexer) EncodeSignal(signal);
-                // Compare encoded payload rather than unquantized floating-point inputs.
-                // Event messages do not use generated cyclic alive counters.
-                if (msg.HasChangeSchedule && !entry.Manual && lastChangePayload.TryGetValue(msg.Id, out var prior) && prior.AsSpan().SequenceEqual(data)) continue;
+                // Compare encoded payload rather than unquantized floating-point inputs,
+                // with any alive-counter bits masked so a counter alone is not a change.
+                if (entry.Change && lastChangePayload.TryGetValue(msg.Id, out var prior) && SameContent(prior, data, counterSignal)) continue;
+                if (counterNext is int advanced) aliveCounters[msg.Id] = advanced;
                 if (msg.HasChangeSchedule) lastChangePayload[msg.Id] = data.ToArray();
                 lastTxMs[msg.Id] = entry.Due;
                 Deliver(msg, sentAt, data, selectorValue, activeSignals, "Tx");
             }
+        }
+
+        static bool SameContent(byte[] prior, byte[] data, DbcSignal? counter)
+        {
+            if (counter is null) return prior.AsSpan().SequenceEqual(data);
+            var a = prior.ToArray(); var b = data.ToArray();
+            CanCodec.InsertRaw(a, counter, 0); CanCodec.InsertRaw(b, counter, 0);
+            return a.AsSpan().SequenceEqual(b);
         }
 
         void Deliver(DbcMessage msg, double sentAt, byte[] data, ulong? selectorValue, IEnumerable<DbcSignal> activeSignals, string direction)

@@ -40,14 +40,45 @@ public sealed record DbcMessage(uint Id, string Name, int Dlc, string Sender, IR
     public int StartDelayMs { get; init; }
     /// <summary>Declared DBC send type; null preserves legacy cycle-only scheduling.</summary>
     public string? SendType { get; init; }
-    public bool HasCyclicSchedule => CycleTimeMs > 0 && (SendType is null || IsCyclicSendType(SendType));
-    public bool HasChangeSchedule => SendType is not null && IsChangeSendType(SendType);
+    public bool HasCyclicSchedule => CycleTimeMs > 0 && (SendType is null || ClassifySendType(SendType).Cyclic);
+    public bool HasChangeSchedule => SendType is not null && ClassifySendType(SendType).Change;
     public int MinimumSendIntervalMs { get; init; }
-    internal static bool IsChangeSendType(string type) => type.Equals("onChange", StringComparison.OrdinalIgnoreCase) || type.Equals("on-change", StringComparison.OrdinalIgnoreCase);
-    public string ScheduleDescription => HasCyclicSchedule ? $"{CycleTimeMs} ms, start +{StartDelayMs} ms" : HasChangeSchedule ? $"on change, minimum {MinimumSendIntervalMs} ms" : "manual only";
-    internal static bool IsCyclicSendType(string type) =>
-        type.Equals("cyclic", StringComparison.OrdinalIgnoreCase) ||
-        type.Equals("periodic", StringComparison.OrdinalIgnoreCase);
+    public string ScheduleDescription
+    {
+        get
+        {
+            var note = SendType is null ? null : ClassifySendType(SendType).Note;
+            string change = MinimumSendIntervalMs > 0 ? $"on change, minimum {MinimumSendIntervalMs} ms" : "on change";
+            string text = HasCyclicSchedule && HasChangeSchedule ? $"{CycleTimeMs} ms + {change}, start +{StartDelayMs} ms"
+                : HasCyclicSchedule ? $"{CycleTimeMs} ms, start +{StartDelayMs} ms"
+                : HasChangeSchedule ? change : "manual only";
+            return note is null || text == "manual only" ? text : $"{text} ({note})";
+        }
+    }
+
+    /// <summary>
+    /// Maps a GenMsgSendType name to the simulated schedule. Accepts the simple names (cyclic, periodic,
+    /// onChange) and the Vector interaction-layer enum names (Spontaneous, CyclicAndSpontaneous,
+    /// CyclicIfActive, ... including Vector's "Spontanous" spelling). Note describes an approximation.
+    /// </summary>
+    internal static (bool Cyclic, bool Change, string? Note) ClassifySendType(string type)
+    {
+        string n = new string(type.Where(char.IsLetter).ToArray()).ToLowerInvariant().Replace("spontanous", "spontaneous");
+        const string ifActive = "if-active condition not simulated";
+        const string repetition = "repetitions not simulated";
+        return n switch
+        {
+            "cyclic" or "periodic" => (true, false, null),
+            "onchange" or "spontaneous" or "spontaneouswithdelay" => (false, true, null),
+            "spontaneouswithrepetition" or "onchangewithrepetition" => (false, true, repetition),
+            "cyclicandspontaneous" or "cyclicandspontaneouswithdelay" or "cyclicandonchange" or "cycliconchange" => (true, true, null),
+            "cyclicifactive" or "ifactive" => (true, false, ifActive),
+            "cyclicifactiveandspontaneous" or "cyclicifactiveandspontaneouswithdelay" => (true, true, ifActive),
+            _ => (false, false, null)
+        };
+    }
+    internal static bool IsChangeSendType(string type) => ClassifySendType(type).Change;
+    internal static bool IsCyclicSendType(string type) => ClassifySendType(type).Cyclic;
     public DbcSignal? Multiplexer => Signals.FirstOrDefault(s => s.IsMultiplexer);
     public ulong? ReadMultiplexValue(ReadOnlySpan<byte> payload) =>
         Multiplexer is { } selector ? CanCodec.ExtractRaw(payload, selector) : null;
@@ -360,8 +391,11 @@ public sealed class DbcDatabase
                 if (int.TryParse(sendType, NumberStyles.None, CultureInfo.InvariantCulture, out int index) &&
                     index >= 0 && index < sendTypeEnum.Length)
                     sendType = sendTypeEnum[index];
-                if (!DbcMessage.IsCyclicSendType(sendType) && !DbcMessage.IsChangeSendType(sendType))
+                var kind = DbcMessage.ClassifySendType(sendType);
+                if (!kind.Cyclic && !kind.Change)
                     warnings.Add($"Line {a.Line}: '{x.Name}' uses GenMsgSendType '{sendType}'; unsupported automatic schedule; manual transmission only.");
+                else if (kind.Note is { } note)
+                    warnings.Add($"Line {a.Line}: '{x.Name}' uses GenMsgSendType '{sendType}'; {note}.");
             }
             return new DbcMessage(x.Id, x.Name, x.Dlc, x.Sender, x.Signals)
             {

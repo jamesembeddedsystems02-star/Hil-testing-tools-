@@ -131,6 +131,30 @@ public static partial class VirtualTestSuite
         });
 
 
+        Test("BUS-83-CHANGE", "On-change encoded payload and minimum interval; manual sends, suppression and timeout behavior", () =>
+        {
+            var db = DbcDatabase.Parse("""
+                BO_ 100 Change: 1 ECU
+                 SG_ V : 0|8@1+ (1,0) [0|255] "" ECU
+                BO_ 101 Manual: 1 ECU
+                 SG_ V : 0|8@1+ (1,0) [0|255] "" ECU
+                BA_DEF_ BO_ "GenMsgSendType" ENUM "cyclic","onChange","onWrite";
+                BA_ "GenMsgSendType" BO_ 100 1;
+                BA_ "GenMsgDelayTime" BO_ 100 60;
+                BA_ "GenMsgSendType" BO_ 101 2;
+                """);
+            var b = new Bench(); var v = b.Variables;
+            var bus = new VirtualCanBus(db,[new("Change/V","ACC/SetSpeed",MappingDirection.ModelToBus),new("Manual/V","ACC/SetSpeed",MappingDirection.ModelToBus)]);
+            v.Write("ACC/SetSpeed",50); bus.Process(0,v,windowSeconds:.02);
+            bus.Process(.02,v,windowSeconds:.02); v.Write("ACC/SetSpeed",51); bus.Process(.04,v,windowSeconds:.02); bus.Process(.06,v,windowSeconds:.02);
+            bus.Process(.12,v,windowSeconds:.02); bool changes = bus.Trace.Count==2 && bus.Trace.Last().Time==.06 && bus.Trace.Last().Data[0]==51 && !bus.IsTimedOut("Change",100);
+            bus.QueueSendOnce("Manual"); bus.QueueSendOnce("Manual"); bus.Process(.14,v,windowSeconds:.02);
+            bool one = bus.Trace.Count==3 && bus.Trace.Last().Name=="Manual" && bus.PendingOneShotCount==0;
+            bus.QueueSendOnce("Change"); bus.Process(.16,v,windowSeconds:.02); bool forced=bus.Trace.Count==4;
+            bus.QueueSendOnce("Manual"); bus.DisabledMessages.Add("Manual"); bus.Process(.18,v,windowSeconds:.02); bus.DisabledMessages.Clear(); bus.Process(.20,v,windowSeconds:.02);
+            bool suppressed=bus.Trace.Count==4; bus.Reset(); bus.Process(0,v,windowSeconds:.02); bool reset=bus.Trace.Count==1;
+            return (changes && one && forced && suppressed && reset && db.Messages[0].MinimumSendIntervalMs==60, $"change={changes}; manual={one}; force={forced}; suppressed={suppressed}; reset={reset}");
+        });
         Test("MAP-001", "Mapping preflight rejects duplicate transmit and receive destinations", () =>
         {
             var bus = new VirtualCanBus();

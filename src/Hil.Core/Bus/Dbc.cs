@@ -41,6 +41,10 @@ public sealed record DbcMessage(uint Id, string Name, int Dlc, string Sender, IR
     /// <summary>Declared DBC send type; null preserves legacy cycle-only scheduling.</summary>
     public string? SendType { get; init; }
     public bool HasCyclicSchedule => CycleTimeMs > 0 && (SendType is null || IsCyclicSendType(SendType));
+    public bool HasChangeSchedule => SendType is not null && IsChangeSendType(SendType);
+    public int MinimumSendIntervalMs { get; init; }
+    internal static bool IsChangeSendType(string type) => type.Equals("onChange", StringComparison.OrdinalIgnoreCase) || type.Equals("on-change", StringComparison.OrdinalIgnoreCase);
+    public string ScheduleDescription => HasCyclicSchedule ? $"{CycleTimeMs} ms, start +{StartDelayMs} ms" : HasChangeSchedule ? $"on change, minimum {MinimumSendIntervalMs} ms" : "manual only";
     internal static bool IsCyclicSendType(string type) =>
         type.Equals("cyclic", StringComparison.OrdinalIgnoreCase) ||
         type.Equals("periodic", StringComparison.OrdinalIgnoreCase);
@@ -109,10 +113,10 @@ public sealed class DbcDatabase
         @"^SG_\s+(\w+)\s*(\w*)\s*:\s*(\d+)\|(\d+)@([01])([+-])\s*\(\s*([^,\s]+)\s*,\s*([^)\s]+)\s*\)\s*\[\s*([^|\s]+)\s*\|\s*([^\]\s]+)\s*\]\s*""([^""]*)""\s*(.*)$",
         RegexOptions.Compiled);
     static readonly Regex MessageTimingLine = new(
-        """^BA_\s+"(GenMsgCycleTime|GenMsgStartDelayTime|GenMsgSendType)"\s+BO_\s+(\d+)\s+("[^"]*"|[^\s;]+)\s*;\s*$""",
+        """^BA_\s+"(GenMsgCycleTime|GenMsgStartDelayTime|GenMsgDelayTime|GenMsgSendType)"\s+BO_\s+(\d+)\s+("[^"]*"|[^\s;]+)\s*;\s*$""",
         RegexOptions.Compiled);
     static readonly Regex DefaultTimingLine = new(
-        """^BA_DEF_DEF_\s+"(GenMsgCycleTime|GenMsgStartDelayTime|GenMsgSendType)"\s+("[^"]*"|[^\s;]+)\s*;\s*$""",
+        """^BA_DEF_DEF_\s+"(GenMsgCycleTime|GenMsgStartDelayTime|GenMsgDelayTime|GenMsgSendType)"\s+("[^"]*"|[^\s;]+)\s*;\s*$""",
         RegexOptions.Compiled);
     static readonly Regex SignalStartLine = new(
         """^BA_\s+"GenSigStartValue"\s+SG_\s+(\d+)\s+(\w+)\s+([^\s;]+)\s*;\s*$""", RegexOptions.Compiled);
@@ -356,13 +360,14 @@ public sealed class DbcDatabase
                 if (int.TryParse(sendType, NumberStyles.None, CultureInfo.InvariantCulture, out int index) &&
                     index >= 0 && index < sendTypeEnum.Length)
                     sendType = sendTypeEnum[index];
-                if (!DbcMessage.IsCyclicSendType(sendType))
-                    warnings.Add($"Line {a.Line}: '{x.Name}' uses GenMsgSendType '{sendType}'; only cyclic send types are simulated. No cyclic frames will be generated for this message.");
+                if (!DbcMessage.IsCyclicSendType(sendType) && !DbcMessage.IsChangeSendType(sendType))
+                    warnings.Add($"Line {a.Line}: '{x.Name}' uses GenMsgSendType '{sendType}'; unsupported automatic schedule; manual transmission only.");
             }
             return new DbcMessage(x.Id, x.Name, x.Dlc, x.Sender, x.Signals)
             {
                 CycleTimeMs = TimeMs(x.Id, "GenMsgCycleTime"),
                 StartDelayMs = TimeMs(x.Id, "GenMsgStartDelayTime"),
+                MinimumSendIntervalMs = TimeMs(x.Id, "GenMsgDelayTime"),
                 SendType = sendType,
             };
         }).Where(m => !quarantined.Contains(m.Id)).ToList();

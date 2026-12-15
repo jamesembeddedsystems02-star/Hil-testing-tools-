@@ -467,6 +467,19 @@ public static partial class VirtualTestSuite
             bool nrc = d.Request([0x22]).SequenceEqual(new byte[] {0x7F,0x22,0x13}) && d.Request([0x22,0,0]).SequenceEqual(new byte[] {0x7F,0x22,0x31}) && d.Request([0x27,1]).SequenceEqual(new byte[] {0x7F,0x27,0x11});
             return (debounce && under && did && over && clear && requalified && recovered && nrc, $"debounce={debounce}; under={under}; over={over}; DID={did}; clear={clear}; requalified={requalified}; recovered={recovered}; NRC={nrc}");
         });
+        Test("DIA-STATES-004", "All DTC monitors retain their first qualification time until cleared", () =>
+        {
+            var b=new Bench(); var d=b.Diagnostics;
+            b.Variables.Write("Vehicle/Input/SupplyVoltage",7); b.Run(.1);
+            var initial=d.ReadDtcStates();
+            bool under=initial.Count==3 && initial[1].Active && initial[1].Stored && Math.Abs(initial[1].FirstFailure!.Value-.1)<1e-9;
+            b.Variables.Write("Vehicle/Input/SupplyVoltage",17); b.Run(.1);
+            var states=d.ReadDtcStates();
+            bool over=!states[1].Active && states[1].Stored && states[1].FirstFailure==initial[1].FirstFailure && states[2].Active && Math.Abs(states[2].FirstFailure!.Value-.2)<1e-9;
+            d.Request([0x14,0xFF,0xFF,0xFF]); bool clear=d.ReadDtcStates().All(s=>s.Status==0 && s.FirstFailure is null);
+            b.Run(.1); bool requal=d.ReadDtcStates()[2].Active && Math.Abs(d.ReadDtcStates()[2].FirstFailure!.Value-.3)<1e-9;
+            return (under && over && clear && requal,$"under={under}; over={over}; clear={clear}; requal={requal}");
+        });
         Test("RBS-003", "Bus manipulation of RDR_ObjValid reaches the ACC", () =>
         {
             var b = new Bench(); b.Run(1); b.Bus.Overrides["RDR_ObjValid"] = 0; b.Run(0.2);

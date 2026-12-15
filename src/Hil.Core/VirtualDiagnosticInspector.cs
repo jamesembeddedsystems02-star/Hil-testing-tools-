@@ -21,13 +21,15 @@ public sealed class VirtualDiagnosticInspector
         public bool Active { get; private set; }
         public bool Stored { get; private set; }
         public byte Status => (byte)((Active ? TestFailed : 0) | (Stored ? Confirmed : 0));
-        public void Observe(bool fault)
+        public double? FirstFailure { get; private set; }
+        public void Observe(bool fault, double time)
         {
             consecutive = fault ? Math.Min(VoltageDebounceSamples, consecutive + 1) : 0;
             Active = consecutive == VoltageDebounceSamples;
+            if (Active && !Stored) FirstFailure = time;
             Stored |= Active;
         }
-        public void Clear() { consecutive = 0; Active = Stored = false; }
+        public void Clear() { consecutive = 0; Active = Stored = false; FirstFailure = null; }
     }
     public byte UnderVoltageStatus => under.Status;
     public byte OverVoltageStatus => over.Status;
@@ -48,7 +50,7 @@ public sealed class VirtualDiagnosticInspector
     internal void Observe(Sample sample, double voltage)
     {
         supplyVoltage = voltage;
-        under.Observe(voltage < 9); over.Observe(voltage > 16);
+        under.Observe(voltage < 9, sample.Time); over.Observe(voltage > 16, sample.Time);
         time = sample.Time;
         active = !sample.RadarValid;
         if (active && !stored) firstFailure = time;
@@ -56,6 +58,12 @@ public sealed class VirtualDiagnosticInspector
     }
 
     public VirtualDiagnosticSnapshot Read() => new(time, RadarStatus, firstFailure);
+    public IReadOnlyList<VirtualDtcState> ReadDtcStates() =>
+    [
+        new(RadarInputDtc, "Radar input", RadarStatus, firstFailure),
+        new(SupplyUnderVoltageDtc, "Supply undervoltage", under.Status, under.FirstFailure),
+        new(SupplyOverVoltageDtc, "Supply overvoltage", over.Status, over.FirstFailure)
+    ];
 
     // Local dispatcher; a request is a complete diagnostic application PDU, not a CAN frame.
     // No session/security/timing or ISO-14229 conformance claim.
@@ -87,7 +95,7 @@ public sealed class VirtualDiagnosticInspector
                     if ((mask & status & StatusAvailability) == 0) return;
                     response.AddRange([(byte)(code >> 16), (byte)((code >> 8) & 0xFF), (byte)(code & 0xFF), status]);
                 }
-                Append(RadarInputDtc, RadarStatus); Append(SupplyUnderVoltageDtc, under.Status); Append(SupplyOverVoltageDtc, over.Status);
+                foreach (var dtc in ReadDtcStates()) Append(dtc.Code, dtc.Status);
                 return response.ToArray();
             case 0x14:
                 if (pdu.Length != 4) return Nrc(0x13);
@@ -97,6 +105,12 @@ public sealed class VirtualDiagnosticInspector
             default: return Nrc(0x11);
         }
     }
+}
+
+public sealed record VirtualDtcState(int Code, string Name, byte Status, double? FirstFailure)
+{
+    public bool Active => (Status & VirtualDiagnosticInspector.TestFailed) != 0;
+    public bool Stored => (Status & VirtualDiagnosticInspector.Confirmed) != 0;
 }
 
 public sealed record VirtualDiagnosticSnapshot(double Time, byte RadarStatus, double? FirstFailure)

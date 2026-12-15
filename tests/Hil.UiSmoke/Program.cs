@@ -23,6 +23,12 @@ internal static class Program
     {
         string outDir = args.Length > 0 ? args[0] : "screenshots";
         Directory.CreateDirectory(outDir);
+        // An unexpected native modal dialog or dispatcher deadlock must fail, not occupy a runner for hours.
+        using var watchdog = new System.Threading.Timer(_ =>
+        {
+            Console.Error.WriteLine("FAIL UI suite exceeded its six-minute process deadline; last completed stage is in ui-smoke.log.");
+            Environment.Exit(124);
+        }, null, TimeSpan.FromMinutes(6), Timeout.InfiniteTimeSpan);
         // Isolate layout preferences from the runner account and exercise persistence.
         string preferencesPath = Path.GetFullPath(Path.Combine(outDir, "tool-panes-test-layout.json"));
         File.WriteAllText(preferencesPath, """
@@ -84,7 +90,13 @@ internal static class Program
                     new Hil.Core.TestBlock { Kind = Hil.Core.BlockKind.Check, Variable = "Simulation/Time", Operator = "==", Value = 60 }
                 }};
                 Task<Hil.Core.SequenceResult>? task = null;
-                Dispatcher.CurrentDispatcher.BeginInvoke(new Action(() => task = vm.RunLiveAutomationAsync(sequence, false)));
+                Dispatcher.CurrentDispatcher.BeginInvoke(new Action(() =>
+                {
+                    // Reproduce the host context that previously dispatched WPF continuations to a pool thread.
+                    var saved = SynchronizationContext.Current;
+                    try { SynchronizationContext.SetSynchronizationContext(null); task = vm.RunLiveAutomationAsync(sequence, false); }
+                    finally { SynchronizationContext.SetSynchronizationContext(saved); }
+                }));
                 var pacingTestClock = Stopwatch.StartNew();
                 while ((task is null || !task.IsCompleted) && pacingTestClock.Elapsed.TotalSeconds < 90) Pump(10);
                 if (task is null || !task.IsCompleted)
@@ -357,6 +369,9 @@ internal static class Program
             }
             catch (Exception ex) { failures.Add("Recording provenance: " + ex.Message); }
             vm.SaveProjectTo(Path.Combine(outDir, "ui-smoke-project.gshil"));
+            Console.WriteLine("[BLANK-UI] Starting blank project wizard and topology.");
+            CheckBlankProjectWorkflow(window, tabs, outDir);
+            Console.WriteLine("[BLANK-UI] Returned from blank project workflow.");
 
             // Persist a hidden pane, close the entire workbench and reopen it as a fresh
             // MainWindow instance. This detects layout preferences that exist only in memory.
@@ -372,6 +387,9 @@ internal static class Program
                 if (rememberedPane.Visibility != Visibility.Collapsed || !File.Exists(preferencesPath))
                     failures.Add("Pane did not save hidden state to user preferences.");
             }
+            Console.WriteLine("[Close] Saving restored project before closing the first workbench.");
+            vm.SaveProjectTo(Path.Combine(outDir, "ui-smoke-project.gshil"));
+            if (vm.HasUnsavedProjectChanges) throw new InvalidOperationException("Project remained dirty immediately after save.");
             window.Close();
 
             var reopenedWindow = new MainWindow
@@ -429,6 +447,9 @@ internal static class Program
                 }
             }
             CheckLegacyMappingRepair(reopenedWindow, reopenedTabs, outDir);
+            var reopenedVm = (WorkbenchViewModel)reopenedWindow.DataContext;
+            reopenedVm.SaveProjectTo(Path.Combine(outDir, "ui-smoke-reopened.gshil"));
+            if (reopenedVm.HasUnsavedProjectChanges) throw new InvalidOperationException("Reopened workbench remained dirty immediately after save.");
             reopenedWindow.Close();
             Console.WriteLine("[Layout] Pane visibility and floating dimensions tested across a fresh workbench.");
         }
@@ -479,6 +500,146 @@ internal static class Program
         int count = (data.Length + chunk - 1) / chunk;
         for (int i = 0; i < count; i++)
             Console.WriteLine($"@@SHOT {name} {i + 1}/{count} {data.Substring(i * chunk, Math.Min(chunk, data.Length - i * chunk))}");
+    }
+
+    static void CheckBlankProjectWorkflow(MainWindow window, TabControl workspaces, string directory)
+    {
+        var vm = (WorkbenchViewModel)window.DataContext;
+        var previousPath = vm.ProjectPath!;
+        string previous = File.ReadAllText(previousPath);
+        T Find<T>(DependencyObject root, Func<T,bool> match) where T:DependencyObject =>
+            FindVisual<T>(root,match) ?? throw new InvalidOperationException("Required visible control not found: " + typeof(T).Name);
+        void Click(DependencyObject root, string label)
+        {
+            var button = Find<Button>(root, b => Equals(b.Content,label) ||
+                b.Content is StackPanel p && p.Children.OfType<TextBlock>().Any(t => t.Text==label));
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,button)); Pump(100);
+        }
+        void Ribbon(DependencyObject root, string name)
+        {
+            var ribbon = Find<TabControl>(root, t => t.Items.OfType<TabItem>().Any(x => Equals(x.Header,name)));
+            ribbon.SelectedItem = ribbon.Items.OfType<TabItem>().First(x => Equals(x.Header,name)); Pump(100);
+        }
+        void Dialog(string title, string apply, Action open, Action<Window> edit)
+        {
+            Console.WriteLine("[BLANK-UI] Opening " + title);
+            Exception? failure = null; bool seen = false;
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+            timer.Tick += (_,_) =>
+            {
+                var dialog = Application.Current.Windows.OfType<Window>().FirstOrDefault(w => w.IsVisible && w.Title==title);
+                if (dialog is null) return;
+                if (seen) { failure = new InvalidOperationException("Dialog did not accept valid inputs: " + title); timer.Stop(); dialog.Close(); return; }
+                seen = true;
+                try
+                {
+                    edit(dialog);
+                    var b = Find<Button>(dialog,x => Equals(x.Content,apply));
+                    b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,b));
+                }
+                catch(Exception ex) { failure=ex; timer.Stop(); dialog.Close(); }
+            };
+            // Bound the modal interaction even if a new title or validation dialog appears.
+            var watchdog = new DispatcherTimer { Interval=TimeSpan.FromSeconds(8) };
+            watchdog.Tick += (_,_) => {
+                watchdog.Stop(); timer.Stop();
+                failure = new InvalidOperationException("Modal UI timed out: " + title);
+                foreach (var w in Application.Current.Windows.OfType<Window>().Where(w=>w!=window && w.IsVisible).ToArray()) w.Close();
+            };
+            timer.Start(); watchdog.Start();
+            try { open(); } finally { timer.Stop(); watchdog.Stop(); }
+            if (failure is not null) throw failure;
+            if (!seen) throw new InvalidOperationException("Expected modal UI did not open: " + title);
+            Console.WriteLine("[BLANK-UI] Accepted " + title);
+            Pump(150);
+        }
+        try
+        {
+            Dialog("Create HIL project","Create project",()=>vm.NewProject.Execute(null),d =>
+            {
+                Find<TextBox>(d,t=>t.Text=="New HIL project").Text="Blank GUI voltage lab";
+                Find<ComboBox>(d,t=>t.Items.Contains("Blank virtual rack")).SelectedItem="Blank virtual rack";
+            });
+            if(vm.Project.Name!="Blank GUI voltage lab" || vm.Project.Configuration.Functions.Count!=0 || vm.Project.Sequences.Count!=0)
+                throw new InvalidOperationException("New project UI did not create the blank template.");
+            var cfgTab = workspaces.Items.OfType<TabItem>().Single(t=>t.Content is ConfigurationView);
+            workspaces.SelectedItem=cfgTab; Pump(200); var cfg=(ConfigurationView)cfgTab.Content;
+            Ribbon(cfg,"Project Manager");
+            Dialog("Virtual hardware topology","Apply",()=>Click(cfg,"Virtual boards"),d=>Find<CheckBox>(d,t=>Equals(t.Content,"Analog input")).IsChecked=true);
+            Dialog("External device / connector pins","Apply",()=>Click(cfg,"Add device"),d=>
+            {
+                Find<TextBox>(d,t=>t.Text=="ECU").Text="Battery ECU";
+                Find<TextBox>(d,t=>t.Text=="Signal, Ground").Text="Supply, Ground";
+            });
+            Dialog("Model port","Apply",()=>Click(cfg,"Add port"),d=>
+            {
+                Find<TextBox>(d,t=>t.Text=="Port_1").Text="SupplyIn";
+                Find<ComboBox>(d,t=>t.Items.Contains("In") && t.Items.Contains("Out")).SelectedItem="In";
+                Find<ComboBox>(d,t=>t.IsEditable).Text="Vehicle/Input/SupplyVoltage";
+            });
+            Ribbon(cfg,"Signal Chain"); Click(cfg,"Add function block");
+            Find<DataGrid>(cfg,t=>t.Name=="FunctionBlocksEditor").SelectedIndex=0; Pump(100);
+            Find<TextBox>(cfg,t=>t.Name=="FunctionNameEditor").Text="KL30 analog source";
+            Find<ComboBox>(cfg,t=>t.Name=="FunctionTypeEditor").SelectedItem="Voltage In";
+            Find<ComboBox>(cfg,t=>t.Name=="FunctionDirectionEditor").SelectedItem="In";
+            Find<ComboBox>(cfg,t=>t.Name=="FunctionResourceEditor").SelectedItem="AI 1";
+            Click(cfg,"Apply properties");
+            void Connect(string menuText,string title,Action<Window> edit)
+            {
+                var card=Find<Border>(cfg,t=>t.Tag is Hil.Core.FunctionBlock && t.AllowDrop && t.ContextMenu!=null);
+                var entry=card.ContextMenu.Items.OfType<MenuItem>().Single(t=>Equals(t.Header,menuText));
+                Dialog(title,"Apply",()=>entry.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent,entry)),edit);
+            }
+            Connect("Connect external pin…","Connect external pin",d=>Find<ComboBox>(d,t=>t.Items.Contains("Battery ECU/Supply")).SelectedItem="Battery ECU/Supply");
+            Connect("Connect model port…","Connect model port",d=>Find<ComboBox>(d,t=>t.Items.Count>0).SelectedIndex=0);
+            Ribbon(cfg,"Home"); Click(cfg,"Build real-time application");
+            if(!vm.IsApplicationCurrent || vm.Bench.IoRack.ConnectedChannelCount!=1)
+                throw new InvalidOperationException("UI-built virtual rack did not compile and load.");
+            Save(window,Path.Combine(directory,"blank-project-configuration.png"),false);
+            var measureTab=workspaces.Items.OfType<TabItem>().Single(t=>t.Content is MeasurementView);
+            workspaces.SelectedItem=measureTab; Pump(200); var measure=(MeasurementView)measureTab.Content;
+            Ribbon(measure,"Home"); Click(measure,"Go online / start"); Pump(400); Click(measure,"Stop");
+            if(vm.VirtualTime<=0 || vm.IsRunning) throw new InvalidOperationException("Blank-project UI did not execute the closed-loop model.");
+            var autoTab=workspaces.Items.OfType<TabItem>().Single(t=>t.Content is AutomationView);
+            workspaces.SelectedItem=autoTab; Pump(200); var automation=(AutomationView)autoTab.Content;
+            Ribbon(automation,"Project"); Click(automation,"New sequence");
+            Click(automation,"+ Write");
+            Find<ComboBox>(automation,t=>t.Name=="AutomationVariableEditor").Text="Vehicle/Input/SupplyVoltage";
+            Find<TextBox>(automation,t=>t.Name=="AutomationValueEditor").Text="7"; Click(automation,"Apply block properties");
+            Click(automation,"+ Wait"); Find<TextBox>(automation,t=>t.Name=="AutomationTimeEditor").Text="0.1"; Click(automation,"Apply block properties");
+            Click(automation,"+ Check");
+            Find<ComboBox>(automation,t=>t.Name=="AutomationVariableEditor").Text="Diagnostics/Supply/UnderVoltageStatus";
+            Find<ComboBox>(automation,t=>t.Name=="AutomationOperatorEditor").SelectedItem="==";
+            Find<TextBox>(automation,t=>t.Name=="AutomationValueEditor").Text="9"; Click(automation,"Apply block properties");
+            if(vm.Project.Sequences.Single().Blocks.Count!=4) throw new InvalidOperationException("UI sequence was not assembled.");
+            Ribbon(automation,"Home");
+            Console.WriteLine("[BLANK-UI] Executing online voltage sequence.");
+            var last=vm.Bench.Recorder.Last; Click(automation,"Run on platform");
+            var clock=Stopwatch.StartNew(); while(vm.LiveAutomationActive && clock.Elapsed.TotalSeconds<15) Pump(100);
+            Pump(300);
+            if(vm.LiveAutomationActive || vm.Bench.Variables.Read("Diagnostics/Supply/UnderVoltageStatus")!=9 ||
+                vm.Bench.Recorder.Last is not { SampleCount: > 0 } recording || ReferenceEquals(recording,last))
+                throw new InvalidOperationException("UI online voltage test failed to execute/capture.");
+            string report=Path.Combine(directory,"blank-project-online-report.html");
+            automation.WriteOnlineReport(report);
+            if(!File.ReadAllText(report).Contains(">Passed</span>")) throw new InvalidOperationException("Online report did not contain a passing verdict.");
+            File.WriteAllText(Path.Combine(directory,"blank-project-measurement.csv"),recording.ToCsv());
+            File.WriteAllBytes(Path.Combine(directory,"blank-project-measurement.mf4"),recording.ToMf4());
+            Save(window,Path.Combine(directory,"blank-project-automation.png"),false);
+            string save=Path.Combine(directory,"blank-project-voltage.gshil"); vm.SaveProjectTo(save);
+            var reopened=Hil.Core.HilProject.FromJson(File.ReadAllText(save));
+            if(reopened.Configuration.Functions.Single().DevicePin!="Battery ECU/Supply" || reopened.Configuration.Functions.Single().ModelPort!="SupplyIn" || reopened.Sequences.Single().Blocks.Count!=4)
+                throw new InvalidOperationException("UI-created topology and test did not survive native save/reopen.");
+            Console.WriteLine("[BLANK-UI-001] Wizard, board, device, model port, function, context-menu wiring, build, live run, online DTC test, captured measurement and report, and project round trip passed. Harness supplies output paths.");
+        }
+        catch(Exception ex) { Console.Error.WriteLine("FAIL Blank project UI workflow: " + ex); failures.Add("Blank project UI workflow: "+ex); }
+        finally
+        {
+            if(vm.LiveAutomationActive) { vm.AbortLiveAutomation(); Pump(500); }
+            vm.Stop.Execute(null);
+            vm.ApplyProject(Hil.Core.HilProject.FromJson(previous),previousPath);
+            workspaces.SelectedIndex=2; Pump(150);
+        }
     }
 
     static void CheckLegacyMappingRepair(MainWindow window, TabControl workspaces, string directory)

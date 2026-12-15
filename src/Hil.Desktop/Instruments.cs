@@ -40,7 +40,7 @@ internal abstract class Instrument : Border
 
     protected static string Short(string path) => path[(path.LastIndexOf('/') + 1)..];
     protected Variable Var(int i = 0) => Bench.Variables[Spec.Variables[i]];
-    protected static string Format(Variable v, double value) => v.Path == "ACC/Mode" ? VariableRegistry.ModeName(value) : Ui.Num(value, Math.Abs(value) >= 100 ? "0.0" : "0.###");
+    protected static string Format(Variable v, double value) => !double.IsFinite(value) ? "Invalid" : v.Path == "ACC/Mode" ? VariableRegistry.ModeName(value) : Ui.Num(value, Math.Abs(value) >= 100 ? "0.0" : "0.###");
 
     public virtual void OnStep() { }
     public abstract void Refresh();
@@ -75,6 +75,7 @@ internal sealed class TimePlotter : Instrument
     readonly Line triggerMarker = new() { Stroke = Brushes.DarkOrange, StrokeThickness = 1.5, StrokeDashArray = new DoubleCollection { 4, 2 }, Visibility = Visibility.Collapsed };
     readonly Canvas canvas = new() { Width = W, Height = H, ClipToBounds = true, Background = Ui.Brush("#FBFCFD") };
     readonly Polyline[] lines;
+    readonly List<Polyline> gapSegments = new();
     readonly TextBlock[] legend;
     readonly TextBlock yMax = new() { FontSize = 10, Foreground = Ui.Muted }, yMin = new() { FontSize = 10, Foreground = Ui.Muted }, xLabel = new() { FontSize = 10, Foreground = Ui.Muted };
 
@@ -134,7 +135,8 @@ internal sealed class TimePlotter : Instrument
         var history = buffer.Points;
         if (history.Count == 0) return;
         double min = double.MaxValue, max = double.MinValue;
-        foreach (var h in history) foreach (var v in h.V) { min = Math.Min(min, v); max = Math.Max(max, v); }
+        foreach (var h in history) foreach (var v in h.V) if (double.IsFinite(v)) { min = Math.Min(min, v); max = Math.Max(max, v); }
+        if (min > max) { min = -1; max = 1; }
         if (Spec.YMin is double lo && Spec.YMax is double hi && hi > lo) { min = lo; max = hi; }   // fixed axis from instrument properties
         else
         {
@@ -148,12 +150,24 @@ internal sealed class TimePlotter : Instrument
             triggerMarker.X1 = triggerMarker.X2 = Left + (W - 6 - Left) * (triggerTime - t0) / Window;
             triggerMarker.Y1 = 6; triggerMarker.Y2 = H - Bottom;
         }
+        foreach (var extra in gapSegments) canvas.Children.Remove(extra);
+        gapSegments.Clear();
         for (int i = 0; i < lines.Length; i++)
         {
-            var pts = new PointCollection(history.Count);
+            var segments = new List<PointCollection>();
+            PointCollection? pts = null;
             foreach (var h in history)
+            {
+                if (!double.IsFinite(h.V[i])) { pts = null; continue; }
+                if (pts is null) { pts = new PointCollection(); segments.Add(pts); }
                 pts.Add(new Point(Left + (W - 6 - Left) * (h.T - t0) / (t1 - t0), 6 + (H - Bottom - 6) * (1 - Math.Clamp((h.V[i] - min) / (max - min), -0.05, 1.05))));
-            lines[i].Points = pts;
+            }
+            lines[i].Points = segments.Count == 0 ? new PointCollection() : segments[0];
+            foreach (var segment in segments.Skip(1))
+            {
+                var extra = new Polyline { Stroke = lines[i].Stroke, StrokeThickness = lines[i].StrokeThickness, StrokeDashArray = lines[i].StrokeDashArray, Points = segment };
+                gapSegments.Add(extra); canvas.Children.Add(extra);
+            }
             var v = Var(i);
             legend[i].Text = $"■ {Short(v.Path)} = {Format(v, history[^1].V[i])} {v.Unit}";
         }
@@ -171,7 +185,7 @@ internal sealed class Display : Instrument
         var s = new StackPanel(); s.Children.Add(value); s.Children.Add(unit); SetBody(s);
         unit.Text = $"{Var().Unit}  ·  {Var().Path}";
     }
-    public override void Refresh() => value.Text = Format(Var(), Var().Read());
+    public override void Refresh() => value.Text = Format(Var(), Var().ReadForEvidence());
 }
 
 /// <summary>Semicircular gauge from the variable's minimum to maximum.</summary>
@@ -201,7 +215,9 @@ internal sealed class Gauge : Instrument
     }
     public override void Refresh()
     {
-        var v = Var(); double x = v.Read();
+        var v = Var(); double x = v.ReadForEvidence();
+        needle.Visibility = double.IsFinite(x) ? Visibility.Visible : Visibility.Collapsed;
+        if (!double.IsFinite(x)) { value.Text = "Invalid"; return; }
         double f = Math.Clamp((x - v.Min) / (v.Max - v.Min), 0, 1), a = Math.PI * (1 - f);
         needle.X2 = 90 + 62 * Math.Cos(a); needle.Y2 = 92 - 62 * Math.Sin(a);
         value.Text = Ui.Num(x, "0.0");
@@ -253,7 +269,9 @@ internal sealed class Lamp : Instrument
     }
     public override void Refresh()
     {
-        bool on = Var().Read() >= 0.5;
+        double raw = Var().ReadForEvidence();
+        if (!double.IsFinite(raw)) { lamp.Fill = Ui.Warn; state.Text = "Invalid"; return; }
+        bool on = raw >= 0.5;
         lamp.Fill = on ? Ui.Fail : Ui.Brush("#E0E4E8");
         state.Text = on ? "ON" : "off";
     }

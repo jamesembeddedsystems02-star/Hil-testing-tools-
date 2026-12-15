@@ -185,7 +185,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         Reset = new ActionCommand(ResetPlatform);
         Test = new ActionCommand(RunRegression);
         Export = new ActionCommand(ExportRegression);
-        NewProject = new ActionCommand(() => { if (ConfirmProjectChange()) ApplyProject(new HilProject(), null); });
+        NewProject = new ActionCommand(NewProjectDialog);
         OpenProject = new ActionCommand(OpenProjectDialog);
         SaveProject = new ActionCommand(() => { if (ProjectPath is null) SaveProjectDialog(); else SaveProjectTo(ProjectPath); });
         SaveProjectAs = new ActionCommand(() => SaveProjectDialog());
@@ -422,6 +422,33 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         Notify(nameof(ProjectTitle));
     }
 
+    void NewProjectDialog()
+    {
+        RequireNoLiveAutomation();
+        var name = new System.Windows.Controls.TextBox { Text = "New HIL project", MinWidth = 240 };
+        var template = new System.Windows.Controls.ComboBox { ItemsSource = new[] { "Blank virtual rack", "ACC training template" }, SelectedIndex = 0 };
+        var panel = new System.Windows.Controls.StackPanel { Margin = new Thickness(12) };
+        panel.Children.Add(Ui.Form(("Project name", name), ("Template", template)));
+        var dialog = new Window { Title = "Create HIL project", Width = 450, SizeToContent = SizeToContent.Height, Content = panel, WindowStartupLocation = WindowStartupLocation.CenterOwner, Owner = Application.Current.MainWindow };
+        HilProject? candidate = null;
+        panel.Children.Add(Ui.Small("Create project", () => { string n = SignalChainProject.RequireName(name.Text); candidate = template.SelectedIndex == 0 ? HilProject.Blank(n) : new HilProject { Name = n }; dialog.DialogResult = true; }));
+        if (dialog.ShowDialog() == true && candidate is not null && ConfirmProjectChange()) ApplyProject(candidate, null);
+    }
+
+    public void SelectApplication(SignalChainProject app)
+    {
+        RequireNoLiveAutomation();
+        if (ReferenceEquals(app, Project.Configuration)) return;
+        timer.Stop(); runClock.Stop();
+        if (Bench.Recorder.IsRecording) Bench.Recorder.Stop();
+        Project.SelectApplication(app);
+        Bench.UnloadApplication(); loadedBuildSnapshot = null; LoadedApplicationBuildSha256 = null;
+        Bench.ApplicationName = app.ApplicationName;
+        Bench.LoadObserverTasks(new VirtualTaskSchedule(app.ObserverTasks)); Bench.Reset();
+        Log($"Selected application {app.ApplicationName}; build and load required.");
+        RefreshAll(); PlatformReset?.Invoke(); Ticked?.Invoke();
+    }
+
     void OpenProjectDialog()
     {
         var d = new Microsoft.Win32.OpenFileDialog { Filter = "Global Scalar project (*.gshil)|*.gshil|JSON (*.json)|*.json" };
@@ -506,8 +533,28 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
 
     /// <summary>Serial UI-thread ownership of the existing virtual bench.
     /// The ordinary platform timer is stopped; cooperative pacing is not real-time scheduling.</summary>
-    public async Task<SequenceResult> RunLiveAutomationAsync(TestSequence sequence, bool recordMeasurement, bool paced = true)
+    public Task<SequenceResult> RunLiveAutomationAsync(TestSequence sequence, bool recordMeasurement, bool paced = true)
     {
+        // WPF owns the shared bench, recorder, observable collections and all subscribers.
+        // Routed events raised by an STA test or other host can enter with no current
+        // SynchronizationContext. Install the owning dispatcher context for the async
+        // call, then restore the caller's context. All awaited continuations in the
+        // core runner consequently return to the owning dispatcher, including cleanup.
+        var dispatcher = timer.Dispatcher;
+        if (!dispatcher.CheckAccess())
+            return dispatcher.InvokeAsync(() => RunLiveAutomationAsync(sequence, recordMeasurement, paced)).Task.Unwrap();
+        var previous = SynchronizationContext.Current;
+        try
+        {
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(dispatcher));
+            return RunLiveAutomationCoreAsync(sequence, recordMeasurement, paced);
+        }
+        finally { SynchronizationContext.SetSynchronizationContext(previous); }
+    }
+
+    async Task<SequenceResult> RunLiveAutomationCoreAsync(TestSequence sequence, bool recordMeasurement, bool paced)
+    {
+        timer.Dispatcher.VerifyAccess();
         RequireNoLiveAutomation();
         if (RequiresUiRecovery || !IsApplicationCurrent)
             throw new InvalidOperationException("Build and load a healthy, current application first.");
@@ -532,6 +579,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         {
             async Task Update(bool scenarioLoaded)
             {
+                timer.Dispatcher.VerifyAccess();
                 if (scenarioLoaded)
                 {
                     PlatformReset?.Invoke();
@@ -565,6 +613,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
                     if (scenarioLoaded || steps % 5 == 0)
                         SetOnlinePacingStatus($"Online lag {lag:F1} ms · overruns {overruns}/{steps}");
                 }
+                timer.Dispatcher.VerifyAccess();
                 if (!IsApplicationCurrent)
                     throw new InvalidOperationException("Application configuration changed during the live run; evidence cannot continue.");
                 cancellation.Token.ThrowIfCancellationRequested();
@@ -587,6 +636,7 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
             }
             finally
             {
+                timer.Dispatcher.VerifyAccess();
                 liveAutomationCancellation = null;
                 if (completedPacing is { } timing)
                 {

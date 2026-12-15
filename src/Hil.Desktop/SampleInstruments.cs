@@ -33,8 +33,8 @@ internal sealed class SamplePlot : Instrument
         if (Bench.Time < lastTime) Clear();
         if (Bench.Time == lastTime) return;
         lastTime = Bench.Time;
-        double x = xy ? Var().Read() : ordinal++;
-        double y = Var(xy ? 1 : 0).Read();
+        double x = xy ? Var().ReadForEvidence() : ordinal++;
+        double y = Var(xy ? 1 : 0).ReadForEvidence();
         if (!double.IsFinite(x) || !double.IsFinite(y)) { data.Clear(); return; }
         if (data.Count == Limit) data.Dequeue();
         data.Enqueue(new Point(x, y));
@@ -67,8 +67,8 @@ internal sealed class MultistateDisplay : Instrument
     public override void Refresh()
     {
         var v = Var();
-        double raw = v.Read();
-        string label = !double.IsFinite(raw) || Math.Truncate(raw) != raw ? "Unknown" :
+        double raw = v.ReadForEvidence();
+        string label = !double.IsFinite(raw) ? "Invalid" : Math.Truncate(raw) != raw ? "Unknown" :
             v.Path.Equals("ACC/Mode", StringComparison.OrdinalIgnoreCase)
                 ? raw is >= 0 and <= 4 ? VariableRegistry.ModeName(raw) : "Unknown"
                 : v.Min == 0 && v.Max == 1

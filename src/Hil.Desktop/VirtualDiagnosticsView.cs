@@ -10,6 +10,7 @@ public sealed class VirtualDiagnosticsView : UserControl, ISelfCheck
 {
     readonly TextBlock state = Ui.Label("", 14, true);
     readonly TextBox identity = ReadOnlyBox(), dtcs = ReadOnlyBox();
+    readonly TextBox request = new() { Text = "19 02 09", FontFamily = Ui.Mono }, response = ReadOnlyBox();
     readonly CheckBox activeOnly = new() { Content = "Filter active faults only (status mask 01)", Margin = new Thickness(4) };
 
     static TextBox ReadOnlyBox() => new()
@@ -22,7 +23,7 @@ public sealed class VirtualDiagnosticsView : UserControl, ISelfCheck
     {
         var page = new StackPanel { Margin = new Thickness(22), MaxWidth = 1050, HorizontalAlignment = HorizontalAlignment.Left };
         page.Children.Add(Ui.Label("Virtual ECU diagnostic inspector", 22, true));
-        page.Children.Add(Ui.Label("Read-only, reference virtual ECU. These payloads are illustrative bytes, not CAN traffic. No connection is opened.", 12));
+        page.Children.Add(Ui.Label("Synthetic ECU monitor and local UDS PDU subset. No CAN/ISO-TP connection or real ECU.", 12));
         page.Children.Add(Ui.Small("Read snapshot", ReadSnapshot));
         page.Children.Add(state);
         page.Children.Add(Ui.Label("ECU software identity · DID F189", 14, true));
@@ -31,10 +32,26 @@ public sealed class VirtualDiagnosticsView : UserControl, ISelfCheck
         page.Children.Add(activeOnly);
         page.Children.Add(dtcs);
         page.Children.Add(Ui.Label("One invalid evaluated ACC radar input sets active (01) and stored (08). A valid sample clears active; stored remains until the virtual bench is reset or a scenario is downloaded. This is a training rule, not an OEM debounce or diagnostic stack.", 12));
+        page.Children.Add(Ui.Label("Local diagnostic request console", 16, true));
+        page.Children.Add(new TextBlock { Text = "22 F1 89: software identity; 22 F2 00: supply voltage (0.01 V/bit); 19 02 09: stored/active DTCs; 14 FF FF FF: clear virtual DTC memory. Voltage monitor: <9 V / >16 V for five 20 ms samples; synthetic identifiers 123457/123458. Faults requalify if still present.", TextWrapping = TextWrapping.Wrap });
+        page.Children.Add(Ui.Form(("Request hex bytes", request)));
+        page.Children.Add(Ui.Small("Send local request", SendRequest));
+        page.Children.Add(response);
         activeOnly.Checked += (_, _) => ReadSnapshot();
         activeOnly.Unchecked += (_, _) => ReadSnapshot();
         Loaded += (_, _) => ReadSnapshot();
         Content = new ScrollViewer { Content = page, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    }
+
+    void SendRequest()
+    {
+        if (DataContext is not WorkbenchViewModel vm) return;
+        vm.RequireNoLiveAutomation();
+        var parts = request.Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length is < 1 or > 64 || parts.Any(p => p.Length != 2)) throw new ArgumentException("Enter 1–64 two-digit hexadecimal bytes separated by spaces.");
+        byte[] pdu = parts.Select(p => byte.Parse(p, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+        response.Text = string.Join(" ", vm.Bench.Diagnostics.Request(pdu).Select(b => b.ToString("X2")));
+        ReadSnapshot();
     }
 
     void ReadSnapshot()
@@ -70,6 +87,10 @@ public sealed class VirtualDiagnosticsView : UserControl, ISelfCheck
             || !dtcs.Text.Contains("Stored since reset: yes", StringComparison.Ordinal))
             throw new InvalidOperationException("Diagnostic workspace did not filter the recovered fault correctly.");
         activeOnly.IsChecked = false;
+        fixture.Variables.Write("Vehicle/Input/SupplyVoltage", 7);
+        fixture.Run(.1);
+        if (!fixture.Diagnostics.Request([0x19,2,1]).SequenceEqual(new byte[] {0x59,2,9,0x12,0x34,0x57,9}))
+            throw new InvalidOperationException("Local voltage DTC request failed.");
         ReadSnapshot();
         yield return "Virtual diagnostics returned fixed identity and radar status; recovered fault retained but excluded by active-only filter.";
     }

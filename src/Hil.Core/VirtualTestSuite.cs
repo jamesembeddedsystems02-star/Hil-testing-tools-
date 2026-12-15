@@ -33,6 +33,56 @@ public static partial class VirtualTestSuite
                 && Reject(Enumerable.Range(0, 33).Select(i => new VirtualTaskDefinition($"T{i}", 10, 0)).ToList()),
                 "100 releases at 10 ms; 10 offset releases starting at 5 ms; fixed plant cadence and reset unchanged.");
         });
+        Test("TASK-EXEC-001", "Independent observer callbacks execute at ordered virtual releases with invalid samples and reset", () =>
+        {
+            var registry = new VariableRegistry(); var observed = new List<string>(); double voltage = 12;
+            registry.Add(new Variable("Fast", "-", VariableKind.Measurement, 0, 20, "", () => { observed.Add("F"); return voltage; }));
+            registry.Add(new Variable("Slow", "-", VariableKind.Measurement, 0, 20, "", () => { observed.Add("S"); return voltage; }));
+            var schedule = new VirtualTaskSchedule([new("Fast", 5, 0, "Fast", 10), new("Slow", 10, 0, "Slow", 1)], registry);
+            schedule.AdvancePlantStep(registry); bool order = string.Join("", observed) == "SFFSFF";
+            voltage=double.NaN; schedule.AdvancePlantStep(registry); var stats=schedule.Snapshot();
+            bool invalid=stats[0].Releases==8 && stats[0].ValidSamples==4 && stats[0].InvalidSamples==4 && stats[0].LastValue is null && stats[0].Minimum==12;
+            voltage=7; schedule.AdvancePlantStep(registry); stats=schedule.Snapshot();
+            bool recovery=stats[0].LastValue==7 && stats[0].Minimum==7 && stats[0].Maximum==12 && stats[1].Releases==6;
+            schedule.Reset(); bool reset=schedule.Snapshot().All(s=>s.Releases==0 && s.ValidSamples==0 && s.LastValue is null);
+            var bench=new Bench(); var cfg=SignalChainProject.Default(); cfg.ObserverTasks.Add(new("Supply",5,1,"Vehicle/Input/SupplyVoltage",2));
+            bool built=bench.LoadApplication(SignalChainProject.FromJson(cfg.ToJson())).Success; bench.Run(.1);
+            var sample=bench.ObserverTasks.Snapshot().Single(); bool held=sample.ValidSamples==20 && sample.FirstMs==1 && sample.LastMs==96 && sample.LastValue==13.5;
+            cfg.ObserverTasks.Add(new("Missing",10,0,"No/Such/Variable")); bool rejected=!cfg.Build(bench.Variables).Success;
+            return (order && invalid && recovery && reset && built && held && rejected, $"order={order}; invalid={invalid}; recovery={recovery}; reset={reset}; real callback count={sample.ValidSamples}; missing rejected={rejected}");
+        });
+        Test("CFG-PROJECT-001", "Blank project, virtual board selection, editable routes and multiple application persistence", () =>
+        {
+            var project = HilProject.Blank("Blank BMS lab"); var b = new Bench(); project.ApplyTo(b);
+            var app = project.Configuration;
+            bool blank = app.Functions.Count == 0 && app.Devices.Count == 0 && app.Ports.Count == 0 && app.InstalledBoards.Count == 0 && project.Sequences.Count == 0;
+            app.PutDevice(null, "BMS", ["Supply", "Ground"]);
+            app.PutPort(null, new ModelPort { Name = "SupplyIn", Direction = "In", Variable = "Vehicle/Input/SupplyVoltage", Unit = "V" }, b.Variables);
+            app.Functions.Add(new FunctionBlock { Name = "Supply source", Type = "Voltage In", Direction = "In", Resource = "AI 1", DevicePin = "BMS/Supply", ModelPort = "SupplyIn" });
+            bool blocked = !b.LoadApplication(app).Success;
+            app.InstalledBoards.Add("Analog input");
+            app.PutDevice(app.Devices[0], "Battery ECU", ["Supply", "Ground"]);
+            bool built = b.LoadApplication(app).Success && b.IoRack.ConnectedChannelCount == 1 && app.Functions[0].DevicePin == "Battery ECU/Supply";
+            var second = SignalChainProject.Blank("Second"); project.AddApplication(second); project.SelectApplication(second);
+            var reopened = HilProject.FromJson(project.ToJson()); var old = reopened.AdditionalApplications.Single(); reopened.SelectApplication(old);
+            var newBench = new Bench(); reopened.ApplyTo(newBench);
+            bool roundTrip = reopened.Configuration.ModelName == app.ModelName && newBench.LoadApplication(reopened.Configuration).Success && newBench.IoRack.ConnectedChannelCount == 1;
+            return (blank && blocked && built && roundTrip, $"blank={blank}; missing board blocked={blocked}; built={built}; multiple app round trip={roundTrip}");
+        });
+        Test("CFG-WIRE-006", "Graphical route operation rejects conflicting directions, pins and second sources atomically", () =>
+        {
+            var b = new Bench(); var chain = SignalChainProject.Blank("Wiring"); chain.InstalledBoards.Add("Analog input");
+            chain.PutDevice(null, "ECU", ["A","B"]); chain.PutPort(null, new ModelPort { Name="Voltage", Direction="In", Variable="Vehicle/Input/SupplyVoltage" }, b.Variables);
+            chain.PutPort(null, new ModelPort { Name="Alias", Direction="In", Variable="Vehicle/Input/SupplyVoltage" }, b.Variables);
+            chain.PutPort(null, new ModelPort { Name="Speed", Direction="Out", Variable="Plant/EgoSpeed" }, b.Variables);
+            var a = new FunctionBlock { Name="A", Type="Voltage In", Direction="In", Resource="AI 1" }; var z = new FunctionBlock { Name="B", Type="Voltage In", Direction="In", Resource="AI 2" };
+            chain.Functions.AddRange([a,z]); chain.WireDevicePin(a,"ECU/A"); chain.WireModelPort(a,chain.Ports[0],b.Variables);
+            bool Reject(Action action) { try { action(); return false; } catch (ArgumentException) { return true; } }
+            bool rejected = Reject(() => chain.WireModelPort(a,chain.Ports[2],b.Variables)) && Reject(() => chain.WireModelPort(z,chain.Ports[1],b.Variables)) && Reject(() => chain.WireDevicePin(z,"ECU/A")) && Reject(() => chain.WireDevicePin(z,"ECU/missing"));
+            bool atomic = a.ModelPort=="Voltage" && z.ModelPort=="" && a.DevicePin=="ECU/A" && z.DevicePin=="";
+            chain.Functions.Remove(z); bool built = b.LoadApplication(chain).Success && b.IoRack.ConnectedChannelCount==1;
+            return (rejected && atomic && built, $"rejected={rejected}; atomic={atomic}; executable={built}");
+        });
         Test("SIM-001","Fixed virtual time",()=>{
             var s=new Simulation(); for(int i=0;i<500;i++)s.Step();
             return (Math.Abs(s.Current.Time-10)<1e-8,$"time={s.Current.Time:F6} s"); });

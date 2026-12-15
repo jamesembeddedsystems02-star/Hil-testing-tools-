@@ -45,6 +45,8 @@ public sealed class AutomationView : UserControl, ISelfCheck
 
     public AutomationView()
     {
+        variable.Name = "AutomationVariableEditor"; op.Name = "AutomationOperatorEditor";
+        value.Name = "AutomationValueEditor"; time.Name = "AutomationTimeEditor";
         var ribbon = Ui.RibbonTabs(() => vm,
             ("Home", new[]
             {
@@ -546,26 +548,39 @@ public sealed class AutomationView : UserControl, ISelfCheck
             liveResults.ItemsSource = null;
             liveSummary.Text = $"Running {sequence.Name} on the shared platform — use Abort or platform Stop.";
             resultTabs.SelectedIndex = 2;
-            lastLiveResult = await vm.RunLiveAutomationAsync(sequence, liveCapture.IsChecked == true);
-            liveSummary.Text = $"{lastLiveResult.Summary} — {lastLiveResult.VirtualDuration:F2} s virtual (historical online evidence)"
-                + (lastLiveResult.Pacing is { } timing ? " · " + timing.Describe() : "");
-            liveResults.ItemsSource = lastLiveResult.Blocks;
-            resultTabs.SelectedIndex = 2;
+            var run = await vm.RunLiveAutomationAsync(sequence, liveCapture.IsChecked == true);
+            await Dispatcher.InvokeAsync(() =>
+            {
+                lastLiveResult = run;
+                liveSummary.Text = $"{run.Summary} — {run.VirtualDuration:F2} s virtual (historical online evidence)"
+                    + (run.Pacing is { } timing ? " · " + timing.Describe() : "");
+                liveResults.ItemsSource = run.Blocks;
+                resultTabs.SelectedIndex = 2;
+            });
         }
         catch (Exception ex) when (ex is not (OutOfMemoryException or AccessViolationException))
         {
-            liveSummary.Text = "Online run error: " + ex.Message;
-            vm.Log(liveSummary.Text);
+            await Dispatcher.InvokeAsync(() =>
+            {
+                liveSummary.Text = "Online run error: " + ex.Message;
+                vm.Log(liveSummary.Text);
+            });
         }
     }
 
     void ExportLiveReport()
     {
-        if (lastLiveResult is not { } run)
-            throw new InvalidOperationException("Execute an online run before exporting its historical evidence.");
+        if (lastLiveResult is null) throw new InvalidOperationException("Execute an online run before exporting its historical evidence.");
         var d = new Microsoft.Win32.SaveFileDialog { Filter = "HTML report (*.html)|*.html", FileName = "online-run.html" };
-        if (d.ShowDialog() == true)
-            File.WriteAllText(d.FileName, SequenceRunner.HtmlReport([run], "Online platform run — historical evidence"));
+        if (d.ShowDialog() == true) WriteOnlineReport(d.FileName);
+    }
+
+    // Native save dialog and automated test harness use the same report writer.
+    public void WriteOnlineReport(string path)
+    {
+        if (lastLiveResult is not { } run) throw new InvalidOperationException("Execute an online run before exporting its historical evidence.");
+        Ui.EnsureDirectory(path);
+        File.WriteAllText(path, SequenceRunner.HtmlReport([run], "Online platform run — historical evidence"));
     }
 
     void RunCurrent()

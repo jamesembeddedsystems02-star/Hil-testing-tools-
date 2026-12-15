@@ -22,9 +22,12 @@ public sealed class ApplicationConfigurationSnapshot
     public bool Matches(SignalChainProject current, VirtualCanBus currentBus)
     {
         if (chain.ApplicationName != current.ApplicationName || chain.Platform != current.Platform ||
+            chain.ModelName != current.ModelName || chain.StrictCanOutputRoutes != current.StrictCanOutputRoutes ||
+            current.InstalledBoards is null || chain.InstalledBoards.Count != current.InstalledBoards.Count ||
             chain.Devices.Count != current.Devices.Count || chain.Functions.Count != current.Functions.Count ||
             chain.Ports.Count != current.Ports.Count || chain.ObserverTasks.Count != current.ObserverTasks.Count)
             return false;
+        for (int i = 0; i < chain.InstalledBoards.Count; i++) if (chain.InstalledBoards[i] != current.InstalledBoards[i]) return false;
         for (int i = 0; i < chain.Devices.Count; i++)
         {
             var a = chain.Devices[i]; var b = current.Devices[i];

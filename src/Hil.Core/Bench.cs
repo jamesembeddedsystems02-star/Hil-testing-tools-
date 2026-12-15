@@ -15,6 +15,8 @@ public sealed class Bench
     // Null denotes a standalone test bench without an installed application. A
     // loaded desktop application restricts CAN writes to its connected input ports.
     HashSet<string>? applicationCanInputs;
+    HashSet<string>? applicationCanOutputs;
+    public IReadOnlyCollection<string> LoadedCanOutputs => applicationCanOutputs?.ToArray() ?? Array.Empty<string>();
     public bool HasLoadedApplication => applicationCanInputs != null;
     public IReadOnlyCollection<string> LoadedCanInputs =>
         applicationCanInputs?.ToArray() ?? Array.Empty<string>();
@@ -32,19 +34,23 @@ public sealed class Bench
             .ToDictionary(p => p.Name, StringComparer.Ordinal);
         var connectedInputs = compiled.Functions
             .Where(f => f.Direction == "In" && f.Type == "CAN" &&
-                inputPorts.ContainsKey(f.ModelPort))
+                inputPorts.ContainsKey(f.ModelPort) && (!compiled.StrictCanOutputRoutes || !string.IsNullOrWhiteSpace(f.DevicePin)))
             .Select(f => inputPorts[f.ModelPort].Variable)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         IoRack.Compile(compiled, Variables);
         applicationCanInputs = connectedInputs;
-        LoadObserverTasks(new VirtualTaskSchedule(compiled.ObserverTasks));
+        applicationCanOutputs = compiled.StrictCanOutputRoutes ? compiled.Functions
+            .Where(f => f.Direction == "Out" && f.Type == "CAN" && !string.IsNullOrWhiteSpace(f.DevicePin))
+            .Select(f => compiled.Ports.FirstOrDefault(p => p.Name == f.ModelPort && p.Direction == "Out"))
+            .OfType<ModelPort>().Select(p => p.Variable).ToHashSet(StringComparer.OrdinalIgnoreCase) : null;
+        LoadObserverTasks(new VirtualTaskSchedule(compiled.ObserverTasks, Variables));
         ApplicationName = compiled.ApplicationName;
         Reset();
         return result;
     }
 
     /// <summary>Project changes invalidate the old loaded application.</summary>
-    public void UnloadApplication() { applicationCanInputs = null; IoRack.Unload(); }
+    public void UnloadApplication() { applicationCanInputs = null; applicationCanOutputs = null; IoRack.Unload(); }
     public void LoadObserverTasks(VirtualTaskSchedule schedule)
     {
         ObserverTasks = schedule ?? throw new ArgumentNullException(nameof(schedule));
@@ -147,15 +153,16 @@ public sealed class Bench
         {
             HashSet<string>? suppressed = Scenario.FaultActive(ScenarioDefinition.RadarMessageLoss, t)
                 ? new HashSet<string>(radarMessages, StringComparer.Ordinal) : null;
-            Bus.Process(t, Variables, suppressed, Simulation.StepSeconds, applicationCanInputs);
+            Bus.Process(t, Variables, suppressed, Simulation.StepSeconds, applicationCanInputs, applicationCanOutputs);
         }
         if (radarMessages.Count == 0) Model.RadarValid = SensorValid;
         IoRack.ApplyInputs();
+        // Sample-and-hold observer releases for [t, t + 20 ms) read the start-of-step state.
+        ObserverTasks.AdvancePlantStep(Variables);
         var sample = Model.Step();
         VehicleEcus.Advance(sample, Model.EgoTravel, Simulation.StepSeconds);
         IoRack.SampleOutputs();
-        ObserverTasks.AdvancePlantStep();
-        Diagnostics.Observe(sample);
+        Diagnostics.Observe(sample, Variables.Read("Vehicle/Input/SupplyVoltage"));
         Events.ObserveModelStep((long)Math.Round(Model.Current.Time / Simulation.StepSeconds), Model.Current.Time);
         Recorder.Capture();
         Stepped?.Invoke();
@@ -230,6 +237,9 @@ public sealed class Bench
         P("SensorRange", "m", 10, 1000, "Radar detection range", p => p.SensorRange, (p, v) => p with { SensorRange = v });
         RegisterCalibrationTables(r);
         VehicleEcus.Register(r);
+        r.Add(new Variable("Diagnostics/Radar/Status", "-", VariableKind.Measurement, 0, 9, "Synthetic radar DTC status mask", () => Diagnostics.RadarStatus));
+        r.Add(new Variable("Diagnostics/Supply/UnderVoltageStatus", "-", VariableKind.Measurement, 0, 9, "Synthetic undervoltage DTC status mask", () => Diagnostics.UnderVoltageStatus));
+        r.Add(new Variable("Diagnostics/Supply/OverVoltageStatus", "-", VariableKind.Measurement, 0, 9, "Synthetic overvoltage DTC status mask", () => Diagnostics.OverVoltageStatus));
         IoRack.Register(r);
         return r;
     }

@@ -88,7 +88,7 @@ public sealed class VirtualPlotBuffer
         bool store = first || (long)Math.Round(time * 1000) % raster == 0 || begin || end;
         if (store)
         {
-            var point = new Point(time, signals.Select(v => v.Read()).ToArray());
+            var point = new Point(time, signals.Select(v => v.ReadForEvidence()).ToArray());
             recent.Add(point);
             if (begin)
             {

@@ -452,6 +452,21 @@ public static partial class VirtualTestSuite
                 && reset.FirstFailure is null && reset.RadarResponse(0x09).SequenceEqual(empty);
             return (ok, FormattableString.Invariant($"healthy {healthy.RadarStatus:X2}, fail {failed.RadarStatus:X2} at {failed.FirstFailure:F2}s, recovered {recovered.RadarStatus:X2}, reset {reset.RadarStatus:X2}"));
         });
+        Test("DIA-VOLT-003", "Local diagnostic service subset: voltage debounce, recovery, clear and negative responses", () =>
+        {
+            var b = new Bench(); var d = b.Diagnostics;
+            b.Variables.Write("Vehicle/Input/SupplyVoltage",7); b.Run(.08);
+            bool debounce = d.UnderVoltageStatus==0; b.Step();
+            bool under = d.Request([0x19,2,1]).SequenceEqual(new byte[] {0x59,2,9,0x12,0x34,0x57,9}) && b.Variables.Read("Diagnostics/Supply/UnderVoltageStatus")==9;
+            bool did = d.Request([0x22,0xF2,0]).SequenceEqual(new byte[] {0x62,0xF2,0,2,188});
+            b.Variables.Write("Vehicle/Input/SupplyVoltage",17); b.Run(.1);
+            bool over = d.UnderVoltageStatus==8 && d.OverVoltageStatus==9 && d.Request([0x19,2,9]).SequenceEqual(new byte[] {0x59,2,9,0x12,0x34,0x57,8,0x12,0x34,0x58,9});
+            bool clear = d.Request([0x14,0xFF,0xFF,0xFF]).SequenceEqual(new byte[] {0x54}) && d.OverVoltageStatus==0;
+            b.Run(.1); bool requalified = d.OverVoltageStatus==9;
+            b.Variables.Write("Vehicle/Input/SupplyVoltage",13.5); b.Step(); bool recovered = d.OverVoltageStatus==8;
+            bool nrc = d.Request([0x22]).SequenceEqual(new byte[] {0x7F,0x22,0x13}) && d.Request([0x22,0,0]).SequenceEqual(new byte[] {0x7F,0x22,0x31}) && d.Request([0x27,1]).SequenceEqual(new byte[] {0x7F,0x27,0x11});
+            return (debounce && under && did && over && clear && requalified && recovered && nrc, $"debounce={debounce}; under={under}; over={over}; DID={did}; clear={clear}; requalified={requalified}; recovered={recovered}; NRC={nrc}");
+        });
         Test("RBS-003", "Bus manipulation of RDR_ObjValid reaches the ACC", () =>
         {
             var b = new Bench(); b.Run(1); b.Bus.Overrides["RDR_ObjValid"] = 0; b.Run(0.2);
@@ -566,6 +581,25 @@ public static partial class VirtualTestSuite
                 separate.Bus.Trace.Any(f => f.Name == "RDR_Object");
             return (connected && immutableRuntime && isolated,
                 $"loaded={connected}; snapshot={immutableRuntime}; disconnected={isolated}; inputPaths={separate.LoadedCanInputs.Count}");
+        });
+        Test("CFG-ROUTE-005", "Strict application gates CAN model output routes and preserves the build snapshot", () =>
+        {
+            var config = SignalChainProject.Blank("Strict output");
+            var b = new Bench(); config.InstalledBoards.Add("CAN");
+            config.PutDevice(null, "ECU", ["CAN_H","CAN_L"]);
+            config.PutPort(null, new ModelPort { Name="SetSpeedOut", Direction="Out", Variable="ACC/SetSpeed" }, b.Variables);
+            bool build1 = b.LoadApplication(config).Success;
+            b.Variables.Write("ACC/SetSpeed",130); b.Step();
+            double Decode() => CanCodec.Decode(b.Bus.LatestFrame("ACC_Status")!.Data, b.Bus.ResolveSignal("ACC_Status/ACC_SetSpeed")!);
+            bool disconnected = Decode()==0;
+            config.Functions.Add(new FunctionBlock { Name="Status", Type="CAN", Direction="Out", Resource="VCAN 1", DevicePin="ECU/CAN_H", ModelPort="SetSpeedOut" });
+            b.Run(.1); bool unchanged = Decode()==0;
+            bool build2 = b.LoadApplication(config).Success;
+            b.Variables.Write("ACC/SetSpeed",130); b.Step(); bool connected = Decode()==130 && b.LoadedCanOutputs.Contains("ACC/SetSpeed");
+            var topo = SignalChainProject.Blank("Topology"); topo.ImportVirtualTopology(config.ExportVirtualTopology());
+            bool roundTrip = topo.InstalledBoards.SequenceEqual(config.InstalledBoards);
+            bool rejected = false; try { topo.ImportVirtualTopology("{\"Format\":\"other\",\"Version\":1,\"Boards\":[]}"); } catch (InvalidDataException) { rejected = true; }
+            return (build1 && build2 && disconnected && unchanged && connected && roundTrip && rejected, $"disconnected={disconnected}; immutable={unchanged}; connected={connected}; topology={roundTrip}; rejected={rejected}");
         });
         Test("AUT-LIVE-001", "Online and offline radar timeout verdicts agree; shared measurement captures transitions", () =>
         {
@@ -695,6 +729,16 @@ public static partial class VirtualTestSuite
             var run = VirtualTimingLab.Run([new("Offset", 10, 5, 100)], 5);
             return (invalid && run.Tasks[0].Jobs == 0 && run.LastCompletionUs == 0,
                 $"invalid={invalid}; excluded endpoint={run.Tasks[0].Jobs == 0}");
+        });
+        Test("PLOT-QUALITY-001", "Display raster keeps invalid samples distinct from genuine zero and recovery", () =>
+        {
+            var b = new Bench(); b.ApplyCalculatedVariables([new("VoltageRatio","1/([Vehicle/Input/SupplyVoltage]-7)")]);
+            var plot = new VirtualPlotBuffer(b.Variables, ["Calculated/VoltageRatio"]);
+            plot.Sample(0); b.Variables.Write("Vehicle/Input/SupplyVoltage",7); b.Step(); plot.Sample(b.Time);
+            b.Variables.Write("Vehicle/Input/SupplyVoltage",8); b.Step(); plot.Sample(b.Time);
+            var points = plot.Points;
+            bool ok = points.Count == 3 && double.IsFinite(points[0].V[0]) && double.IsNaN(points[1].V[0]) && points[2].V[0] == 1;
+            return (ok, $"samples={points.Count}; invalid gap retained={ok}");
         });
         Test("PLOT-TRIG-001", "Display captures a 40 ms pulse, one second pre-trigger, single-shot hold independent of recorder", () =>
         {

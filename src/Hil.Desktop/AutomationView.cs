@@ -25,6 +25,16 @@ public sealed class AutomationView : UserControl, ISelfCheck
     readonly ComboBox op = new() { ItemsSource = SequenceRunner.Operators };
     readonly ComboBox scenario = new() { IsEditable = true };
     readonly TextBox value = Ui.Field(), time = Ui.Field(), tolerance = Ui.Field(), text = Ui.Field(width: 220);
+    // Evaluation library (#80): second value / window end / time limit / event condition.
+    readonly TextBox value2 = Ui.Field(), time2 = Ui.Field(), limit = Ui.Field();
+    readonly ComboBox variable2 = new() { IsEditable = true };
+    readonly ComboBox op2 = new() { ItemsSource = SequenceRunner.Operators };
+    // Report library (#80).
+    readonly CheckBox reportSteps = new() { Content = "Step verdicts", IsChecked = true },
+        reportEvidence = new() { Content = "Block evidence table", IsChecked = true },
+        reportEvaluationPlots = new() { Content = "Evaluation plots", IsChecked = true },
+        reportSignalPlots = new() { Content = "Signal plots per phase", IsChecked = true },
+        reportFingerprint = new() { Content = "Setup fingerprint (run ID, SHA-256)", IsChecked = true };
     readonly DataGrid blockResults = Ui.Table();
     readonly DataGrid regression = Ui.Table();
     readonly TextBlock resultSummary = Ui.Label("No results yet", 12);
@@ -58,6 +68,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
                     Ui.Command("Regression suite", Glyph.Check, () => { vm?.RunRegression(); resultTabs.SelectedIndex = 1; }, "Run the built-in model regression tests")),
                 Ui.Group("Report",
                     Ui.Command("Generate report", Glyph.Report, ReportDialog),
+                    Ui.Command("PDF report", Glyph.Report, PdfReportDialog, "Write the report as PDF with the report options from the Properties pane"),
                     Ui.Command("Online run report", Glyph.Report, ExportLiveReport),
                     Ui.Command("Regression CSV", Glyph.Export, () => vm?.Export.Execute(null)))
             }),
@@ -69,14 +80,20 @@ public sealed class AutomationView : UserControl, ISelfCheck
                     Ui.Command("Delete", Glyph.Delete, DeleteSequence)),
                 Ui.Group("Exchange",
                     Ui.Command("Import", Glyph.Open, Import),
-                    Ui.Command("Export", Glyph.Save, Export))
+                    Ui.Command("Export", Glyph.Save, Export)),
+                Ui.Group("Templates",
+                    Ui.Command("New from template", Glyph.New, () => NewFromTemplate(0), "Setup / Stimulus / Evaluation / Cleanup test (Cleanup always runs)"),
+                    Ui.Command("Evaluation example", Glyph.New, () => NewFromTemplate(1), "Lead vehicle brakes: band, reference, event delay, rise time and settling"))
             }),
             ("Sequence", new[]
             {
                 Ui.Group("Blocks",
                     Ui.Command("Move up", Glyph.Up, () => Move(-1)),
                     Ui.Command("Move down", Glyph.Down, () => Move(1)),
-                    Ui.Command("Delete block", Glyph.Delete, RemoveBlock))
+                    Ui.Command("Delete block", Glyph.Delete, RemoveBlock)),
+                Ui.Group("Test steps",
+                    Ui.Command("Export step", Glyph.Save, ExportStep, "Save the test step containing the selected block as its own file"),
+                    Ui.Command("Import step", Glyph.Open, ImportStep, "Insert a test step file after the selected block"))
             }));
 
         // Library: one button per block type (click adds after the selected block).
@@ -93,6 +110,11 @@ public sealed class AutomationView : UserControl, ISelfCheck
         library.Children.Add(Ui.Label("Evaluation", 11, true, Ui.Muted));
         foreach (var k in new[] { BlockKind.Check, BlockKind.CheckWhile })
             library.Children.Add(LibraryButton(k));
+        library.Children.Add(Ui.Label("Evaluation library (recorded signals)", 11, true, Ui.Muted));
+        foreach (var k in new[] { BlockKind.EvaluateBand, BlockKind.EvaluateReference, BlockKind.EvaluateEventWithin, BlockKind.EvaluateRiseTime, BlockKind.EvaluateSettling })
+            library.Children.Add(LibraryButton(k));
+        library.Children.Add(Ui.Label("Test framework", 11, true, Ui.Muted));
+        library.Children.Add(LibraryButton(BlockKind.Step));
         library.Children.Add(Ui.Label("Model (ModelDesk)", 11, true, Ui.Muted));
         library.Children.Add(LibraryButton(BlockKind.LoadScenario));
         var left = Ui.Rows(Ui.Pane("Project Manager", project), Ui.Pane("Library Browser", new ScrollViewer { Content = library }), 250);
@@ -121,11 +143,20 @@ public sealed class AutomationView : UserControl, ISelfCheck
         var props = new StackPanel();
         props.Children.Add(Ui.Form(("Block", kind), ("Variable", variable), ("Operator", op), ("Value", value), ("Tolerance (±)", tolerance),
             ("Time / timeout [s]", time), ("Scenario", scenario), ("Text / waveform", text)));
+        props.Children.Add(Ui.Form(("Value 2 / upper / rel. %", value2), ("Time 2 / window end [s]", time2), ("Limit [s]", limit),
+            ("Variable 2 (event)", variable2), ("Operator 2", op2)));
         props.Children.Add(Ui.Small("Apply block properties", ApplyBlock));
         props.Children.Add(Ui.Label("Waveform uses Time and Text: step: 0=40; 1=60; 2=50 (hold), linear: 0=40; 2=60, or sine: 50; 10; 1 (offset; amplitude; period). Times use 20 ms increments.", 11, color: Ui.Muted));
         props.Children.Add(Ui.Label("Write: Variable := Value. Wait: Time. Wait until: condition with timeout. Check: condition now. " +
             "Check while: condition held for Time. Load scenario: downloads and resets the offline platform.", 11, color: Ui.Muted));
 
+        props.Children.Add(Ui.Label("Evaluation library: blocks evaluate the signals recorded since the last Load scenario (phase time). " +
+            "Window = Time … Time 2 (0 = until now); add a Wait first. Band: Value … Value 2. Reference: Text = linear: 0=100; 30=100, step: …, " +
+            "or variable: Group/Name; Tolerance abs, Value 2 rel. %. Rise time / settling: final Value (settling band = Tolerance), Limit = max time. " +
+            "Event: after Variable Operator Value, Variable 2 Operator 2 Value 2 within Limit. Step: Text = step name; a step named Cleanup always runs.", 11, color: Ui.Muted));
+        props.Children.Add(Ui.Label("Report library", 12, true));
+        foreach (var option in new[] { reportSteps, reportEvidence, reportEvaluationPlots, reportSignalPlots, reportFingerprint })
+            props.Children.Add(option);
         props.Children.Add(Ui.Label("Project variable aliases", 12, true));
         props.Children.Add(Ui.Label("One Name=Variable/Path per line. Use $Name in a block. Names are case-sensitive; aliases cannot point to aliases.", 11, color: Ui.Muted));
         props.Children.Add(aliasEditor);
@@ -133,6 +164,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
 
         blockResults.Columns.Add(Ui.TextColumn("#", nameof(BlockResult.Number), 0.3));
         blockResults.Columns.Add(Ui.TextColumn("Phase", nameof(BlockResult.Phase), 0.45));
+        blockResults.Columns.Add(Ui.TextColumn("Step", nameof(BlockResult.Step), 0.7));
         blockResults.Columns.Add(Ui.TextColumn("Block", nameof(BlockResult.Block), 2.2));
         blockResults.Columns.Add(Ui.TextColumn("Verdict", nameof(BlockResult.Verdict), 0.6));
         blockResults.Columns.Add(Ui.TextColumn("t [s]", nameof(BlockResult.Time), 0.5));
@@ -180,7 +212,10 @@ public sealed class AutomationView : UserControl, ISelfCheck
     static string Pretty(BlockKind k) => k switch
     {
         BlockKind.WaitUntil => "Wait until", BlockKind.CheckWhile => "Check while", BlockKind.LoadScenario => "Load scenario",
-        BlockKind.EndIf => "End if", BlockKind.EndLoop => "End loop", BlockKind.Ramp => "Ramp (stimulus)", _ => k.ToString()
+        BlockKind.EndIf => "End if", BlockKind.EndLoop => "End loop", BlockKind.Ramp => "Ramp (stimulus)",
+        BlockKind.Step => "Step", BlockKind.EvaluateBand => "Eval: band", BlockKind.EvaluateReference => "Eval: reference",
+        BlockKind.EvaluateRiseTime => "Eval: rise time", BlockKind.EvaluateSettling => "Eval: settling", BlockKind.EvaluateEventWithin => "Eval: event delay",
+        _ => k.ToString()
     };
 
     void Attach()
@@ -252,6 +287,9 @@ public sealed class AutomationView : UserControl, ISelfCheck
         aliasEditor.Text = string.Join(Environment.NewLine, aliases.Select(x => x.Key + "=" + x.Value));
         variable.ItemsSource = vm.Bench.Variables.All.Select(v => v.Path).Concat(aliases.Select(x => "$" + x.Key)).ToList();
         variable.Text = selected;
+        string selected2 = variable2.Text;
+        variable2.ItemsSource = variable.ItemsSource;
+        variable2.Text = selected2;
     }
 
     void ApplyAliases()
@@ -346,6 +384,8 @@ public sealed class AutomationView : UserControl, ISelfCheck
         BlockKind.If or BlockKind.Else or BlockKind.EndIf or BlockKind.Loop or BlockKind.EndLoop => Ui.Brush("#B26A00"),
         BlockKind.Ramp => Ui.Brush("#00838F"),
         BlockKind.Comment => Ui.Brush("#78909C"),
+        BlockKind.Step => Ui.Brush("#263238"),
+        BlockKind.EvaluateBand or BlockKind.EvaluateReference or BlockKind.EvaluateRiseTime or BlockKind.EvaluateSettling or BlockKind.EvaluateEventWithin => Ui.Brush("#1B5E20"),
         _ => Ui.Brush("#455A64")
     };
 
@@ -358,6 +398,8 @@ public sealed class AutomationView : UserControl, ISelfCheck
         kind.SelectedItem = b.Kind; variable.Text = b.Variable; op.SelectedItem = b.Operator;
         value.Text = Ui.Num(b.Value, "G17"); time.Text = Ui.Num(b.Time, "G17"); tolerance.Text = Ui.Num(b.Tolerance, "G17");
         scenario.Text = b.Kind == BlockKind.LoadScenario ? b.Text : ""; text.Text = b.Kind == BlockKind.LoadScenario ? "" : b.Text;
+        value2.Text = Ui.Num(b.Value2, "G17"); time2.Text = Ui.Num(b.Time2, "G17"); limit.Text = Ui.Num(b.Limit, "G17");
+        variable2.Text = b.Variable2 ?? ""; op2.SelectedItem = b.Operator2;
     }
 
     void ApplyBlock()
@@ -369,8 +411,18 @@ public sealed class AutomationView : UserControl, ISelfCheck
         {
             Kind = k, Variable = variable.Text.Trim(), Operator = op.SelectedItem as string ?? "==",
             Value = Read(value, "Value"), Time = Read(time, "Time"), Tolerance = Read(tolerance, "Tolerance"),
-            Text = k == BlockKind.LoadScenario ? scenario.Text.Trim() : text.Text
+            Text = k == BlockKind.LoadScenario ? scenario.Text.Trim() : k == BlockKind.Step ? text.Text.Trim() : text.Text
         };
+        if (b.IsEvaluation)
+        {
+            // Unused evaluation fields stay at their defaults so ordinary blocks keep their JSON and fingerprint.
+            b.Value2 = Read(value2, "Value 2"); b.Time2 = Read(time2, "Time 2"); b.Limit = Read(limit, "Limit");
+            if (k == BlockKind.EvaluateEventWithin)
+            {
+                b.Variable2 = variable2.Text.Trim();
+                b.Operator2 = op2.SelectedItem as string;
+            }
+        }
         if (SequenceRunner.ValidateBlock(b, vm!.Bench.Variables, vm.Project.Scenarios, vm.Project.AutomationAliases) is { } problem)
             throw new ArgumentException(problem);
         int i = builder.SelectedIndex;
@@ -391,6 +443,18 @@ public sealed class AutomationView : UserControl, ISelfCheck
         if (k is BlockKind.Ramp) { b.Variable = "Environment/LeadSpeed"; b.Value = 30; }
         if (k is BlockKind.LoadScenario) b.Text = vm!.Project.Scenarios[0].Name;
         if (k is BlockKind.Comment) b.Text = "Describe the test step";
+        if (k is BlockKind.Step)
+            b.Text = new[] { "Setup", "Stimulus", "Evaluation", "Cleanup" }.FirstOrDefault(n => !current.Blocks.Any(x => x.Kind == BlockKind.Step && x.Text == n))
+                ?? $"Step {current.Blocks.Count(x => x.Kind == BlockKind.Step) + 1}";
+        if (k is BlockKind.EvaluateBand) { b.Variable = "Environment/Gap"; b.Value = 5; b.Value2 = 1000; }
+        if (k is BlockKind.EvaluateReference) { b.Variable = "Plant/EgoSpeed"; b.Text = "linear: 0=100; 10=100"; b.Tolerance = 2; }
+        if (k is BlockKind.EvaluateRiseTime) { b.Variable = "Plant/EgoSpeed"; b.Value = 80; b.Limit = 10; }
+        if (k is BlockKind.EvaluateSettling) { b.Variable = "Plant/EgoSpeed"; b.Value = 80; b.Tolerance = 2; b.Limit = 15; }
+        if (k is BlockKind.EvaluateEventWithin)
+        {
+            b.Variable = "Environment/LeadSpeed"; b.Operator = "<"; b.Value = 95;
+            b.Variable2 = "ACC/AccelRequest"; b.Operator2 = "<"; b.Value2 = -0.5; b.Limit = 1.5;
+        }
         int at = builder.SelectedIndex < 0 ? current.Blocks.Count : builder.SelectedIndex + 1;
         current.Blocks.Insert(at, b);
         // Containers are inserted with their closing block, as in AutomationDesk.
@@ -580,7 +644,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
     {
         if (lastLiveResult is not { } run) throw new InvalidOperationException("Execute an online run before exporting its historical evidence.");
         Ui.EnsureDirectory(path);
-        File.WriteAllText(path, SequenceRunner.HtmlReport([run], "Online platform run — historical evidence"));
+        File.WriteAllText(path, SequenceRunner.HtmlReport([run], "Online platform run — historical evidence", CurrentReportOptions()));
     }
 
     void RunCurrent()
@@ -632,8 +696,81 @@ public sealed class AutomationView : UserControl, ISelfCheck
         Ui.EnsureDirectory(path);
         var omitted = vm!.Project.Sequences.Count - ordered.Length;
         File.WriteAllText(path, SequenceRunner.HtmlReport(ordered,
-            $"{vm.Project.Name} — test report ({ordered.Length} included, {omitted} without current evidence)"));
+            $"{vm.Project.Name} — test report ({ordered.Length} included, {omitted} without current evidence)", CurrentReportOptions()));
         vm.Log($"HTML report written: {path} ({omitted} sequences without current evidence omitted).");
+    }
+
+    ReportOptions CurrentReportOptions() => new()
+    {
+        IncludeStepSummary = reportSteps.IsChecked == true, IncludeEvidenceTable = reportEvidence.IsChecked == true,
+        IncludeEvaluationPlots = reportEvaluationPlots.IsChecked == true, IncludeSignalPlots = reportSignalPlots.IsChecked == true,
+        IncludeSetupFingerprint = reportFingerprint.IsChecked == true
+    };
+
+    void PdfReportDialog()
+    {
+        RefreshVerdicts();
+        if (ReportableRuns().Length == 0)
+            throw new InvalidOperationException("No current run evidence. Execute a sequence before generating a report.");
+        var d = new Microsoft.Win32.SaveFileDialog { Filter = "PDF report (*.pdf)|*.pdf", FileName = $"test-report-{DateTime.Now:yyyyMMdd-HHmm}.pdf" };
+        if (d.ShowDialog() == true) WritePdfReport(d.FileName);
+    }
+
+    void WritePdfReport(string path)
+    {
+        var ordered = ReportableRuns();
+        if (ordered.Length == 0)
+            throw new InvalidOperationException("No current run evidence. Execute a sequence before generating a report.");
+        Ui.EnsureDirectory(path);
+        var options = CurrentReportOptions();
+        File.WriteAllBytes(path, SequenceRunner.PdfReport(ordered, $"{vm!.Project.Name} — test report ({ordered.Length} sequences)", options));
+        vm.Log($"PDF report written: {path} ({options.Describe()}).");
+    }
+
+    void NewFromTemplate(int index)
+    {
+        var template = TestTemplates.All[index];
+        var s = template.Create(vm!.Project.Scenarios);
+        s.Name = Unique(s.Name);
+        vm.Project.Sequences.Add(s);
+        current = s;
+        FillProject(s);
+        Open(s);
+        vm.Log($"New test from template '{template.Name}': {s.Name}.");
+    }
+
+    void ExportStep()
+    {
+        if (current is null || builder.SelectedIndex < 0) throw new InvalidOperationException("Select a block of a test step.");
+        string json = TestStepExchange.Export(current, builder.SelectedIndex);
+        var (start, _) = TestStepExchange.StepRange(current.Blocks, builder.SelectedIndex);
+        var d = new Microsoft.Win32.SaveFileDialog { Filter = "Test step (*.gsstep.json)|*.gsstep.json", FileName = $"{current.Blocks[start].Text.Trim()}.gsstep.json" };
+        if (d.ShowDialog() != true) return;
+        File.WriteAllText(d.FileName, json);
+        vm!.Log($"Test step '{current.Blocks[start].Text.Trim()}' exported: {d.FileName}");
+    }
+
+    void ImportStep()
+    {
+        if (current is null) throw new InvalidOperationException("Open a sequence first.");
+        var d = new Microsoft.Win32.OpenFileDialog { Filter = "Test step (*.gsstep.json)|*.gsstep.json|JSON (*.json)|*.json" };
+        if (d.ShowDialog() == true) InsertStep(File.ReadAllText(d.FileName), d.FileName);
+    }
+
+    /// <summary>Inserts a step file after the step containing the selection (or at the end), validated against this project.</summary>
+    void InsertStep(string json, string source)
+    {
+        var blocks = TestStepExchange.Import(json);
+        foreach (var b in blocks)
+            if (SequenceRunner.ValidateBlock(b, vm!.Bench.Variables, vm.Project.Scenarios, vm.Project.AutomationAliases) is { } problem)
+                throw new InvalidDataException($"{b.Describe()}: {problem}");
+        int at = current!.Blocks.Count;
+        if (builder.SelectedIndex >= 0 && current.Blocks.Take(builder.SelectedIndex + 1).Any(b => b.Kind == BlockKind.Step))
+            at = TestStepExchange.StepRange(current.Blocks, builder.SelectedIndex).End;
+        current.Blocks.InsertRange(at, blocks);
+        RenderBlocks(at);
+        RefreshVerdicts();
+        vm!.Log($"Test step '{blocks[0].Text.Trim()}' imported from {source} ({blocks.Count} blocks).");
     }
 
     void Import()
@@ -651,6 +788,63 @@ public sealed class AutomationView : UserControl, ISelfCheck
         if (d.ShowDialog() != true) return;
         File.WriteAllText(d.FileName, SequenceRunner.ToJson(vm!.Project.Sequences));
         vm.Log($"Sequences exported: {d.FileName}");
+    }
+
+    /// <summary>TC-AUT-08/09/10 through the editor: template, library blocks, steps, report options, PDF and step exchange.</summary>
+    string VerifyEvaluationLibrary()
+    {
+        NewFromTemplate(1);
+        var example = current!;
+        try
+        {
+            // Author one more evaluation block in the editor: event delay on the braking reaction.
+            builder.SelectedIndex = example.Blocks.FindIndex(b => b.Kind == BlockKind.EvaluateBand);
+            AddBlock(BlockKind.EvaluateEventWithin);
+            time2.Text = "15"; limit.Text = "1.5";
+            ApplyBlock();
+            RunCurrent();
+            var run = ReportableRuns().Single(r => r.Name == example.Name);
+            var steps = run.Steps.ToDictionary(x => x.Name);
+            int plots = run.Blocks.Count(b => b.Plot is not null);
+            if (run.Verdict != Verdict.Failed || steps["Evaluation"].Verdict != Verdict.Failed || !steps["Cleanup"].Executed || plots != 6
+                || run.Blocks.Count(b => b.Block.StartsWith("Evaluate ACC/AccelRequest", StringComparison.Ordinal) && b.Verdict == Verdict.Passed) != 2)
+                throw new InvalidOperationException("TC-AUT-08: evaluation example did not produce the expected verdicts and plots.");
+            string html = Ui.TempFile("selfcheck-evaluation.html"), pdf = Ui.TempFile("selfcheck-evaluation.pdf");
+            reportFingerprint.IsChecked = false; reportSignalPlots.IsChecked = false;
+            WriteReport(html);
+            WritePdfReport(pdf);
+            string htmlText = File.ReadAllText(html);
+            byte[] pdfBytes = File.ReadAllBytes(pdf);
+            if (!htmlText.Contains("<h3>Evaluation plots</h3>", StringComparison.Ordinal) || htmlText.Contains("Sequence SHA-256", StringComparison.Ordinal)
+                || !htmlText.Contains("<h3>Test steps</h3>", StringComparison.Ordinal)
+                || pdfBytes.Length < 2000 || System.Text.Encoding.ASCII.GetString(pdfBytes, 0, 8) != "%PDF-1.4")
+                throw new InvalidOperationException("TC-AUT-10: report options or PDF report incorrect.");
+            // Step exchange: export the Evaluation step and import it into a new template test.
+            int evaluation = example.Blocks.FindIndex(b => b.Kind == BlockKind.Step && b.Text == "Evaluation");
+            string json = TestStepExchange.Export(example, evaluation + 1);
+            NewFromTemplate(0);
+            var target = current!;
+            try
+            {
+                int before = target.Blocks.Count;
+                builder.SelectedIndex = target.Blocks.FindIndex(b => b.Kind == BlockKind.Step && b.Text == "Stimulus");
+                InsertStep(json, "self-check");
+                int cleanup = target.Blocks.FindIndex(b => b.Kind == BlockKind.Step && b.Text == "Cleanup");
+                if (target.Blocks.Count != before + 7 || SequenceRunner.Structure(target.Blocks).Error is not null
+                    || target.Blocks.FindLastIndex(b => b.Kind == BlockKind.Step && b.Text == "Evaluation") > cleanup)
+                    throw new InvalidOperationException("TC-AUT-09: step import did not insert a complete step before Cleanup.");
+            }
+            finally { DeleteSequence(); }
+            current = example;
+            return $"TC-AUT-08/09/10: evaluation example run ({string.Join(", ", run.Steps.Select(x => $"{x.Name}: {x.Status}"))}; {plots} evaluation plots); " +
+                $"HTML/PDF reports with options ({pdfBytes.Length} B PDF); Evaluation step exported and imported.";
+        }
+        finally
+        {
+            reportFingerprint.IsChecked = true; reportSignalPlots.IsChecked = true;
+            current = example;
+            DeleteSequence();
+        }
     }
 
     public IEnumerable<string> RunSelfCheck()
@@ -837,6 +1031,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
         }
         finally { DeleteSequence(); }
         yield return "Automation waveform: built in the editor, verified endpoint and Acceptance report.";
+        yield return VerifyEvaluationLibrary();
         var priorScenario = vm.Bench.Scenario.Clone();
         var measurement = vm.Bench.Recorder;
         var channels = measurement.Channels.ToArray();

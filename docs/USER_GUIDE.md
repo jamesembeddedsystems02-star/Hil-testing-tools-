@@ -123,3 +123,21 @@ Select **Run on platform** in Automation for a sequence whose first block loads 
 ## Learning Lab — independent display trigger
 
 Select a Time Plotter and configure its display acquisition properties. Leading raster, trigger condition, pre-trigger and repeat/single-shot are independent of Measurement recorder settings. See [Lab 04](LEARNING_LAB_PLOT_TRIGGER.md).
+
+## Learning Lab — AutomationDesk evaluation, test steps and reports (#80)
+
+**Evaluation library.** Automation ▸ Library Browser ▸ *Evaluation library (recorded signals)* adds blocks that evaluate the signals recorded since the last *Load scenario*, at the full 20 ms rate, in phase time. Record first (*Wait*), then evaluate; a window that is not yet recorded gives an Error that says so. *Time … Time 2* is the window (Time 2 = 0 means "until now").
+
+| Block | Passes when | Fields |
+|---|---|---|
+| Eval: band | Variable stays within Value … Value 2 in the window | Variable, Value, Value 2, Time, Time 2 |
+| Eval: reference | Variable stays within the reference ± max(Tolerance, Value 2 % of reference) | Text = `linear: 0=100; 30=100`, `step: …` or `variable: Group/Name` |
+| Eval: event delay | after *Variable Operator Value* first holds, *Variable 2 Operator 2 Value 2* holds within Limit s | Variable, Operator, Value, Variable 2, Operator 2, Value 2, Limit |
+| Eval: rise time | 10–90 % rise towards Value after Time is ≤ Limit | Variable, Value, Time, Time 2, Limit |
+| Eval: settling | Variable enters and stays in Value ± Tolerance within Limit s after Time | Variable, Value, Tolerance, Time, Time 2, Limit |
+
+Each evaluation block's report entry has a plot: the signal over the phase with the window shaded, limits or reference dashed, and markers for the first violation, trigger, event, 10 %/90 % or settling instant.
+
+**Test steps (Framework Builder style).** *Project ▸ Templates ▸ New from template* creates a test with the steps Setup, Stimulus, Evaluation and Cleanup. A *Step* block (Library ▸ Test framework) starts a step; blocks below it belong to it until the next step. Steps must be at the top level. If a block ends with an Error, execution continues with the **Cleanup** step (once); steps in between are reported as *Not run*. Failed checks do not skip anything. The Result Browser and reports show a verdict per step. *Sequence ▸ Test steps ▸ Export step / Import step* saves one step as a `.gsstep.json` file and inserts it into another test (validated against that project's variables and scenarios). *Evaluation example* creates `TC_EVAL_LeadBraking`, which fails its speed reference check by design so the plot shows where.
+
+**Report library.** Properties ▸ *Report library* selects the report contents: step verdicts, block evidence table, evaluation plots, signal plots per phase and setup fingerprint. *Home ▸ Report ▸ Generate report* writes HTML and *PDF report* writes PDF with the same options (A4, standard fonts; written by the tool itself). Tests: TC-AUT-08, TC-AUT-09, TC-AUT-10 and EVAL-LIB-001, plus the Automation UI self-check. Software-only training evaluation; no AutomationDesk library, XIL conformance or certified report format is claimed.

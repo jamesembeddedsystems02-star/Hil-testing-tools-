@@ -38,7 +38,8 @@ public sealed class ApplicationConfigurationSnapshot
         {
             var a = chain.Functions[i]; var b = current.Functions[i];
             if (b is null || a.Name != b.Name || a.Type != b.Type || a.Direction != b.Direction ||
-                a.Resource != b.Resource || a.DevicePin != b.DevicePin || a.ModelPort != b.ModelPort) return false;
+                a.Resource != b.Resource || a.DevicePin != b.DevicePin || a.ModelPort != b.ModelPort ||
+                a.SimulatedIo != b.SimulatedIo || a.InitialModelValue != b.InitialModelValue) return false;
         }
         for (int i = 0; i < chain.Ports.Count; i++)
         {

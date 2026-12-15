@@ -43,6 +43,8 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
     readonly TabControl bottom = new();
     readonly StackPanel propertyPanel = new() { Margin = new Thickness(4) };
     readonly TextBox propName = Ui.Field(width: 160);
+    readonly CheckBox propSimulated = new() { Content = "Simulation only (no hardware)" };
+    readonly TextBox propInitialModelValue = Ui.Field("0");
     readonly ComboBox propType = new() { ItemsSource = FunctionBlock.Types }, propDirection = new() { ItemsSource = new[] { "In", "Out" } },
         propResource = new(), propPin = new(), propPort = new();
     readonly DataGridComboBoxColumn pinColumn = new() { Header = "Device pin", Width = new DataGridLength(1.2, DataGridLengthUnitType.Star) };
@@ -175,7 +177,9 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         var centre = Ui.Rows(Ui.Pane("Signal chain — global working view", diagramScroll, summary), Ui.Pane("Function blocks (model–function mapping, hardware resources)", functions), 230);
         propType.SelectionChanged += (_, _) => propResource.ItemsSource = vm is null ? Array.Empty<string>() : Chain.AvailableResources(propType.SelectedItem as string ?? "");
         propertyPanel.Children.Add(Ui.Form(("Name", propName), ("Function type", propType), ("Direction", propDirection),
-            ("Hardware resource", propResource), ("External device pin", propPin), ("Model port", propPort)));
+            ("Hardware resource", propResource), ("External device pin", propPin), ("Model port", propPort),
+            ("I/O mode", propSimulated), ("Initial input (model units)", propInitialModelValue)));
+        propertyPanel.Children.Add(Ui.Label("Simulation-only: scalar functions, no device pin or rack channel. Initial input applied on load/reset; editable online.", 11, color: Ui.Muted));
         propertyPanel.Children.Add(Ui.Small("Apply properties", ApplyProperties));
         propertyPanel.Children.Add(Ui.Label("Select a function block in the signal chain or the table.", 11, color: Ui.Muted));
         functions.SelectionChanged += (_, _) => ShowProperties();
@@ -318,7 +322,7 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         {
             var port = Chain.Ports.FirstOrDefault(p => p.Name == f.ModelPort);
             Box(colDevice, y, w, h, f.DevicePin.Length > 0 ? f.DevicePin.Replace("/", "\n") : "(not wired)", "#ECEFF1", "#78909C", false, f.DevicePin.Length > 0 ? new PinSource(f.DevicePin) : null);
-            Box(colFunction, y, w, h, $"{f.Name}\n{f.Type} · {f.Direction} · {(f.Resource.Length > 0 ? f.Resource : "no resource")}", "#DCE8F5", ReferenceEquals(functions.SelectedItem, f) ? "#0B5CAD" : "#1565C0", bad.Contains(f.Name), f);
+            Box(colFunction, y, w, h, $"{f.Name}\n{f.Type} · {f.Direction} · {(f.SimulatedIo ? "simulation only" : f.Resource.Length > 0 ? f.Resource : "no resource")}", "#DCE8F5", ReferenceEquals(functions.SelectedItem, f) ? "#0B5CAD" : "#1565C0", bad.Contains(f.Name), f);
             if (port != null)
                 Box(colPort, y, w, h, $"{port.Name}\n{port.Direction} · {port.DataType} → {port.Variable}", port.Direction == "In" ? "#E8F5E9" : "#FFF3E0", port.Direction == "In" ? "#2E7D32" : "#EF6C00", bad.Contains(port.Name), port);
             else Box(colPort, y, w, h, "(no model port)", "#FAFAFA", "#B0BEC5", false);
@@ -432,6 +436,8 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         propName.Text = f.Name; propType.SelectedItem = f.Type; propDirection.SelectedItem = f.Direction;
         propResource.ItemsSource = Chain.AvailableResources(f.Type);
         propResource.SelectedItem = f.Resource; propPin.SelectedItem = f.DevicePin; propPort.SelectedItem = f.ModelPort;
+        propSimulated.IsChecked = f.SimulatedIo;
+        propInitialModelValue.Text = Ui.Num(f.InitialModelValue, "G17");
         Draw(Chain.Validate(vm.Bench.Variables));
     }
 
@@ -441,8 +447,14 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         if (functions.SelectedItem is not FunctionBlock f) return;
         string name = propName.Text.Trim();
         if (name.Length == 0) throw new ArgumentException("Function block name must not be empty.");
+        bool simulated = propSimulated.IsChecked == true;
+        double initial = 0;
+        if (simulated && (propDirection.SelectedItem as string ?? f.Direction) == "In" &&
+            (!Ui.TryParse(propInitialModelValue.Text, out initial) || !double.IsFinite(initial)))
+            throw new ArgumentException("Enter a finite initial input value in model units.");
+        f.SimulatedIo = simulated; f.InitialModelValue = initial;
         f.Name = name; f.Type = propType.SelectedItem as string ?? f.Type; f.Direction = propDirection.SelectedItem as string ?? f.Direction;
-        f.Resource = propResource.SelectedItem as string ?? ""; f.DevicePin = propPin.SelectedItem as string ?? ""; f.ModelPort = propPort.SelectedItem as string ?? "";
+        f.Resource = simulated ? "" : propResource.SelectedItem as string ?? ""; f.DevicePin = simulated ? "" : propPin.SelectedItem as string ?? ""; f.ModelPort = propPort.SelectedItem as string ?? "";
         functions.Items.Refresh();
         Validate();
         functions.SelectedItem = f;
@@ -807,5 +819,25 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         Chain.Functions[2].Resource = "AI 1";
         Rebuild();
         yield return "conflict resolved, diagram redrawn";
+        var original = Chain.Functions[2];
+        string oldResource = original.Resource, oldPin = original.DevicePin;
+        try
+        {
+            functions.SelectedItem = original; ShowProperties();
+            propSimulated.IsChecked = true; propInitialModelValue.Text = "72";
+            ApplyProperties(); Build();
+            if (!vm.IsApplicationCurrent || !original.SimulatedIo || original.Resource != "" ||
+                Math.Abs(vm.Bench.Variables.Read("ACC/SetSpeed") - 72) > 1e-8 || vm.Bench.IoRack.ConnectedChannelCount != 1)
+                throw new InvalidOperationException("CFG-SIMIO-UI: simulation-only property did not initialize the model without hardware.");
+            vm.Bench.Variables.Write("ACC/SetSpeed", 90); vm.Bench.Reset();
+            if (Math.Abs(vm.Bench.Variables.Read("ACC/SetSpeed") - 72) > 1e-8)
+                throw new InvalidOperationException("CFG-SIMIO-UI: reset did not restore initial value.");
+        }
+        finally
+        {
+            original.SimulatedIo = false; original.InitialModelValue = 0; original.Resource = oldResource; original.DevicePin = oldPin;
+            Rebuild(); Build();
+        }
+        yield return "CFG-SIMIO-UI: simulation-only property, build, initial value and reset verified.";
     }
 }

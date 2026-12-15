@@ -27,6 +27,9 @@ public sealed class FunctionBlock
     public string DevicePin { get; set; } = "";
     /// <summary>Model port connected to this function.</summary>
     public string ModelPort { get; set; } = "";
+    // Explicit model-only I/O: no rack or network resource is claimed.
+    public bool SimulatedIo { get; set; }
+    public double InitialModelValue { get; set; }
     public bool IsDigital => Type is "Digital In" or "Digital Out";
 }
 
@@ -205,10 +208,27 @@ public sealed class SignalChainProject
             if (f.Direction is not ("In" or "Out")) c.Add(new("Error", f.Name, "Direction must be In or Out."));
             if (f.Type is "Voltage In" or "Digital In" && f.Direction != "In") c.Add(new("Error", f.Name, $"{f.Type} can only provide model inputs."));
             if (f.Type is "Voltage Out" or "Digital Out" or "PWM Out" && f.Direction != "Out") c.Add(new("Error", f.Name, $"{f.Type} can only drive outputs."));
-            if (string.IsNullOrWhiteSpace(f.Resource)) c.Add(new("Error", f.Name, "No hardware resource assigned."));
+            if (f.SimulatedIo)
+            {
+                if (f.Type == "CAN") c.Add(new("Error", f.Name, "Simulated I/O supports scalar analog, digital and PWM functions, not CAN."));
+                if (!string.IsNullOrWhiteSpace(f.Resource) || !string.IsNullOrWhiteSpace(f.DevicePin))
+                    c.Add(new("Error", f.Name, "Simulation-only I/O must not claim a hardware resource or device pin."));
+                var simulatedPort = Ports.FirstOrDefault(p => p.Name == f.ModelPort);
+                if (simulatedPort is null) c.Add(new("Error", f.Name, "Simulation-only I/O requires a mapped model port."));
+                else if (f.Direction == "In")
+                {
+                    if (!double.IsFinite(f.InitialModelValue) || ((simulatedPort.DataType == "bool" || f.IsDigital) && f.InitialModelValue != 0 && f.InitialModelValue != 1))
+                        c.Add(new("Error", f.Name, "Initial model value must be finite (0 or 1 for Boolean/digital input)."));
+                    if (variables != null && variables.TryGet(simulatedPort.Variable, out var input) &&
+                        (input.Kind != VariableKind.Input || !input.Writable || f.InitialModelValue < input.Min || f.InitialModelValue > input.Max))
+                        c.Add(new("Error", f.Name, $"Simulation-only input requires a writable model input and initial value in {input.Min}..{input.Max} {input.Unit}."));
+                }
+                c.Add(new("Info", f.Name, "Simulation-only I/O: input initialized at reset in model units; output measurable, no physical channel."));
+            }
+            else if (string.IsNullOrWhiteSpace(f.Resource)) c.Add(new("Error", f.Name, "No hardware resource assigned."));
             else if (InstalledBoards is null || !AvailableResources(f.Type).Contains(f.Resource)) c.Add(new("Error", f.Name, $"Resource '{f.Resource}' is not available for {f.Type}."));
-            if (string.IsNullOrWhiteSpace(f.DevicePin)) c.Add(new("Warning", f.Name, "Not connected to an external device pin."));
-            else if (!pins.Contains(f.DevicePin)) c.Add(new("Error", f.Name, $"Device pin '{f.DevicePin}' does not exist."));
+            if (string.IsNullOrWhiteSpace(f.DevicePin) && !f.SimulatedIo) c.Add(new("Warning", f.Name, "Not connected to an external device pin."));
+            else if (!string.IsNullOrWhiteSpace(f.DevicePin) && !pins.Contains(f.DevicePin)) c.Add(new("Error", f.Name, $"Device pin '{f.DevicePin}' does not exist."));
             if (string.IsNullOrWhiteSpace(f.ModelPort)) c.Add(new("Warning", f.Name, "Not mapped to a model port."));
             else
             {
@@ -227,7 +247,7 @@ public sealed class SignalChainProject
         foreach (var g in Functions.Where(f => !string.IsNullOrWhiteSpace(f.Resource)).GroupBy(f => f.Resource).Where(g => g.Count() > 1))
             if (!g.All(f => f.Type == "CAN")) c.Add(new("Error", g.Key, $"Hardware resource used by several functions: {string.Join(", ", g.Select(f => f.Name))}."));
         foreach (var group in Functions.Where(f => f.Direction == "In" &&
-            !string.IsNullOrWhiteSpace(f.DevicePin)).Select(f => Ports.FirstOrDefault(p => p.Name == f.ModelPort))
+            (f.SimulatedIo || !string.IsNullOrWhiteSpace(f.DevicePin) || (f.Type == "CAN" && !StrictCanOutputRoutes))).Select(f => Ports.FirstOrDefault(p => p.Name == f.ModelPort))
             .Where(p => p is not null).GroupBy(p => p!.Variable, StringComparer.OrdinalIgnoreCase))
             if (group.Count() > 1) c.Add(new("Error", group.Key, "Several virtual input routes drive the same model variable."));
         foreach (var g in Functions.Where(f => !string.IsNullOrWhiteSpace(f.DevicePin)).GroupBy(f => f.DevicePin).Where(g => g.Count() > 1))
@@ -285,7 +305,7 @@ public sealed class SignalChainProject
             b.AppendLine($"  - {task.Name}: period {task.PeriodMs} ms; offset {task.OffsetMs} ms; priority {task.Priority}; monitor {task.MonitorVariable}");
         b.AppendLine("io:");
         foreach (var f in Functions)
-            b.AppendLine($"  - {f.Name}: {f.Type} {f.Direction} on {f.Resource}; device {f.DevicePin}; model port {f.ModelPort}");
+            b.AppendLine($"  - {f.Name}: {f.Type} {f.Direction} on {(f.SimulatedIo ? "simulation only" : f.Resource)}; device {f.DevicePin}; model port {f.ModelPort}" + (f.SimulatedIo && f.Direction == "In" ? $"; initial model value {f.InitialModelValue.ToString(CultureInfo.InvariantCulture)}" : ""));
         return b.ToString();
     }
 }

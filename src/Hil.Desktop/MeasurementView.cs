@@ -31,6 +31,8 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
     readonly DataGrid measurementData = Ui.Table();
     readonly TextBlock recorderStatus = Ui.Label("Recorder idle", 12);
     readonly TabControl bottom = new();
+    readonly BusNavigatorPane navigator;
+    readonly TabItem navigatorTab;
     // Measurement configuration (recorder)
     readonly ComboBox raster = new() { ItemsSource = new[] { "20 ms", "100 ms", "500 ms" }, SelectedIndex = 0 };
     readonly CheckBox triggerOn = new() { Content = "Start on trigger condition", VerticalAlignment = VerticalAlignment.Center };
@@ -83,6 +85,7 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
 
     public MeasurementView()
     {
+        navigator = new BusNavigatorPane(() => vm);
         var ribbon = Ui.RibbonTabs(() => vm,
             ("Home", new[]
             {
@@ -100,6 +103,9 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
                     Ui.Command("Export CSV", Glyph.Export, () => ExportDialog("csv")),
                     Ui.Command("Remove from pool", Glyph.Delete, RemoveRecording, "Remove selected archived capture from this session; retain the MF4 evidence on disk"),
                     Ui.Command("Open archive folder", Glyph.Open, OpenArchiveFolder)),
+                Ui.Group("Bus",
+                    Ui.Command("Bus Navigator", Glyph.Settings, () => { bottom.SelectedItem = navigatorTab; navigator.Rebuild(); },
+                        "Run-time bus access: switch messages off, force signals, send once (saved with the experiment)")),
                 Ui.Group("Calculated variables",
                     Ui.Command("New calculated", Glyph.Add, NewCalculated, "Define a calculated variable from other variables (ControlDesk calculated variable)"),
                     Ui.Command("Edit", Glyph.Settings, EditCalculated, "Edit the calculated variable selected in the Variable Browser"),
@@ -187,6 +193,8 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
         bottom.Items.Add(new TabItem { Header = "Calibration — working page", Content = calibration });
         bottom.Items.Add(new TabItem { Header = "Measurement configuration", Content = new ScrollViewer { Content = config } });
         bottom.Items.Add(new TabItem { Header = "Measurement Data Pool", Content = dataPanel });
+        navigatorTab = new TabItem { Header = "Bus Navigator", Content = navigator };
+        bottom.Items.Add(navigatorTab);
 
         // Instrument Selector and Properties
         foreach (var t in HilProject.InstrumentTypes) selector.Items.Add(t);
@@ -237,7 +245,9 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
             RebuildVariables();
             LoadLayout(vm.Project.Layout);
             BuildParameters();
+            navigator.Rebuild();
         };
+        navigator.Rebuild();
         RefreshAll();
     }
 
@@ -357,7 +367,10 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
         var data = N("Measurement Data");
         foreach (var r in CurrentRecordings) data.Items.Add(N($"{r.Name} — {r.Samples} samples", false));
         if (!CurrentRecordings.Any()) data.Items.Add(N("(no recordings in this project session)", false));
-        experiment.Items.Add(platforms); experiment.Items.Add(layouts); experiment.Items.Add(dataSets); experiment.Items.Add(calculatedNode); experiment.Items.Add(data);
+        var busNode = N($"Bus Navigator ({vm.Bench.Bus.DisabledMessages.Count} off, {vm.Bench.Bus.Overrides.Count} forced)", false);
+        foreach (var m in vm.Bench.Bus.DisabledMessages.Order(StringComparer.Ordinal)) busNode.Items.Add(N($"{m}: transmission off", false));
+        foreach (var o in vm.Bench.Bus.Overrides.OrderBy(o => o.Key, StringComparer.Ordinal)) busNode.Items.Add(N($"{o.Key} = {Ui.Num(o.Value, "G6")}", false));
+        experiment.Items.Add(platforms); experiment.Items.Add(layouts); experiment.Items.Add(dataSets); experiment.Items.Add(calculatedNode); experiment.Items.Add(busNode); experiment.Items.Add(data);
         project.Items.Add(experiment);
         projectTree.Items.Add(project);
     }
@@ -375,12 +388,13 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
             if (!rec.IsRecording) vm.Log($"Recording finished: {rec.Last.SampleCount} samples ({(rec.TriggerTime is { } tt ? $"trigger at {tt:F2} s" : "manual")}).");
             BuildTree();
         }
-        string state = $"{vm.IsRunning}|{instruments.Count}|{parameters.Count(p => p.IsChanged)}|{vm.Bench.ApplicationName}|{canvases.Count}";
+        string state = $"{vm.IsRunning}|{instruments.Count}|{parameters.Count(p => p.IsChanged)}|{vm.Bench.ApplicationName}|{canvases.Count}|{vm.Bench.Bus.Overrides.Count}|{vm.Bench.Bus.DisabledMessages.Count}";
         if (state != lastState) { lastState = state; BuildTree(); }
         if (!IsVisible) return;
         foreach (var r in rows) r.Update();
         foreach (var i in instruments) i.Refresh();
         foreach (var p in parameters) p.Update();
+        if (navigatorTab.IsSelected) navigator.RefreshLive();
         recorderStatus.Text = rec.IsArmed
             ? $"◌ Armed — {DescribeTrigger(rec.Trigger!)} (pre-trigger {Ui.Num(rec.PreTrigger)} s)"
             : rec.IsRecording
@@ -804,6 +818,64 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
         vm.Log($"Data set loaded to the working page: {d.FileName}");
     }
 
+    /// <summary>TC-BUS-10 through the real Navigator rows: radar message off → timeout reaction; override; persistence.</summary>
+    string VerifyBusNavigator()
+    {
+        var bench = vm!.Bench;
+        var bus = bench.Bus;
+        if (!vm.IsApplicationCurrent && !vm.BuildAndLoadApplication(vm.Project.Configuration).Success)
+            throw new InvalidOperationException("TC-BUS-10: application build failed.");
+        var before = Hil.Core.Bus.BusNavigatorState.Capture(bus);
+        static string BusConfiguration(HilProject p) => System.Text.Json.JsonSerializer.Serialize(new { p.DbcText, p.BusMappings, p.BusAliveCounters, p.RestbusEnabled });
+        bool restbus = bus.Enabled;
+        try
+        {
+            bus.Enabled = true;
+            Hil.Core.Bus.BusNavigatorState.Clear(bus);
+            string configBefore = BusConfiguration(vm.Project.CaptureLiveState(bench));
+            bottom.SelectedItem = navigatorTab;
+            navigator.Rebuild();
+            string radar = bench.RadarReceiveMessages.FirstOrDefault()
+                ?? throw new InvalidOperationException("TC-BUS-10: no mapped radar message.");
+            var row = navigator.MessageRows.Single(r => r.Name == radar);
+            bench.Run(.5);
+            row.Transmit = false;
+            bench.Run(1);
+            navigator.RefreshLive();
+            var saved = vm.Project.CaptureLiveState(bench);
+            if (row.State != "switched off" || !bus.IsTimedOut(radar, bench.Time) || bench.Model.Current.Mode != Simulation.ModeRadarLost
+                || saved.BusNavigator?.DisabledMessages.Contains(radar) != true || BusConfiguration(saved) != configBefore
+                || HilProject.FromJson(saved.ToJson()).BusNavigator?.DisabledMessages.Contains(radar) != true)
+                throw new InvalidOperationException($"TC-BUS-10: switching off {radar} in the Navigator did not reach the ACC or the experiment.");
+            row.Transmit = true;
+            bench.Run(1);
+            navigator.RefreshLive();
+            if (row.State != "ok" || bench.Model.Current.Mode == Simulation.ModeRadarLost)
+                throw new InvalidOperationException("TC-BUS-10: radar message did not recover after switching it on.");
+            string validity = Hil.Core.Bus.VirtualCanBus.SignalKey(bus.ResolveSignal(bus.Mappings.First(m => m.Variable == Bench.RadarValidityInput).Signal)!);
+            navigator.Select(bus.ResolveSignal(validity)!.Message);
+            var signal = navigator.SignalRows.Single(r => r.Signal == validity);
+            signal.Value = 0;
+            signal.Active = true;
+            bench.Run(.5);
+            navigator.RefreshLive();
+            if (bench.Model.Current.Mode != Simulation.ModeRadarLost || signal.Live != "0" || !navigator.Status.Contains("1 override(s)", StringComparison.Ordinal))
+                throw new InvalidOperationException("TC-BUS-10: Navigator signal override did not reach the bus and the ACC.");
+            signal.Active = false;
+            bench.Run(.5);
+            if (bus.Overrides.Count != 0 || vm.Project.CaptureLiveState(bench).BusNavigator is not null)
+                throw new InvalidOperationException("TC-BUS-10: releasing the override left manipulation behind.");
+            return $"TC-BUS-10: Bus Navigator switched {radar} off (timeout → {Simulation.ModeRadarLost}) and on again, forced {validity}=0; saved with the experiment, bus configuration unchanged.";
+        }
+        finally
+        {
+            Hil.Core.Bus.BusNavigatorState.Clear(bus);
+            before?.ApplyTo(bus);
+            bus.Enabled = restbus;
+            navigator.Rebuild();
+        }
+    }
+
     public IEnumerable<string> RunSelfCheck()
     {
         if (vm is null) throw new InvalidOperationException("View not attached.");
@@ -978,6 +1050,7 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
         Select(mapEditor);
         RemoveSelected();
         yield return "TC-MEAS-08: Table Editor edited the time-gap curve on the working page; MAP editor added and persisted.";
+        yield return VerifyBusNavigator();
         // Calibration
         parameters.First(p => p.Path.EndsWith("TimeGap", StringComparison.Ordinal)).Working = 1.8;
         yield return $"calibrated TimeGap → platform value {vm.Bench.Model.Parameters.TimeGap}";

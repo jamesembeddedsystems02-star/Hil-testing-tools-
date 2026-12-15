@@ -10,8 +10,8 @@ namespace Hil.Desktop;
 
 /// <summary>
 /// Bus Manager workspace: communication matrix (DBC) browser, signal mapping to model variables,
-/// restbus simulation switch, live bus monitor (trace), manipulation (signal overrides, message switch-off)
-/// and Vector ASC trace export.
+/// restbus simulation switch, live bus monitor (trace) and Vector ASC trace export. Run-time manipulation
+/// (signal overrides, message switch-off, send once) is in Measurement ▸ Bus Navigator (#78).
 /// </summary>
 public sealed class BusManagerView : UserControl, ISelfCheck
 {
@@ -21,10 +21,6 @@ public sealed class BusManagerView : UserControl, ISelfCheck
     readonly ObservableCollection<MappingRow> mappingRows = new();
     readonly ListView monitor = new() { FontFamily = Ui.Mono, FontSize = 11.5, BorderThickness = new Thickness(0) };
     readonly ObservableCollection<TraceRow> traceRows = new();
-    readonly DataGrid manipulation = Ui.Table(readOnly: false);
-    readonly ObservableCollection<ManipulationRow> manipulationRows = new();
-    readonly DataGrid messages = Ui.Table(readOnly: false);
-    readonly ObservableCollection<MessageRow> messageRows = new();
     readonly TextBlock properties = Ui.Label("Select a signal in the communication matrix.", 12);
     readonly TextBlock busStatus = Ui.Label("", 11.5, color: Ui.Muted);
     readonly TextBlock mappingRepair = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(6), Foreground = Ui.Fail };
@@ -52,7 +48,6 @@ public sealed class BusManagerView : UserControl, ISelfCheck
                 Ui.Group("Bus simulation", restbus, pause),
                 Ui.Group("Bus monitoring",
                     Ui.Command("Clear trace", Glyph.Clear, () => { vm?.Bench.Bus.ClearTrace(); traceRows.Clear(); }),
-                    Ui.Command("Send selected once", Glyph.Play, SendSelectedOnce, "Queue one frame from the selected message on the next virtual step"),
                     Ui.Command("Export ASC log", Glyph.Export, ExportAscDialog),
                     Ui.Command("Save virtual capture", Glyph.Export, SaveVirtualCapture),
                     Ui.Command("Arm virtual replay", Glyph.Open, ArmVirtualReplay),
@@ -97,28 +92,12 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         monitor.View = grid;
         monitor.ItemsSource = traceRows;
 
-        manipulation.Columns.Add(Ui.TextColumn("Signal", nameof(ManipulationRow.Signal), 1.3));
-        manipulation.Columns.Add(Ui.TextColumn("Message", nameof(ManipulationRow.Message), 1));
-        manipulation.Columns.Add(new DataGridCheckBoxColumn { Header = "Override", Binding = new Binding(nameof(ManipulationRow.Active)) { UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged }, Width = new DataGridLength(0.5, DataGridLengthUnitType.Star) });
-        manipulation.Columns.Add(Ui.TextColumn("Forced value", nameof(ManipulationRow.Value), 0.7, false));
-        manipulation.Columns.Add(Ui.TextColumn("Unit", nameof(ManipulationRow.Unit), 0.4));
-        manipulation.ItemsSource = manipulationRows;
-        messages.Columns.Add(Ui.TextColumn("Message", nameof(MessageRow.Name), 1.2));
-        messages.Columns.Add(Ui.TextColumn("ID", nameof(MessageRow.Id), 0.5));
-        messages.Columns.Add(Ui.TextColumn("Sender", nameof(MessageRow.Sender), 0.7));
-        messages.Columns.Add(Ui.TextColumn("Cycle [ms]", nameof(MessageRow.Cycle), 0.6));
-        messages.Columns.Add(Ui.TextColumn("Schedule", nameof(MessageRow.Schedule), 1));
-        messages.Columns.Add(new DataGridCheckBoxColumn { Header = "Transmit", Binding = new Binding(nameof(MessageRow.Enabled)) { UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged }, Width = new DataGridLength(0.5, DataGridLengthUnitType.Star) });
-        messages.ItemsSource = messageRows;
-        var manipulationPanel = Ui.Rows(Ui.Pane("Signal manipulation (forced values)", manipulation), Ui.Pane("Message transmission (switch off to simulate loss)", messages), 170);
-
         workspaceTabs.Items.Add(new TabItem { Header = "Bus monitor", Content = monitor });
         var mappingPanel = new DockPanel();
         DockPanel.SetDock(mappingRepair, Dock.Top);
         mappingPanel.Children.Add(mappingRepair);
         mappingPanel.Children.Add(mappings);
         workspaceTabs.Items.Add(new TabItem { Header = "Signal mapping", Content = mappingPanel });
-        workspaceTabs.Items.Add(new TabItem { Header = "Manipulation", Content = manipulationPanel });
 
         linTab.Content = linPreview;
         workspaceTabs.Items.Add(linTab);
@@ -138,6 +117,7 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         var right = new StackPanel();
         right.Children.Add(properties);
         right.Children.Add(busStatus);
+        right.Children.Add(Ui.Label("Bus Manager holds the bus configuration. Switch messages off, force signal values and send single frames at run time in Measurement ▸ Bus Navigator; that manipulation is saved with the experiment.", 11, color: Ui.Muted));
         Content = Ui.Workspace(ribbon, Ui.Columns(Ui.Pane("Buses Browser — communication matrix", matrix), Ui.Pane("Bus Configuration · VCAN 1 · 500 kbit/s (virtual)", workspaceTabs), Ui.Pane("Properties", new ScrollViewer { Content = right }), 270, 270));
         Loaded += (_, _) => Attach();
     }
@@ -205,10 +185,6 @@ public sealed class BusManagerView : UserControl, ISelfCheck
             "Repair mode: select a qualified signal for ambiguous rows. Explicitly remove quarantined rows, then Apply mapping. Run and automation are blocked until repaired.";
         mappingRepair.Visibility = bus.RepairMessage is null ? Visibility.Collapsed : Visibility.Visible;
         if (bus.RepairMessage is not null) workspaceTabs.SelectedIndex = 1;
-        manipulationRows.Clear();
-        foreach (var s in bus.Database.AllSignals) manipulationRows.Add(new ManipulationRow(s, bus));
-        messageRows.Clear();
-        foreach (var m in bus.Database.Messages) messageRows.Add(new MessageRow(m, bus));
         counterSignal.ItemsSource = bus.Database.Messages.SelectMany(m => m.Signals
             .Where(s => VirtualCanBus.IsAliveCounterCandidate(m, s))).Select(VirtualCanBus.SignalKey).ToList();
         ShowCounters();
@@ -291,20 +267,6 @@ public sealed class BusManagerView : UserControl, ISelfCheck
             $"Initial value (unmapped): {(s.StartPhysical is double initial ? Ui.Num(initial, "G6") + " " + s.Unit + $" (raw 0x{s.StartRawBits:X})" : "legacy physical zero")}\n" +
             $"Receivers: {string.Join(", ", s.Receivers)}\nMapping: {string.Join("; ", maps.DefaultIfEmpty("none"))}\n" +
             $"Forced: {(bus.TryGetOverride(s, out var f) ? Ui.Num(f) : "no")}\nLast value on bus: {live}";
-    }
-
-    void SendSelectedOnce()
-    {
-        if (vm is null) return;
-        vm.RequireNoLiveAutomation();
-        var bus = vm.Bench.Bus;
-        if (!vm.IsApplicationCurrent) throw new InvalidOperationException("Build and load the current application first.");
-        var name = matrix.SelectedItem is TreeViewItem item ? item.Tag switch { DbcMessage m => m.Name, DbcSignal s => s.Message, _ => null } : null;
-        name ??= (messages.SelectedItem as MessageRow)?.Name;
-        if (name is null) throw new ArgumentException("Select a message or signal in the matrix.");
-        bus.QueueSendOnce(name);
-        vm.Log($"Queued one virtual frame for {name}; transmission occurs at the next running step.");
-        RefreshLive();
     }
 
     void SetRestbus(bool on)
@@ -607,17 +569,14 @@ public sealed class BusManagerView : UserControl, ISelfCheck
             Load(DbcDatabase.Parse(matrixText), Array.Empty<SignalMapping>());
             bus.Enabled = true;
             bench.Reset();
-            var selector = manipulationRows.Single(r => r.Signal == "MuxSmoke/Selector");
-            var branch = manipulationRows.Single(r => r.Signal == "MuxSmoke/High");
-            branch.Value = 42;
-            branch.Active = true;
-            selectedSignal = bus.ResolveSignal(branch.Signal);
+            // Forced values come from the Bus Navigator at run time; set them on the bus directly here.
+            bus.Overrides["MuxSmoke/High"] = 42;
+            selectedSignal = bus.ResolveSignal("MuxSmoke/High");
             bench.Step();
             ShowSignal();
             if (!properties.Text.Contains("inactive in the last frame", StringComparison.Ordinal))
                 throw new InvalidOperationException("Inactive multiplexed signal was reported as a measured value.");
-            selector.Value = 1;
-            selector.Active = true;
+            bus.Overrides["MuxSmoke/Selector"] = 1;
             bench.Step();
             ShowSignal();
             var frame = bus.LatestFrame("MuxSmoke")!;
@@ -658,45 +617,5 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         public string Dir { get; } = f.Direction;
         public string Data { get; } = string.Join(" ", f.Data.Select(b => b.ToString("X2")));
         public string Decoded { get; } = f.Decoded;
-    }
-
-    sealed class ManipulationRow(DbcSignal s, VirtualCanBus bus)
-    {
-        double value = s.Min;
-        public string Signal => VirtualCanBus.SignalKey(s);
-        public string Message => s.Message;
-        public string Unit => s.Unit;
-        public bool Active
-        {
-            get => bus.TryGetOverride(s, out _);
-            set
-            {
-                if (value) bus.Overrides[Signal] = this.value;
-                else
-                {
-                    bus.Overrides.Remove(Signal);
-                    if (bus.ResolveSignal(s.Name) == s) bus.Overrides.Remove(s.Name);
-                }
-            }
-        }
-        public double Value
-        {
-            get => value;
-            set { this.value = value; if (Active) bus.Overrides[Signal] = value; }
-        }
-    }
-
-    sealed class MessageRow(DbcMessage m, VirtualCanBus bus)
-    {
-        public string Name => m.Name;
-        public string Id => "0x" + m.CanId.ToString("X3");
-        public string Sender => m.Sender;
-        public int Cycle => m.CycleTimeMs;
-        public string Schedule => m.ScheduleDescription;
-        public bool Enabled
-        {
-            get => !bus.DisabledMessages.Contains(m.Name);
-            set { if (value) bus.DisabledMessages.Remove(m.Name); else bus.DisabledMessages.Add(m.Name); }
-        }
     }
 }

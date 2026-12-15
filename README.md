@@ -29,7 +29,7 @@ dotnet run --project tests/Hil.UiSmoke/Hil.UiSmoke.csproj -- screenshots
 | Automation | AutomationDesk | Sequences built from library blocks (Load scenario, Write, Ramp, Wait, Wait until, Check, Check while, Log, If/Else, Loop), offline execution, Result Browser, HTML report, JSON import/export |
 | Scenario | ModelDesk | Parameter sets, lead-vehicle maneuver segments, traffic fellows, fault events, preview, download to the platform, online control |
 | Motion | MotionDesk | Live 3D view with chase/driver/overhead observers; scenario traffic comes from the model, so radar, AEB and collision react to it; animation recording and offline playback |
-| Bus Manager | ConfigurationDesk Bus Manager | DBC import, ECU/frame/signal browser, restbus at GenMsgCycleTime, signal mapping, RX timeout substitution, signal overrides, message switch-off, bus monitor, Vector ASC export |
+| Bus Manager | ConfigurationDesk Bus Manager | DBC import, ECU/frame/signal browser, restbus at GenMsgCycleTime, signal mapping, RX timeout substitution, bus monitor, Vector ASC export (run-time overrides, message switch-off and send once are in Measurement ▸ Bus Navigator, saved with the experiment) |
 
 Everything is saved in one project file (`.gshil`). Each workspace has a ribbon (File · Home · tool tabs), and the window has a quick access toolbar and a Message Viewer. Like the separate dSPACE applications, any tool can be opened in its own window.
 

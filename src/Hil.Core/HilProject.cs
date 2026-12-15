@@ -58,6 +58,8 @@ public sealed class HilProject
     public List<AliveCounterConfig>? BusAliveCounters { get; set; }
     public List<SignalMapping> BusMappings { get; set; } = VirtualCanBus.DefaultMappings().ToList();
     public bool RestbusEnabled { get; set; } = true;
+    /// <summary>Bus Navigator run-time manipulation (experiment state, not bus configuration); null = none.</summary>
+    public BusNavigatorState? BusNavigator { get; set; }
     public List<ScenarioDefinition> Scenarios { get; set; } = ScenarioLibrary.BuiltIn().ToList();
     public string ActiveScenario { get; set; } = ScenarioLibrary.Default.Name;
     public List<TestSequence> Sequences { get; set; } = SequenceRunner.BuiltIn().ToList();
@@ -241,6 +243,7 @@ public sealed class HilProject
         snapshot.BusMappings = bench.Bus.ConfiguredMappings();
         snapshot.DbcText = bench.Bus.Database.SourceText;
         snapshot.RestbusEnabled = bench.Bus.Enabled;
+        snapshot.BusNavigator = BusNavigatorState.Capture(bench.Bus);
         snapshot.Calibration = bench.Model.Parameters;
         snapshot.AutomationAliases = new(AutomationAliases, StringComparer.Ordinal);
         snapshot.CalculatedVariables = new(CalculatedVariables);
@@ -297,12 +300,14 @@ public sealed class HilProject
         candidateBus.ConfigureAliveCounters(BusAliveCounters);
         var problems = candidateBus.ValidateMappings(scratch.Variables).ToArray();
         if (problems.Length > 0) throw new InvalidDataException(string.Join(" ", problems));
+        if (BusNavigator?.Validate(database) is { } navigatorProblem) throw new InvalidDataException(navigatorProblem);
         // The previous project's application must not remain runnable after a
         // different signal chain and communication matrix are applied.
         bench.UnloadApplication();
         bench.Bus.Load(database, active, pending);
         bench.Bus.ConfigureAliveCounters(BusAliveCounters);
         bench.Bus.Enabled = RestbusEnabled;
+        BusNavigator?.ApplyTo(bench.Bus);
         bench.Model.Parameters = Calibration;
         bench.ApplyCalculatedVariables(CalculatedVariables);
         bench.LoadObserverTasks(new VirtualTaskSchedule(Configuration.ObserverTasks));

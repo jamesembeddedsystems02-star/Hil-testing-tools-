@@ -35,7 +35,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
     SequenceResult? lastLiveResult;
     readonly CheckBox includeLiveBusManipulations = new()
     {
-        Content = "Include live Bus Manager manipulations",
+        Content = "Include live Bus Navigator manipulations",
         ToolTip = "Off by default. Turn on to include current signal overrides and disabled messages when executing. Changes invalidate evidence that used a different run setup.",
         Margin = new Thickness(4, 5, 4, 2)
     };

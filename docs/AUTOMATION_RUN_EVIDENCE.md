@@ -9,8 +9,9 @@ implement the dSPACE SDK, ASAM XIL, or physical test-bench control.
 
 1. Open a native project and choose the starting scenario. Check the CAN
    database, restbus, signal mappings, and working-page calibration. Live Bus
-   Manager overrides and disabled messages are ignored by default. Enable
-   **Include live Bus Manager manipulations** for intentional fault runs. The
+   Navigator overrides and disabled messages (Measurement ▸ Bus Navigator) are
+   ignored by default. Enable **Include live Bus Navigator manipulations** for
+   intentional fault runs. The
    checkbox controls subsequent runs until you uncheck it and resets when
    you open a project.
 2. In **Automation**, author the sequence, set expected conditions and

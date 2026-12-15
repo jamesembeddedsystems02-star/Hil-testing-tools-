@@ -293,6 +293,40 @@ public sealed class SignalChainProject
     public static SignalChainProject FromJson(string json) => JsonSerializer.Deserialize<SignalChainProject>(json, Json) ?? throw new InvalidDataException("Empty configuration.");
 
     /// <summary>Text description of the built application (written next to the project on build).</summary>
+    public string ExportWiringList(VariableRegistry variables)
+    {
+        var conflicts = Validate(variables);
+        if (conflicts.Any(c => c.Severity == "Error"))
+            throw new InvalidOperationException("Resolve configuration conflicts before exporting the wiring list.");
+        // All user-supplied text is quoted and spreadsheet formula prefixes neutralized.
+        static string Cell(string value)
+        {
+            if (value.Length > 0 && ("=+-@".Contains(value.TrimStart().FirstOrDefault()) || char.IsControl(value[0])))
+                value = "'" + value;
+            return "\"" + value.Replace("\"", "\"\"") + "\"";
+        }
+        var csv = new StringBuilder();
+        void Row(params string[] fields) => csv.AppendLine(string.Join(",", fields.Select(Cell)));
+        Row("Application", "Model", "Connection status", "Device", "Pin", "Function", "Type", "Direction (model)", "Virtual resource", "Model port", "Platform variable", "Unit", "Initial model input");
+        foreach (var function in Functions)
+        {
+            var port = Ports.FirstOrDefault(p => p.Name == function.ModelPort);
+            var device = Devices.FirstOrDefault(d => d.Pins.Any(pin => d.Name + "/" + pin == function.DevicePin));
+            string pin = device is null ? "" : device.Pins.Single(p => device.Name + "/" + p == function.DevicePin);
+            string status = function.SimulatedIo ? "Simulation only" : device is null || port is null ? "Incomplete mapping" : "Mapped";
+            string initial = function.SimulatedIo && function.Direction == "In" ? function.InitialModelValue.ToString("R", CultureInfo.InvariantCulture) : "";
+            Row(ApplicationName, ModelName, status, device?.Name ?? "", pin, function.Name, function.Type, function.Direction,
+                function.Resource, port?.Name ?? "", port?.Variable ?? "", port?.Unit ?? "", initial);
+        }
+        foreach (var device in Devices)
+            foreach (var pin in device.Pins)
+                if (!Functions.Any(f => f.DevicePin == device.Name + "/" + pin))
+                    Row(ApplicationName, ModelName, "Unassigned pin", device.Name, pin, "", "", "", "", "", "", "", "");
+        foreach (var port in Ports.Where(p => !Functions.Any(f => f.ModelPort == p.Name)))
+            Row(ApplicationName, ModelName, "Unassigned model port", "", "", "", "", port.Direction, "", port.Name, port.Variable, port.Unit, "");
+        return csv.ToString();
+    }
+
     public string ApplicationDescription()
     {
         var b = new StringBuilder();

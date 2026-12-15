@@ -68,7 +68,7 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
             {
                 Ui.Group("Applications", Ui.Command("New application", Glyph.New, NewApplication), Ui.Command("Select application", Glyph.Open, SelectApplication), Ui.Command("Rename application", Glyph.Settings, RenameApplication), Ui.Command("Remove inactive", Glyph.Delete, RemoveApplication)),
                 Ui.Group("Topology", Ui.Command("Add device", Glyph.Add, () => EditDevice(null)), Ui.Command("Edit device", Glyph.Settings, () => EditDevice(SelectedDevice())), Ui.Command("Remove device", Glyph.Delete, RemoveDevice), Ui.Command("Virtual boards", Glyph.Network, EditBoards)),
-                Ui.Group("Topology exchange", Ui.Command("Import virtual topology", Glyph.Open, ImportTopology), Ui.Command("Export virtual topology", Glyph.Save, ExportTopology)),
+                Ui.Group("Topology exchange", Ui.Command("Import virtual topology", Glyph.Open, ImportTopology), Ui.Command("Export virtual topology", Glyph.Save, ExportTopology), Ui.Command("Export wiring list", Glyph.Export, ExportWiringList, "Export the validated editor connections and unassigned pins as CSV; software-only")),
                 Ui.Group("Model", Ui.Command("Model name", Glyph.Settings, EditModelName), Ui.Command("Add port", Glyph.Add, AddPort), Ui.Command("Edit port", Glyph.Settings, () => EditPort(SelectedPort())), Ui.Command("Remove port", Glyph.Delete, RemovePort))
             }),
             ("Signal Chain", new[]
@@ -738,6 +738,16 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         fmuPorts.ItemsSource = metadata.Ports;
     }
 
+    void ExportWiringList()
+    {
+        if (vm is null) return;
+        string csv = Chain.ExportWiringList(vm.Bench.Variables);
+        var d = new Microsoft.Win32.SaveFileDialog { Filter = "Virtual wiring list (*.csv)|*.csv", FileName = "VirtualWiring.csv" };
+        if (d.ShowDialog() != true) return;
+        System.IO.File.WriteAllText(d.FileName, csv, new System.Text.UTF8Encoding(true));
+        vm.Log($"Virtual wiring list saved from validated editor configuration: {d.FileName}");
+    }
+
     void SaveDescription()
     {
         var d = new Microsoft.Win32.SaveFileDialog { Filter = "Application description (*.txt)|*.txt", FileName = Chain.ApplicationName + ".rta.txt" };
@@ -754,6 +764,11 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         if (vm.Bench.IoRack.ConnectedChannelCount != 2 || !vm.Messages.Any(line => line.Contains("Virtual I/O rack: 2 connected analog/digital/PWM channel(s)")) || vm.Messages.Any(line => line.Contains("remain preview-only")))
             throw new InvalidOperationException("Build log did not describe the actual compiled virtual rack.");
         yield return "Build log reports two compiled virtual I/O bindings.";
+        string wiring = Chain.ExportWiringList(vm.Bench.Variables);
+        if (!wiring.Contains("\"Radar ECU\",\"CAN_H\"") || !wiring.Contains("\"Unassigned pin\"") ||
+            !wiring.Contains("\"ACC/SetSpeed\""))
+            throw new InvalidOperationException("CFG-WIRING-UI: wiring export missing configured mapping or unassigned pin.");
+        yield return "CFG-WIRING-UI: validated editor wiring export contains model mappings and unassigned pins.";
         LoadTimingExample(false);
         if (!timingStatus.Text.Contains("deadline misses 0") || timingResults.Items.Count != 3)
             throw new InvalidOperationException("Nominal timing lab did not show three schedulable tasks.");

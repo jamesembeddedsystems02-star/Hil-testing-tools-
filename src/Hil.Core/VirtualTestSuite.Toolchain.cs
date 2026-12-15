@@ -606,6 +606,23 @@ public static partial class VirtualTestSuite
             return (built && initialized && radarHeld && editable && stale && reset && persisted && strict && conflict && range && digital && duplicate && failedBuildPreserves,
                 $"built={built}; init={initialized}; radar={radarHeld}; online edit={editable}; stale={stale}; reset={reset}; persisted={persisted}; strict={strict}; conflict={conflict}; range={range}; bool={digital}; duplicate={duplicate}; atomic={failedBuildPreserves}");
         });
+        Test("CFG-WIRING-001", "Virtual wiring list describes assigned routes, unmapped pins, simulation-only I/O and rejects conflicts", () =>
+        {
+            var b = new Bench(); var cfg = SignalChainProject.Default();
+            cfg.Devices.Add(new(){Name="=Fixture, \"A\"", Pins=["Spare"]});
+            cfg.Functions.Add(new(){Name="Observe",Type="Voltage Out",Direction="Out",ModelPort="EgoSpeed_Out",SimulatedIo=true});
+            string csv = cfg.ExportWiringList(b.Variables);
+            bool mapped = csv.Contains("\"Radar ECU\",\"CAN_H\",\"Chassis CAN\"") && csv.Contains("\"VCAN 1\",\"RadarValid_In\",\"ACC/RadarValidIn\"");
+            bool unused = csv.Contains("\"Unassigned pin\",\"Radar ECU\",\"CAN_L\"");
+            bool escaped = csv.Contains("\"'=Fixture, \"\"A\"\"\",\"Spare\"");
+            bool simulated = csv.Contains("\"Simulation only\",\"\",\"\",\"Observe\"") && csv.Contains("\"EgoSpeed_Out\",\"Plant/EgoSpeed\"");
+            var copy = SignalChainProject.FromJson(cfg.ToJson());
+            bool stable = copy.ExportWiringList(b.Variables) == csv;
+            cfg.Functions[0].Resource="Nonexistent";
+            bool rejected = Throws<InvalidOperationException>(() => cfg.ExportWiringList(b.Variables));
+            return (mapped && unused && escaped && simulated && stable && rejected,
+                $"mapped={mapped}; unassigned={unused}; escaped={escaped}; simulation={simulated}; reopen={stable}; conflict rejected={rejected}");
+        });
         Test("CFG-002", "Default signal chain has no conflicts and builds", () =>
         {
             var chain = SignalChainProject.Default(); var b = new Bench();

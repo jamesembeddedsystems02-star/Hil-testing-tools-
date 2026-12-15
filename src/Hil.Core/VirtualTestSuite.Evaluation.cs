@@ -36,6 +36,23 @@ public static partial class VirtualTestSuite
                 $"event={evt.Verdict}; rise={rise.Verdict}; settling={settle.Verdict}; plots={plots}; HTML plots={htmlPlots}; PDF={pdf.Length} B valid={pdfOk}");
         });
 
+        Test("REVIEW-EVAL-ALL-INPUTS", "Invalid primary, reference and event evidence cannot pass evaluation", () =>
+        {
+            var definitions = new CalculatedVariableDefinition[] { new("Bad","1/0"), new("Zero","0") };
+            var blocks = new TestBlock[] {
+                new(){Kind=BlockKind.EvaluateBand,Variable="Calculated/Bad",Value=-1,Value2=1},
+                new(){Kind=BlockKind.EvaluateReference,Variable="Calculated/Zero",Text="variable: Calculated/Bad",Tolerance=.1},
+                new(){Kind=BlockKind.EvaluateEventWithin,Variable="Calculated/Zero",Operator="==",Value=0,Variable2="Calculated/Bad",Operator2="==",Value2=0,Limit=.02},
+                new(){Kind=BlockKind.EvaluateRiseTime,Variable="Calculated/Bad",Value=1,Limit=.02},
+                new(){Kind=BlockKind.EvaluateSettling,Variable="Calculated/Bad",Value=0,Tolerance=.1,Limit=.02}
+            };
+            var verdicts = blocks.Select(block => SequenceRunner.Run(new TestSequence {Name="Invalid evidence",Blocks={
+                new(){Kind=BlockKind.Wait,Time=.04},block}},calculatedVariables:definitions)).ToArray();
+            bool denied = verdicts.All(r=>r.Verdict==Verdict.Error && r.Blocks.Any(b=>b.Evidence.Contains("Invalid recorded evidence")));
+            var valid = SequenceRunner.Run(new TestSequence {Name="Valid reference",Blocks={
+                new(){Kind=BlockKind.Wait,Time=.04},new(){Kind=BlockKind.EvaluateReference,Variable="Calculated/Zero",Text="variable: Calculated/Zero",Tolerance=.1}}},calculatedVariables:definitions);
+            return (denied && valid.Verdict==Verdict.Passed, $"invalid paths rejected={denied}; valid reference={valid.Verdict}");
+        });
         Test("EVAL-LIB-001", "Evaluation blocks validate parameters and windows; recording is per phase; old sequences keep their fingerprint", () =>
         {
             TestBlock E(BlockKind k) => new() { Kind = k, Variable = "Plant/EgoSpeed", Value = 50, Value2 = 60, Tolerance = 1, Limit = 1, Time = 0, Time2 = 1, Text = "linear: 0=50", Variable2 = "ACC/Mode", Operator2 = "==" };

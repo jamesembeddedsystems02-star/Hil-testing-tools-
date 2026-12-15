@@ -111,6 +111,35 @@ public static partial class VirtualTestSuite
             bool recovery = b.Bus.MappingFault is null && b.Bus.Trace.Count == 1 && b.Bus.LatestFrame("Probe")?.Data[0] == 0;
             return (blocked && recovery, $"invalid blocked={blocked}; zero recovery={recovery}");
         });
+        Test("REVIEW-121-CAN-EVENT-RECOVERY", "Invalid on-change and mixed frames are suppressed; valid unchanged zero recovers", () =>
+        {
+            var b = new Bench();
+            const string dbc = """
+                BO_ 100 Event: 1 ECU
+                 SG_ V : 0|8@1+ (1,0) [0|255] "" ECU
+                BO_ 101 Mixed: 2 ECU
+                 SG_ V : 0|8@1+ (1,0) [0|255] "" ECU
+                 SG_ Counter : 8|4@1+ (1,0) [0|15] "" ECU
+                BA_DEF_ BO_ "GenMsgSendType" ENUM "Spontaneous","CyclicAndSpontaneous";
+                BA_ "GenMsgSendType" BO_ 100 0;
+                BA_ "GenMsgSendType" BO_ 101 1;
+                BA_ "GenMsgCycleTime" BO_ 101 100;
+                """;
+            b.Bus.Load(Bus.DbcDatabase.Parse(dbc), [
+                new("Event/V", "Calculated/Probe", Bus.MappingDirection.ModelToBus),
+                new("Mixed/V", "Calculated/Probe", Bus.MappingDirection.ModelToBus)]);
+            b.Bus.ConfigureAliveCounters([new("Mixed/Counter", 4)]);
+            b.ApplyCalculatedVariables([new("Probe", "0")]); b.Step();
+            bool first = b.Bus.Trace.Count == 2;
+            b.ApplyCalculatedVariables([new("Probe", "1/0")]); b.Step();
+            bool suppressed = b.Bus.Trace.Count == 2 && b.Bus.MappingFault is not null;
+            b.ApplyCalculatedVariables([new("Probe", "0")]); b.Step();
+            bool recovered = b.Bus.Trace.Count == 4 && b.Bus.MappingFault is null &&
+                b.Bus.LatestFrame("Mixed")?.Data[1] == 1 && b.Bus.LatestFrame("Event")?.Data[0] == 0;
+            b.Step();
+            bool noDuplicate = b.Bus.Trace.Count == 4;
+            return (first && suppressed && recovered && noDuplicate, $"initial={first}; suppressed={suppressed}; recovery={recovered}; no duplicate={noDuplicate}");
+        });
         Test("REVIEW-122-TRAFFIC-CONTACT", "Initial and lateral overlap latch traffic collision; adjacent and cleared objects do not", () =>
         {
             bool Collides(TrafficObject obj, double seconds)
@@ -124,7 +153,12 @@ public static partial class VirtualTestSuite
             bool lateral = Collides(new("Cut in", "Car", -1, -3, 0, 1, 0, 3), 3);
             bool adjacent = !Collides(new("Adjacent", "Car", -1, -3, 0), 3);
             bool cleared = !Collides(new("Cleared", "Car", -6, 0, 0), 3);
-            return (initial && lateral && adjacent && cleared, $"initial={initial}; lateral={lateral}; adjacent clear={adjacent}; longitudinal clear={cleared}");
+            var contactScenario = new ScenarioDefinition { Name="Contact fixture", Initial=new(0,0,100,0), Traffic={new("Contact","Car",0,0,0)} };
+            var seq = new TestSequence { Name="No collision must fail", Blocks={
+                new(){Kind=BlockKind.LoadScenario,Text=contactScenario.Name},
+                new(){Kind=BlockKind.Check,Variable="Simulation/Collision",Operator="==",Value=0} } };
+            bool automation = SequenceRunner.Run(seq, scenarios:[contactScenario]).Verdict == Verdict.Failed;
+            return (initial && lateral && adjacent && cleared && automation, $"initial={initial}; lateral={lateral}; adjacent clear={adjacent}; longitudinal clear={cleared}; no-collision assertion fails={automation}");
         });
         Test("REVIEW-123-WAVEFORM-NULL", "Missing waveform specification is a controlled validation failure", () =>
         {

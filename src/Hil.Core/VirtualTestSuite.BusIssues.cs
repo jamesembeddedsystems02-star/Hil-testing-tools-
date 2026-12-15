@@ -122,12 +122,12 @@ public static partial class VirtualTestSuite
             var noPrematureTimeout = !bus.IsTimedOut("Delayed", .949) && bus.IsTimedOut("Delayed", .950)
                 && !bus.IsTimedOut("Event", 30);
             bus.Process(0, new VariableRegistry(), windowSeconds: 1);
-            var noEvents = bus.Trace.All(f => f.Id is 100 or 102)
-                && bus.Trace.First(f => f.Id == 102).Time == .650;
-            var warned = db.Warnings.Count == 2 && db.Warnings.Any(w => w.Contains("onWrite", StringComparison.Ordinal))
-                && db.Warnings.Any(w => w.Contains("cyclicAndSpontaneous", StringComparison.Ordinal));
+            // #117: cyclicAndSpontaneous keeps its 100 ms cycle; an unchanged payload adds no event frames.
+            var noEvents = bus.Trace.All(f => f.Id is 100 or 102 or 103)
+                && bus.Trace.First(f => f.Id == 102).Time == .650 && bus.Trace.Count(f => f.Id == 103) == 10;
+            var warned = db.Warnings.Count == 1 && db.Warnings.Any(w => w.Contains("onWrite", StringComparison.Ordinal));
             return (noPrematureTimeout && noEvents && warned,
-                $"Unsupported send type warnings={db.Warnings.Count}; only cyclic frames={noEvents}; delayed timeout gate={noPrematureTimeout}");
+                $"Unsupported send type warnings={db.Warnings.Count}; cyclic frames only, mixed type cyclic={noEvents}; delayed timeout gate={noPrematureTimeout}");
         });
 
 
@@ -154,6 +154,64 @@ public static partial class VirtualTestSuite
             bus.QueueSendOnce("Manual"); bus.DisabledMessages.Add("Manual"); bus.Process(.18,v,windowSeconds:.02); bus.DisabledMessages.Clear(); bus.Process(.20,v,windowSeconds:.02);
             bool suppressed=bus.Trace.Count==4; bus.Reset(); bus.Process(0,v,windowSeconds:.02); bool reset=bus.Trace.Count==1;
             return (changes && one && forced && suppressed && reset && db.Messages[0].MinimumSendIntervalMs==60, $"change={changes}; manual={one}; force={forced}; suppressed={suppressed}; reset={reset}");
+        });
+        Test("BUS-117-VECTOR-SENDTYPES", "Vector interaction-layer send types: cyclic plus change, spontaneous, if-active, counters", () =>
+        {
+            // Enum exactly as written by common DBC editors, including Vector's "Spontanous" spelling.
+            var db = DbcDatabase.Parse("""
+                BO_ 100 CycSpont: 2 ECU
+                 SG_ V : 0|8@1+ (1,0) [0|255] "" ECU
+                 SG_ AliveCounter : 8|4@1+ (1,0) [0|15] "" ECU
+                BO_ 101 Spont: 1 ECU
+                 SG_ V : 0|8@1+ (1,0) [0|255] "" ECU
+                BO_ 102 CycIfActive: 1 ECU
+                 SG_ V : 0|8@1+ (1,0) [0|255] "" ECU
+                BO_ 103 SpontDelay: 1 ECU
+                 SG_ V : 0|8@1+ (1,0) [0|255] "" ECU
+                BO_ 104 IfActiveSpont: 1 ECU
+                 SG_ V : 0|8@1+ (1,0) [0|255] "" ECU
+                BO_ 105 None: 1 ECU
+                 SG_ V : 0|8@1+ (1,0) [0|255] "" ECU
+                BA_DEF_ BO_ "GenMsgSendType" ENUM "Cyclic","Spontaneous","CyclicIfActive","SpontaneousWithDelay","CyclicAndSpontaneous","CyclicAndSpontaneousWithDelay","SpontaneousWithRepetition","CyclicIfActiveAndSpontanous","CyclicIfActiveAndSpontanousWithDelay","NoMsgSendType";
+                BA_DEF_ BO_ "GenMsgCycleTime" INT 0 65535;
+                BA_ "GenMsgSendType" BO_ 100 4;
+                BA_ "GenMsgCycleTime" BO_ 100 100;
+                BA_ "GenMsgSendType" BO_ 101 1;
+                BA_ "GenMsgSendType" BO_ 102 2;
+                BA_ "GenMsgCycleTime" BO_ 102 100;
+                BA_ "GenMsgSendType" BO_ 103 3;
+                BA_ "GenMsgDelayTime" BO_ 103 100;
+                BA_ "GenMsgSendType" BO_ 104 7;
+                BA_ "GenMsgCycleTime" BO_ 104 200;
+                BA_ "GenMsgSendType" BO_ 105 9;
+                """);
+            var v = new Bench().Variables;
+            var bus = new VirtualCanBus(db, db.Messages.Select(m => new SignalMapping($"{m.Name}/V", "ACC/SetSpeed", MappingDirection.ModelToBus)).ToArray());
+            bus.ConfigureAliveCounters([new AliveCounterConfig("CycSpont/AliveCounter", 4)]);
+            v.Write("ACC/SetSpeed", 50);
+            for (int i = 0; i < 50; i++)
+            {
+                if (i == 21) v.Write("ACC/SetSpeed", 60);   // change at 0.42 s, between cycle slots
+                if (i == 22) v.Write("ACC/SetSpeed", 61);   // second change 20 ms later (inside SpontDelay's 100 ms)
+                bus.Process(i * .02, v, windowSeconds: .02);
+            }
+            double[] T(string name) => bus.Trace.Where(f => f.Name == name).Select(f => Math.Round(f.Time, 3)).ToArray();
+            var cyc = T("CycSpont");
+            bool mixed = cyc.Length == 12 && cyc.Contains(.42) && cyc.Contains(.44) && cyc.Contains(.5) && cyc.Contains(.9)
+                && db.Messages[0].HasCyclicSchedule && db.Messages[0].HasChangeSchedule && bus.IsTimedOut("CycSpont", 1.3);
+            // Counter advances once per transmitted frame and is not itself a change.
+            var counters = bus.Trace.Where(f => f.Name == "CycSpont").Select(f => f.Data[1] & 0xF).ToArray();
+            bool counter = counters.SequenceEqual(Enumerable.Range(0, cyc.Length).Select(i => i % 16));
+            bool spont = T("Spont").SequenceEqual(new[] { 0, .42, .44 });
+            bool delayed = T("SpontDelay").SequenceEqual(new[] { 0, .42, .52 });
+            bool ifActive = T("CycIfActive").Length == 10 && db.Messages[2].ScheduleDescription.Contains("if-active condition not simulated");
+            var ifSpont = T("IfActiveSpont");
+            bool ifActiveSpont = ifSpont.Length == 7 && ifSpont.Contains(.42) && ifSpont.Contains(.44);
+            bool none = T("None").Length == 0 && db.Messages[5].ScheduleDescription == "manual only";
+            bool warnings = db.Warnings.Count(w => w.Contains("if-active", StringComparison.Ordinal)) == 2
+                && db.Warnings.Count(w => w.Contains("manual transmission only", StringComparison.Ordinal)) == 1;
+            return (mixed && counter && spont && delayed && ifActive && ifActiveSpont && none && warnings,
+                $"cyclic+change={string.Join(",", cyc)} ok={mixed}; counter={counter}; spontaneous={spont}; with delay={delayed}; if-active={ifActive}; if-active+change={ifActiveSpont}; none={none}; warnings={warnings}");
         });
         Test("MAP-001", "Mapping preflight rejects duplicate transmit and receive destinations", () =>
         {

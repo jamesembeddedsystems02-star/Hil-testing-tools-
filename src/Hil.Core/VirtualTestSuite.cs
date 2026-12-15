@@ -203,6 +203,8 @@ public static partial class VirtualTestSuite
         AddProjectPersistenceTests(Test);
         AddVirtualA2lTests(Test);
         AddCalculatedVariableTests(Test);
+        AddBusNavigatorTests(Test);
+        AddEvaluationLibraryTests(Test);
         return results;
     }
     public static string ToCsv(IEnumerable<TestResult> results)

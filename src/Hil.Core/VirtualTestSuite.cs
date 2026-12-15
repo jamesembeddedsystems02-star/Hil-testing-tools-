@@ -138,9 +138,9 @@ public static partial class VirtualTestSuite
                 """;
             b.Bus.Load(Bus.DbcDatabase.Parse(dbc), [new("Probe/V", "Calculated/Probe", Bus.MappingDirection.ModelToBus)]);
             b.ApplyCalculatedVariables([new("Probe", "1/0")]); b.Step();
-            bool blocked = b.Bus.Trace.Count == 0 && b.Bus.MappingFault?.Contains("Calculated/Probe") == true;
+            bool blocked = b.Bus.Trace.Count == 0 && b.Bus.MappingFault is null && b.Bus.HasOutputSuppression("Probe");
             b.ApplyCalculatedVariables([new("Probe", "0")]); b.Step();
-            bool recovery = b.Bus.MappingFault is null && b.Bus.Trace.Count == 1 && b.Bus.LatestFrame("Probe")?.Data[0] == 0;
+            bool recovery = b.Bus.MappingFault is null && !b.Bus.HasOutputSuppression("Probe") && b.Bus.Trace.Count == 1 && b.Bus.LatestFrame("Probe")?.Data[0] == 0;
             return (blocked && recovery, $"invalid blocked={blocked}; zero recovery={recovery}");
         });
         Test("REVIEW-121-CAN-EVENT-RECOVERY", "Invalid on-change and mixed frames are suppressed; valid unchanged zero recovers", () =>
@@ -164,13 +164,47 @@ public static partial class VirtualTestSuite
             b.ApplyCalculatedVariables([new("Probe", "0")]); b.Step();
             bool first = b.Bus.Trace.Count == 2;
             b.ApplyCalculatedVariables([new("Probe", "1/0")]); b.Step();
-            bool suppressed = b.Bus.Trace.Count == 2 && b.Bus.MappingFault is not null;
+            bool suppressed = b.Bus.Trace.Count == 2 && b.Bus.MappingFault is null && b.Bus.SuppressedOutputSignalCount == 2;
             b.ApplyCalculatedVariables([new("Probe", "0")]); b.Step();
-            bool recovered = b.Bus.Trace.Count == 4 && b.Bus.MappingFault is null &&
+            bool recovered = b.Bus.Trace.Count == 4 && b.Bus.MappingFault is null && b.Bus.SuppressedOutputSignalCount == 0 &&
                 b.Bus.LatestFrame("Mixed")?.Data[1] == 1 && b.Bus.LatestFrame("Event")?.Data[0] == 0;
             b.Step();
             bool noDuplicate = b.Bus.Trace.Count == 4;
             return (first && suppressed && recovered && noDuplicate, $"initial={first}; suppressed={suppressed}; recovery={recovered}; no duplicate={noDuplicate}");
+        });
+        Test("BUS-QUALITY-136", "Online automation continues through transient source invalidity with bounded suppression evidence", () =>
+        {
+            var b = new Bench();
+            b.ApplyCalculatedVariables([new("Inv","if([ACC/SetSpeed] == 100, 1/0, 50)")]);
+            const string dbc = """
+                BO_ 100 Probe: 1 ECU
+                 SG_ V : 0|8@1+ (1,0) [0|255] "" ECU
+                BA_ "GenMsgCycleTime" BO_ 100 20;
+                """;
+            b.Bus.Load(Bus.DbcDatabase.Parse(dbc),[new("Probe/V","Calculated/Inv",Bus.MappingDirection.ModelToBus)]);
+            var app=SignalChainProject.Default(); // legacy non-strict CAN outputs allow project mappings
+            if(!b.LoadApplication(app).Success) return(false,"Fixture build failed");
+            var seq=new TestSequence {Name="Transient bus quality",Blocks={
+                new(){Kind=BlockKind.LoadScenario,Text="Manual follow (default)"},
+                new(){Kind=BlockKind.Write,Variable="ACC/SetSpeed",Value=100},
+                new(){Kind=BlockKind.Wait,Time=.1},
+                new(){Kind=BlockKind.Write,Variable="ACC/SetSpeed",Value=90},
+                new(){Kind=BlockKind.Wait,Time=.1},
+                new(){Kind=BlockKind.Check,Variable="Plant/EgoSpeed",Operator=">",Value=0}
+            }};
+            var result=SequenceRunner.RunOnPlatformAsync(seq,b,app,ScenarioLibrary.BuiltIn()).GetAwaiter().GetResult();
+            var events=b.Events.Entries.Where(e=>e.Kind.StartsWith("CanTxQuality")).ToArray();
+            bool transitions=events.Length==2 && events[0].Kind=="CanTxQualitySuppressed" && events[1].Kind=="CanTxQualitySuppressionEnded" &&
+                Math.Abs(events[0].VirtualTime)<1e-8 && Math.Abs(events[1].VirtualTime-.1)<1e-8;
+            bool frames=b.Bus.Trace.Count==5 && b.Bus.Trace.All(x=>x.Time>=.1-1e-8);
+            bool evidence=result.Blocks.Any(x=>x.Evidence.Contains("CanTxQualitySuppressed")) &&
+                result.Blocks.Any(x=>x.Evidence.Contains("CanTxQualitySuppressionEnded"));
+            bool recovered=b.Bus.MappingFault is null && !b.Bus.HasOutputSuppression("Probe");
+            b.Bus.Mappings.Add(new("Probe/V","Missing/Variable",Bus.MappingDirection.ModelToBus));
+            b.Step();
+            bool fatal=b.Bus.MappingFault is not null;
+            return(result.Verdict==Verdict.Passed && transitions && frames && evidence && recovered && fatal,
+                $"verdict={result.Verdict}; transitions={transitions}; frames={frames}; evidence={evidence}; recovered={recovered}; fatal mapping={fatal}");
         });
         Test("REVIEW-122-TRAFFIC-CONTACT", "Initial and lateral overlap latch traffic collision; adjacent and cleared objects do not", () =>
         {

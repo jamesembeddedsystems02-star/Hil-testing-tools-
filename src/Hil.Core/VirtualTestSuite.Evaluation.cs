@@ -53,6 +53,40 @@ public static partial class VirtualTestSuite
                 new(){Kind=BlockKind.Wait,Time=.04},new(){Kind=BlockKind.EvaluateReference,Variable="Calculated/Zero",Text="variable: Calculated/Zero",Tolerance=.1}}},calculatedVariables:definitions);
             return (denied && valid.Verdict==Verdict.Passed, $"invalid paths rejected={denied}; valid reference={valid.Verdict}");
         });
+        Test("EVAL-WINDOW-138", "Evaluation ignores invalid evidence outside selected ranges but rejects invalid required samples", () =>
+        {
+            double now = 0, primary = 0, secondary = 0;
+            var registry = new VariableRegistry();
+            registry.Add(new Variable("Primary","-",VariableKind.Measurement,0,10,"Fixture",()=>primary));
+            registry.Add(new Variable("Secondary","-",VariableKind.Measurement,0,10,"Fixture",()=>secondary));
+            var trace = new EvaluationTrace(registry,["Primary","Secondary"],()=>now);
+            primary=double.NaN; secondary=double.NaN; trace.Restart();
+            for(int i=1;i<=6;i++)
+            {
+                now=i;
+                primary=i==1 || i==6 ? double.NaN : .5;
+                secondary=i>=3 && i<=4 ? .5 : double.NaN;
+                trace.Sample();
+            }
+            var aliases = new Dictionary<string,string>();
+            BlockResult Eval(TestBlock b)=>AutomationEvaluation.Evaluate(b,0,trace,aliases,registry,now);
+            var band = Eval(new(){Kind=BlockKind.EvaluateBand,Variable="Primary",Value=0,Value2=1,Time=2,Time2=5});
+            var badBand = Eval(new(){Kind=BlockKind.EvaluateBand,Variable="Primary",Value=0,Value2=1,Time=1,Time2=5});
+            var reference = Eval(new(){Kind=BlockKind.EvaluateReference,Variable="Primary",Text="variable: Secondary",Tolerance=.1,Time=3,Time2=4});
+            var badRef = Eval(new(){Kind=BlockKind.EvaluateReference,Variable="Primary",Text="variable: Secondary",Tolerance=.1,Time=2,Time2=4});
+            var settling = Eval(new(){Kind=BlockKind.EvaluateSettling,Variable="Primary",Value=.5,Tolerance=.1,Limit=1,Time=2,Time2=5});
+            var eventOk = Eval(new(){Kind=BlockKind.EvaluateEventWithin,Variable="Primary",Operator="==",Value=.5,Variable2="Secondary",Operator2="==",Value2=.5,Limit=1,Time=3,Time2=4});
+            var eventBad = Eval(new(){Kind=BlockKind.EvaluateEventWithin,Variable="Primary",Operator="==",Value=.5,Variable2="Secondary",Operator2="==",Value2=.5,Limit=1,Time=2,Time2=4});
+            var absent = Eval(new(){Kind=BlockKind.EvaluateEventWithin,Variable="Primary",Operator=">",Value=9,Variable2="Secondary",Operator2="==",Value2=.5,Limit=1,Time=2,Time2=5});
+            var longT=Enumerable.Range(0,1000).Select(i=>(double)i).ToArray();
+            var longV=longT.Select(i=>i==501?double.NaN:1d).ToArray();
+            bool gap=AutomationEvaluation.Series("gap",longT,longV,"#000",maxPoints:100).Values.Any(double.IsNaN);
+            bool good=band.Verdict==Verdict.Passed && reference.Verdict==Verdict.Passed && settling.Verdict==Verdict.Passed && eventOk.Verdict==Verdict.Passed;
+            bool bad=badBand.Verdict==Verdict.Error && badRef.Verdict==Verdict.Error && eventBad.Verdict==Verdict.Error;
+            bool counted=band.Evidence.Contains("3 invalid sample(s)") && eventOk.Evidence.Contains("invalid sample(s) outside");
+            return (good&&bad&&counted&&gap&&absent.Verdict==Verdict.Failed,
+                $"valid ranges={good}; invalid ranges={bad}; outside count={counted}; gap retained={gap}; absent trigger={absent.Verdict}");
+        });
         Test("EVAL-LIB-001", "Evaluation blocks validate parameters and windows; recording is per phase; old sequences keep their fingerprint", () =>
         {
             TestBlock E(BlockKind k) => new() { Kind = k, Variable = "Plant/EgoSpeed", Value = 50, Value2 = 60, Tolerance = 1, Limit = 1, Time = 0, Time2 = 1, Text = "linear: 0=50", Variable2 = "ACC/Mode", Operator2 = "==" };

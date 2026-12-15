@@ -207,7 +207,9 @@ public static class AutomationEvaluation
         VariableRegistry registry, double benchTime)
     {
         string d = b.Describe();
-        BlockResult Result(Verdict v, string evidence, EvaluationPlot? plot = null) => new(index, d, v, benchTime, evidence) { Plot = plot };
+        int outsideInvalid = 0;
+        BlockResult Result(Verdict v, string evidence, EvaluationPlot? plot = null) => new(index, d, v, benchTime,
+            evidence + (outsideInvalid > 0 ? $" {outsideInvalid} invalid sample(s) outside evaluated ranges (not used)." : "")) { Plot = plot };
         string Resolve(string reference) => AutomationVariableAliases.Resolve(reference, aliases)
             ?? throw new InvalidOperationException($"Unmapped Automation alias '{reference}'.");
 
@@ -222,14 +224,20 @@ public static class AutomationEvaluation
         string path = Resolve(b.Variable);
         var variable = registry[path];
         var V = trace.Values(path);
-        // Plots include the full phase. Reject invalid evidence in any plotted input
-        // rather than allowing NaN comparisons or display fallback to yield PASS.
-        string? InvalidEvidence(string source, double[] samples)
+        // The full phase is plotted, but only the requested evaluation ranges
+        // determine validity. Never let an invalid sample in a required range pass.
+        string? InvalidEvidence(string source, double[] samples, int from, int to)
         {
-            int bad = Array.FindIndex(samples, v => !double.IsFinite(v));
-            return bad < 0 ? null : $"Invalid recorded evidence: {source} at t = {S(T[bad])} s. Guard the expression or record a valid phase.";
+            int bad = -1;
+            for (int i = 0; i < samples.Length; i++)
+            {
+                if (double.IsFinite(samples[i])) continue;
+                if (i < from || i > to) outsideInvalid++;
+                else if (bad < 0) bad = i;
+            }
+            return bad < 0 ? null : $"Invalid recorded evidence: {source} at t = {S(T[bad])} s. Guard the expression or record a valid evaluation range.";
         }
-        if (InvalidEvidence(path, V) is { } invalid) return Result(Verdict.Error, invalid);
+        if (InvalidEvidence(path, V, i0, i1) is { } invalid) return Result(Verdict.Error, invalid);
         string unit = variable.Unit;
         string label = b.Variable == path ? path : $"{b.Variable} ({path})";
 
@@ -260,7 +268,7 @@ public static class AutomationEvaluation
             {
                 var reference = ReferenceSignal.Parse(b.Text);
                 double[] R = reference.Variable is { } rv ? trace.Values(Resolve(rv)) : T.Select(reference.At).ToArray();
-                if (InvalidEvidence(reference.Variable ?? "reference", R) is { } invalidReference) return Result(Verdict.Error, invalidReference);
+                if (InvalidEvidence(reference.Variable ?? "reference", R, i0, i1) is { } invalidReference) return Result(Verdict.Error, invalidReference);
                 var upper = new double[i1 - i0 + 1];
                 var lower = new double[upper.Length];
                 int bad = 0, first = -1, worst = i0;
@@ -337,8 +345,7 @@ public static class AutomationEvaluation
             {
                 string eventPath = Resolve(b.Variable2!.Trim());
                 var E = trace.Values(eventPath);
-                if (InvalidEvidence(eventPath, E) is { } invalidEvent) return Result(Verdict.Error, invalidEvent);
-                string eventUnit = registry[eventPath].Unit;
+                 string eventUnit = registry[eventPath].Unit;
                 string trigger = $"{b.Variable} {b.Operator} {N(b.Value)}", eventText = $"{b.Variable2} {b.Operator2} {N(b.Value2)}";
                 int it = -1;
                 for (int i = i0; i <= i1 && it < 0; i++)
@@ -346,11 +353,15 @@ public static class AutomationEvaluation
                 var markers = new List<PlotMarker>();
                 int ie = -1;
                 double deadline = it < 0 ? t2 : T[it] + b.Limit;
+                int eventEnd = it < 0 ? -1 : Array.FindLastIndex(T, t => t <= deadline + 1e-9);
+                if (InvalidEvidence(eventPath, E, it < 0 ? 0 : it, eventEnd) is { } invalidEvent)
+                    return Result(Verdict.Error, invalidEvent);
                 if (it >= 0)
                 {
                     markers.Add(new(T[it], "trigger", Signal));
                     markers.Add(new(deadline, "limit", Accent));
-                    for (int j = it; j < T.Length && ie < 0; j++)
+                    // Only the deadline interval can establish a passing event.
+                    for (int j = it; j <= eventEnd && ie < 0; j++)
                         if (SequenceRunner.Compare(E[j], b.Operator2!, b.Value2)) ie = j;
                     if (ie >= 0) markers.Add(new(T[ie], "event", ie >= 0 && T[ie] <= deadline + 1e-9 ? Reference : Limit));
                 }
@@ -367,9 +378,7 @@ public static class AutomationEvaluation
                         $"Trigger at t = {T[it]:F2} s; event {eventText} at t = {T[ie]:F2} s (delay {T[ie] - T[it]:F2} s ≤ {N(b.Limit)} s)."), plot);
                 if (now < deadline - 1e-9)
                     return Result(Verdict.Error, $"Trigger at t = {S(T[it])} s, but the phase has recorded only {S(now)} s of the {N(b.Limit)} s limit. Add a Wait before the evaluation.", plot);
-                return Result(Verdict.Failed, ie >= 0
-                    ? FormattableString.Invariant($"Trigger at t = {T[it]:F2} s; event {eventText} only at t = {T[ie]:F2} s (delay {T[ie] - T[it]:F2} s > {N(b.Limit)} s).")
-                    : $"Trigger at t = {S(T[it])} s; event {eventText} not observed within {N(b.Limit)} s.", plot);
+                return Result(Verdict.Failed, $"Trigger at t = {S(T[it])} s; event {eventText} not observed within {N(b.Limit)} s.", plot);
             }
             default:
                 throw new NotSupportedException($"{b.Kind} is not an evaluation block.");
@@ -400,9 +409,15 @@ public static class AutomationEvaluation
         var vi = new List<double>(maxPoints + 2);
         for (int start = 0; start < n; start += size)
         {
-            int end = Math.Min(n, start + size), lo = start, hi = start;
-            for (int i = start; i < end; i++) { if (v[i] < v[lo]) lo = i; if (v[i] > v[hi]) hi = i; }
-            foreach (int i in lo <= hi ? new[] { lo, hi } : new[] { hi, lo })
+            int end = Math.Min(n, start + size), lo = -1, hi = -1, invalid = -1;
+            for (int i = start; i < end; i++)
+            {
+                if (!double.IsFinite(v[i])) { if (invalid < 0) invalid = i; continue; }
+                if (lo < 0 || v[i] < v[lo]) lo = i;
+                if (hi < 0 || v[i] > v[hi]) hi = i;
+            }
+            // Keep a gap marker in every bucket containing invalid samples.
+            foreach (int i in new[] { lo, hi, invalid }.Where(i => i >= 0).Distinct().Order())
             {
                 if (ti.Count > 0 && ti[^1] == t[i]) continue;
                 ti.Add(t[i]); vi.Add(v[i]);

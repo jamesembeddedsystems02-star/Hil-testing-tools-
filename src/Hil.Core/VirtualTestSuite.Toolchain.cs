@@ -606,6 +606,39 @@ public static partial class VirtualTestSuite
             return (built && initialized && radarHeld && editable && stale && reset && persisted && strict && conflict && range && digital && duplicate && failedBuildPreserves,
                 $"built={built}; init={initialized}; radar={radarHeld}; online edit={editable}; stale={stale}; reset={reset}; persisted={persisted}; strict={strict}; conflict={conflict}; range={range}; bool={digital}; duplicate={duplicate}; atomic={failedBuildPreserves}");
         });
+        Test("CFG-SIMIO-RADAR-137", "Simulated radar input respects scenario sensor faults and recovers the requested value", () =>
+        {
+            var b = new Bench();
+            var app = SignalChainProject.Blank("Radar simulation");
+            app.Ports.Add(new(){Name="Radar",Direction="In",DataType="bool",Variable=Bench.RadarValidityInput});
+            app.Functions.Add(new(){Name="Radar source",Type="Digital In",Direction="In",ModelPort="Radar",SimulatedIo=true,InitialModelValue=1});
+            bool built=b.LoadApplication(app).Success;
+            b.LoadScenario(ScenarioLibrary.BuiltIn().Single(s=>s.Name=="Radar dropout"));
+            b.Run(4);
+            bool healthy=b.Model.Current.RadarValid;
+            b.Run(2);
+            bool dropped=!b.Model.Current.RadarValid && b.Model.Current.Mode==Simulation.ModeRadarLost &&
+                b.Variables.Read(Bench.RadarValidityInput)==0;
+            b.Variables.Write(Bench.RadarValidityInput,1);
+            b.Step();
+            bool faultWins=!b.Model.Current.RadarValid;
+            b.Run(2.98);
+            bool recovered=b.Model.Current.RadarValid;
+            b.Variables.Write(Bench.RadarValidityInput,0);
+            b.Step();
+            bool disabled=!b.Model.Current.RadarValid;
+            b.RadarSensorOk=false;
+            b.Variables.Write(Bench.RadarValidityInput,1);
+            b.Step();
+            bool manualFault=!b.Model.Current.RadarValid;
+            b.RadarSensorOk=true;
+            b.Step();
+            bool manualRecovery=b.Model.Current.RadarValid;
+            b.Reset();
+            bool reset=b.Variables.Read(Bench.RadarValidityInput)==1;
+            return (built&&healthy&&dropped&&faultWins&&recovered&&disabled&&manualFault&&manualRecovery&&reset,
+                $"built={built}; healthy={healthy}; dropout={dropped}; fault precedence={faultWins}; recovered={recovered}; command zero={disabled}; manual fault={manualFault}; manual recovery={manualRecovery}; reset={reset}");
+        });
         Test("CFG-WIRING-001", "Virtual wiring list describes assigned routes, unmapped pins, simulation-only I/O and rejects conflicts", () =>
         {
             var b = new Bench(); var cfg = SignalChainProject.Default();

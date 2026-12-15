@@ -83,7 +83,8 @@ public sealed class AutomationView : UserControl, ISelfCheck
                     Ui.Command("Export", Glyph.Save, Export)),
                 Ui.Group("Templates",
                     Ui.Command("New from template", Glyph.New, () => NewFromTemplate(0), "Setup / Stimulus / Evaluation / Cleanup test (Cleanup always runs)"),
-                    Ui.Command("Evaluation example", Glyph.New, () => NewFromTemplate(1), "Lead vehicle brakes: band, reference, event delay, rise time and settling"))
+                    Ui.Command("Evaluation example", Glyph.New, () => NewFromTemplate(1), "Lead vehicle brakes: band, reference, event delay, rise time and settling"),
+                    Ui.Command("AEB regression example", Glyph.New, NewAebReferenceRegression, "Create 20/40/50 km/h stationary-target scenarios and 500 ms radar CAN loss; trace-based checks, not a UDS DTC test"))
             }),
             ("Sequence", new[]
             {
@@ -729,6 +730,23 @@ public sealed class AutomationView : UserControl, ISelfCheck
         var options = CurrentReportOptions();
         File.WriteAllBytes(path, SequenceRunner.PdfReport(ordered, $"{vm!.Project.Name} — test report ({ordered.Length} sequences)", options));
         vm.Log($"PDF report written: {path} ({options.Describe()}).");
+    }
+
+    void NewAebReferenceRegression()
+    {
+        if (vm is null) return;
+        if (vm.LiveAutomationActive)
+        {
+            vm.Log("Abort or finish the online run before adding the AEB example.");
+            return;
+        }
+        var (sequence, scenarios) = AebReferenceRegression.Create(vm.Project.Scenarios.Select(s => s.Name));
+        sequence.Name = Unique(sequence.Name);
+        foreach (var scenario in scenarios) vm.RegisterScenario(scenario);
+        vm.Project.Sequences.Add(sequence);
+        FillProject(sequence);
+        Open(sequence);
+        vm.Log($"Created {sequence.Name} and {scenarios.Count} ModelDesk scenarios. Run offline or build/load the application and run on platform. UDS DTC coverage is not included.");
     }
 
     void NewFromTemplate(int index)

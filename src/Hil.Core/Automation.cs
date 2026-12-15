@@ -132,6 +132,7 @@ public sealed record SequenceResult(string Name, Verdict Verdict, IReadOnlyList<
     public IReadOnlyList<AutomationCaptureResult> TriggeredCaptures { get; init; } = Array.Empty<AutomationCaptureResult>();
     /// <summary>Per-step verdicts when the sequence is a Framework Builder template.</summary>
     public IReadOnlyList<StepResult> Steps { get; init; } = Array.Empty<StepResult>();
+    public IReadOnlyList<string> ResidualElectricalFaults { get; init; } = Array.Empty<string>();
     public string Summary => $"{Name}: {Verdict} ({Blocks.Count(b => b.Verdict == Verdict.Passed)} passed, " +
         $"{Blocks.Count(b => b.Verdict == Verdict.Failed)} failed, {Blocks.Count(b => b.Verdict == Verdict.Error)} errors)";
 }
@@ -217,6 +218,7 @@ public static class SequenceRunner
         string applicationName = application?.ApplicationName ?? "Standalone offline (no loaded application)";
         string? applicationSha = application is null ? null : ApplicationBuildFingerprint(application, projectBus ?? bench.Bus);
         var results = new List<BlockResult>();
+        var touchedPins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var phases = new List<AutomationPhase>();
         var triggered = new List<AutomationCaptureResult>();
         Recorder? triggerRecorder = null;
@@ -415,6 +417,8 @@ public static class SequenceRunner
                 else
                 {
                     var r = await ExecuteAsync(bench, block, pc, aliases, StepAsync, trace);
+                    if (live && block.Kind == BlockKind.SetPinFault)
+                        touchedPins.Add(AutomationVariableAliases.Resolve(block.Variable, aliases)!);
                     results.Add(r with { Evidence = r.Evidence + iteration, Phase = phases.Count + 1, Step = step });
                     if (r.Verdict == Verdict.Error)
                     {
@@ -437,6 +441,19 @@ public static class SequenceRunner
             }
             pc++;
         }
+        // Warn explicitly about residual virtual electrical faults; never step on abort.
+        var residualFaults = new List<string>();
+        if (live && results.Any(r => r.Verdict is Verdict.Error or Verdict.Aborted or Verdict.Failed))
+        {
+            foreach (string pin in touchedPins.OrderBy(p => p, StringComparer.Ordinal))
+                if (bench.Variables.TryGet(pin, out var variable) && variable.Read() != 0)
+                    residualFaults.Add($"Electrical fault still active: {pin} = {(VirtualPinFault)(int)variable.Read()}. Clear or reset before the next run.");
+            if (residualFaults.Count > 0)
+            {
+                int row = results.FindLastIndex(r => r.Verdict is Verdict.Error or Verdict.Aborted or Verdict.Failed);
+                results[row] = results[row] with { Evidence = results[row].Evidence + " | " + string.Join(" | ", residualFaults) };
+            }
+        }
         if (phaseStarted) FinishPhase();
         var capture = phases.Count > 0 ? phases[^1].Capture :
             new RecordingData(Array.Empty<(string, string)>(), Array.Empty<double>(), Array.Empty<double[]>(), DateTime.UtcNow);
@@ -446,7 +463,7 @@ public static class SequenceRunner
             : results.Any(r => r.Verdict == Verdict.Passed) ? Verdict.Passed : Verdict.Info;
         return new(sequence.Name, verdict, results.AsReadOnly(), phaseStart, watch.Elapsed, capture)
         { Evidence = evidence, ApplicationName = applicationName, ApplicationBuildSha256 = applicationSha, ExecutionMode = executionMode, InitialPlatformTime = initialPlatformTime, Phases = phases.AsReadOnly(), TriggeredCaptures = triggered.AsReadOnly(),
-          Steps = AutomationEvaluation.StepVerdicts(sequence.Blocks, results) };
+          Steps = AutomationEvaluation.StepVerdicts(sequence.Blocks, results), ResidualElectricalFaults = residualFaults.AsReadOnly() };
     }
 
     static bool UsesTime(BlockKind kind) => kind is BlockKind.Wait or BlockKind.WaitUntil or BlockKind.CheckWhile or BlockKind.Ramp or BlockKind.Waveform;
@@ -533,6 +550,7 @@ public static class SequenceRunner
             if (block.Kind == BlockKind.Waveform)
             {
                 if (variable is { Writable: false }) return $"'{block.Variable}' is read-only.";
+                if (string.IsNullOrWhiteSpace(block.Text)) return "Enter a waveform specification.";
                 try { _ = AutomationWaveform.Parse(block.Text, block.Time, variable); }
                 catch (ArgumentException ex) { return ex.Message; }
             }

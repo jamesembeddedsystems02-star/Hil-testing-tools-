@@ -83,6 +83,98 @@ public static partial class VirtualTestSuite
             chain.Functions.Remove(z); bool built = b.LoadApplication(chain).Success && b.IoRack.ConnectedChannelCount==1;
             return (rejected && atomic && built, $"rejected={rejected}; atomic={atomic}; executable={built}");
         });
+        Test("REVIEW-120-RACK-REBIND", "Editing a calculated output refreshes compiled rack binding", () =>
+        {
+            var b = new Bench(); b.ApplyCalculatedVariables([new("Probe", "1", "-", 0, 10)]);
+            var app = SignalChainProject.Blank("Rack rebind"); app.InstalledBoards.Add("Analog output");
+            app.PutDevice(null, "ECU", ["Output"]);
+            app.PutPort(null, new ModelPort { Name="Probe", Direction="Out", Variable="Calculated/Probe" }, b.Variables);
+            app.Functions.Add(new FunctionBlock { Name="Output", Type="Voltage Out", Direction="Out", Resource="AO 1", DevicePin="ECU/Output", ModelPort="Probe" });
+            if (!b.LoadApplication(app).Success) return (false, "Fixture did not build");
+            b.Step(); double initial = b.Variables.Read("IO/AO1/Value");
+            b.ApplyCalculatedVariables([new("Probe", "9", "-", 0, 10)]); b.Step();
+            double edited = b.Variables.Read("IO/AO1/Value");
+            return (Math.Abs(initial-.5)<1e-9 && Math.Abs(edited-4.5)<1e-9, $"initial={initial}; edited={edited}");
+        });
+        Test("REVIEW-121-CAN-QUALITY", "Invalid calculated CAN source suppresses frame and recovers with valid zero", () =>
+        {
+            var b = new Bench();
+            const string dbc = """
+                BO_ 100 Probe: 1 ECU
+                 SG_ V : 0|8@1+ (1,0) [0|255] "" ECU
+                BA_ "GenMsgCycleTime" BO_ 100 20;
+                """;
+            b.Bus.Load(Bus.DbcDatabase.Parse(dbc), [new("Probe/V", "Calculated/Probe", Bus.MappingDirection.ModelToBus)]);
+            b.ApplyCalculatedVariables([new("Probe", "1/0")]); b.Step();
+            bool blocked = b.Bus.Trace.Count == 0 && b.Bus.MappingFault?.Contains("Calculated/Probe") == true;
+            b.ApplyCalculatedVariables([new("Probe", "0")]); b.Step();
+            bool recovery = b.Bus.MappingFault is null && b.Bus.Trace.Count == 1 && b.Bus.LatestFrame("Probe")?.Data[0] == 0;
+            return (blocked && recovery, $"invalid blocked={blocked}; zero recovery={recovery}");
+        });
+        Test("REVIEW-121-CAN-EVENT-RECOVERY", "Invalid on-change and mixed frames are suppressed; valid unchanged zero recovers", () =>
+        {
+            var b = new Bench();
+            const string dbc = """
+                BO_ 100 Event: 1 ECU
+                 SG_ V : 0|8@1+ (1,0) [0|255] "" ECU
+                BO_ 101 Mixed: 2 ECU
+                 SG_ V : 0|8@1+ (1,0) [0|255] "" ECU
+                 SG_ Counter : 8|4@1+ (1,0) [0|15] "" ECU
+                BA_DEF_ BO_ "GenMsgSendType" ENUM "Spontaneous","CyclicAndSpontaneous";
+                BA_ "GenMsgSendType" BO_ 100 0;
+                BA_ "GenMsgSendType" BO_ 101 1;
+                BA_ "GenMsgCycleTime" BO_ 101 100;
+                """;
+            b.Bus.Load(Bus.DbcDatabase.Parse(dbc), [
+                new("Event/V", "Calculated/Probe", Bus.MappingDirection.ModelToBus),
+                new("Mixed/V", "Calculated/Probe", Bus.MappingDirection.ModelToBus)]);
+            b.Bus.ConfigureAliveCounters([new("Mixed/Counter", 4)]);
+            b.ApplyCalculatedVariables([new("Probe", "0")]); b.Step();
+            bool first = b.Bus.Trace.Count == 2;
+            b.ApplyCalculatedVariables([new("Probe", "1/0")]); b.Step();
+            bool suppressed = b.Bus.Trace.Count == 2 && b.Bus.MappingFault is not null;
+            b.ApplyCalculatedVariables([new("Probe", "0")]); b.Step();
+            bool recovered = b.Bus.Trace.Count == 4 && b.Bus.MappingFault is null &&
+                b.Bus.LatestFrame("Mixed")?.Data[1] == 1 && b.Bus.LatestFrame("Event")?.Data[0] == 0;
+            b.Step();
+            bool noDuplicate = b.Bus.Trace.Count == 4;
+            return (first && suppressed && recovered && noDuplicate, $"initial={first}; suppressed={suppressed}; recovery={recovered}; no duplicate={noDuplicate}");
+        });
+        Test("REVIEW-122-TRAFFIC-CONTACT", "Initial and lateral overlap latch traffic collision; adjacent and cleared objects do not", () =>
+        {
+            bool Collides(TrafficObject obj, double seconds)
+            {
+                var b = new Bench(); var scenario = new ScenarioDefinition { Initial = new(0,0,100,0), Traffic = { obj } };
+                b.LoadScenario(scenario); b.Run(seconds); return b.Model.Collided;
+            }
+            var initialBench = new Bench();
+            initialBench.LoadScenario(new ScenarioDefinition { Initial = new(0,0,100,0), Traffic = { new("Contact", "Car", 0, 0, 0) } });
+            bool initial = initialBench.Model.Collided && Collides(new("Contact", "Car", 0, 0, 0), .02);
+            bool lateral = Collides(new("Cut in", "Car", -1, -3, 0, 1, 0, 3), 3);
+            bool adjacent = !Collides(new("Adjacent", "Car", -1, -3, 0), 3);
+            bool cleared = !Collides(new("Cleared", "Car", -6, 0, 0), 3);
+            var contactScenario = new ScenarioDefinition { Name="Contact fixture", Initial=new(0,0,100,0), Traffic={new("Contact","Car",0,0,0)} };
+            var seq = new TestSequence { Name="No collision must fail", Blocks={
+                new(){Kind=BlockKind.LoadScenario,Text=contactScenario.Name},
+                new(){Kind=BlockKind.Check,Variable="Simulation/Collision",Operator="==",Value=0} } };
+            bool automation = SequenceRunner.Run(seq, scenarios:[contactScenario]).Verdict == Verdict.Failed;
+            return (initial && lateral && adjacent && cleared && automation, $"initial={initial}; lateral={lateral}; adjacent clear={adjacent}; longitudinal clear={cleared}; no-collision assertion fails={automation}");
+        });
+        Test("REVIEW-123-WAVEFORM-NULL", "Missing waveform specification is a controlled validation failure", () =>
+        {
+            var block = new TestBlock { Kind=BlockKind.Waveform, Variable="ACC/SetSpeed", Time=.1, Text=null! };
+            var problem = SequenceRunner.ValidateBlock(block, new Bench().Variables);
+            return (problem?.Contains("waveform specification") == true, problem ?? "Unexpected acceptance");
+        });
+        Test("REVIEW-EVAL-QUALITY", "Evaluation cannot pass invalid calculated evidence and preserves genuine zero", () =>
+        {
+            var s = new TestSequence { Name="Quality evaluation", Blocks = {
+                new() { Kind=BlockKind.Wait, Time=.02 },
+                new() { Kind=BlockKind.EvaluateBand, Variable="Calculated/Probe", Value=-1, Value2=1 } } };
+            var invalid = SequenceRunner.Run(s, calculatedVariables:[new("Probe","1/0")]);
+            var valid = SequenceRunner.Run(s, calculatedVariables:[new("Probe","0")]);
+            return (invalid.Verdict==Verdict.Error && invalid.Blocks.Any(b=>b.Evidence.Contains("Invalid recorded evidence")) && valid.Verdict==Verdict.Passed, $"invalid={invalid.Verdict}; genuine zero={valid.Verdict}");
+        });
         Test("SIM-001","Fixed virtual time",()=>{
             var s=new Simulation(); for(int i=0;i<500;i++)s.Step();
             return (Math.Abs(s.Current.Time-10)<1e-8,$"time={s.Current.Time:F6} s"); });

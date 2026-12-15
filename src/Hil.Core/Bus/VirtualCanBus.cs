@@ -413,6 +413,7 @@ public sealed class VirtualCanBus
                 // when deciding whether an on-change frame's content changed.
                 int? counterNext = null;
                 DbcSignal? counterSignal = null;
+                bool invalidSource = false;
                 void EncodeSignal(DbcSignal signal)
                 {
                     double value = 0;
@@ -433,7 +434,16 @@ public sealed class VirtualCanBus
                     else
                     {
                         var (map, _) = resolved[SignalKey(signal)].FirstOrDefault(x => x.Map.Direction == MappingDirection.ModelToBus);
-                        if (map != null && variables.TryGet(map.Variable, out var v)) value = v.Read();
+                        if (map != null && variables.TryGet(map.Variable, out var v))
+                        {
+                            value = v.ReadForEvidence();
+                            if (!double.IsFinite(value))
+                            {
+                                MappingFault ??= $"Invalid ModelToBus source '{v.Path}' for '{SignalKey(signal)}'; frame suppressed.";
+                                invalidSource = true;
+                                return;
+                            }
+                        }
                         else if (signal.StartRawBits is ulong start)
                         {
                             CanCodec.InsertRaw(data, signal, start);
@@ -445,10 +455,12 @@ public sealed class VirtualCanBus
                 // Encode first even when the selector was declared after its branches. Read
                 // the actual raw bits, rather than comparing the selector's physical value.
                 if (msg.Multiplexer is { } selector) EncodeSignal(selector);
+                if (invalidSource) { lastChangePayload.Remove(msg.Id); continue; }
                 ulong? selectorValue = msg.ReadMultiplexValue(data);
                 var activeSignals = msg.ActiveSignals(selectorValue).ToArray();
                 foreach (var signal in activeSignals)
                     if (!signal.IsMultiplexer) EncodeSignal(signal);
+                if (invalidSource) { lastChangePayload.Remove(msg.Id); continue; }
                 // Compare encoded payload rather than unquantized floating-point inputs,
                 // with any alive-counter bits masked so a counter alone is not a change.
                 if (entry.Change && lastChangePayload.TryGetValue(msg.Id, out var prior) && SameContent(prior, data, counterSignal)) continue;

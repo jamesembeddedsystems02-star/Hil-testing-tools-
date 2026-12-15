@@ -835,6 +835,27 @@ public static partial class VirtualTestSuite
             bool report=SequenceRunner.HtmlReport([online]).Contains("OpenCircuit") && SequenceRunner.HtmlReport([online]).Contains("ShortToSupply");
             return (offline.Verdict==Verdict.Passed && online.Verdict==Verdict.Passed && disconnected.Verdict==Verdict.Error && rejects && recovery && report,$"offline={offline.Verdict}; online={online.Verdict}; disconnected={disconnected.Verdict}; invalid={rejects}; recovery={recovery}; report={report}");
         });
+        Test("AUT-EES-ERROR-ABORT", "Online electrical error and cancellation report latched pins; explicit cleanup clears them", () =>
+        {
+            var cfg = SignalChainProject.Default();
+            TestBlock Load() => new(){Kind=BlockKind.LoadScenario,Text=ScenarioLibrary.Default.Name};
+            TestBlock Fault(int value) => new(){Kind=BlockKind.SetPinFault,Variable="$Pin",Value=value};
+            TestBlock Error() => new(){Kind=BlockKind.Write,Variable="Parameters/TimeGapFactor/X1",Value=0};
+            var aliases = new Dictionary<string,string>{{"Pin","IO/AI1/Fault"}};
+            var b = new Bench(); b.LoadApplication(cfg);
+            var error = SequenceRunner.RunOnPlatformAsync(new TestSequence{Name="error",Blocks={Load(),Fault(1),new(){Kind=BlockKind.Wait,Time=.02},Error(),Fault(0)}},b,cfg,ScenarioLibrary.BuiltIn(),aliases).GetAwaiter().GetResult();
+            bool warned = error.Verdict==Verdict.Error && b.Variables.Read("IO/AI1/Fault")==1 && error.ResidualElectricalFaults.Count==1 &&
+                SequenceRunner.HtmlReport([error]).Contains("Electrical fault still active: IO/AI1/Fault");
+            using var cts = new CancellationTokenSource();
+            var abort = SequenceRunner.RunOnPlatformAsync(new TestSequence{Name="abort",Blocks={Load(),Fault(3),new(){Kind=BlockKind.Wait,Time=.1},Fault(0)}},b,cfg,ScenarioLibrary.BuiltIn(),aliases,
+                update: loaded=>{if(!loaded)cts.Cancel();return Task.CompletedTask;},cancellationToken:cts.Token).GetAwaiter().GetResult();
+            bool aborted = abort.Verdict==Verdict.Aborted && b.Variables.Read("IO/AI1/Fault")==3 && abort.ResidualElectricalFaults.Count==1 &&
+                SequenceRunner.HtmlReport([abort]).Contains("Electrical fault still active: IO/AI1/Fault");
+            var cleanup = SequenceRunner.RunOnPlatformAsync(new TestSequence{Name="cleanup",Blocks={
+                Load(),new(){Kind=BlockKind.Step,Text="Stimulus"},Fault(1),Error(),new(){Kind=BlockKind.Step,Text="Cleanup"},Fault(0),new(){Kind=BlockKind.Wait,Time=.02}}},b,cfg,ScenarioLibrary.BuiltIn(),aliases).GetAwaiter().GetResult();
+            bool cleared = cleanup.Verdict==Verdict.Error && b.Variables.Read("IO/AI1/Fault")==0 && cleanup.ResidualElectricalFaults.Count==0;
+            return (warned && aborted && cleared,$"error warning={warned}; abort warning={aborted}; explicit cleanup={cleared}");
+        });
         Test("AUT-CALC-APP-001", "Offline compilation installs calculated monitor variables before loading the application", () =>
         {
             var cfg=SignalChainProject.Default(); cfg.ObserverTasks.Add(new("CalculatedSpeed",5,0,"Calculated/Copy"));

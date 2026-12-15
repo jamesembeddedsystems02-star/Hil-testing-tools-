@@ -1031,6 +1031,34 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
             vm.BuildAndLoadApplication(original);
         }
         yield return "CALC-USERS-001: deletion refused for active/inactive application monitors and ports, CAN mapping and validity path; observer samples remain valid.";
+        // Exercise the actual desktop view-model edit path against a compiled analog output.
+        var reviewBoards = original.InstalledBoards.ToList();
+        try
+        {
+            vm.ApplyCalculatedVariables([new("RackReviewProbe","1","-",0,10)]);
+            if (!original.InstalledBoards.Contains("Analog output")) original.InstalledBoards.Add("Analog output");
+            original.PutDevice(null,"Review Rack ECU",["Output"]);
+            original.PutPort(null,new ModelPort {Name="RackReviewPort",Direction="Out",Variable="Calculated/RackReviewProbe"},vm.Bench.Variables);
+            original.Functions.Add(new FunctionBlock {Name="RackReviewOutput",Type="Voltage Out",Direction="Out",Resource="AO 1",DevicePin="Review Rack ECU/Output",ModelPort="RackReviewPort"});
+            if (!vm.BuildAndLoadApplication(original).Success) throw new InvalidOperationException("REVIEW-120-UI: fixture build failed.");
+            vm.Bench.Step(); double initialRack = vm.Bench.Variables.Read("IO/AO1/Value");
+            vm.ApplyCalculatedVariables([new("RackReviewProbe","9","-",0,10)]);
+            vm.Bench.Step(); double editedRack = vm.Bench.Variables.Read("IO/AO1/Value");
+            vm.ApplyCalculatedVariables([new("RackReviewProbe","9","-",0,20)]);
+            vm.Bench.Step(); double rangeRack = vm.Bench.Variables.Read("IO/AO1/Value");
+            if (!vm.IsApplicationCurrent || Math.Abs(initialRack-.5)>1e-9 || Math.Abs(editedRack-4.5)>1e-9 || Math.Abs(rangeRack-2.25)>1e-9)
+                throw new InvalidOperationException($"REVIEW-120-UI: incorrect compiled rack values {initialRack}/{editedRack}/{rangeRack}.");
+        }
+        finally
+        {
+            original.Functions.RemoveAll(x=>x.Name=="RackReviewOutput");
+            original.Ports.RemoveAll(x=>x.Name=="RackReviewPort");
+            original.Devices.RemoveAll(x=>x.Name=="Review Rack ECU");
+            original.InstalledBoards=reviewBoards;
+            vm.ApplyCalculatedVariables([]);
+            vm.BuildAndLoadApplication(original);
+        }
+        yield return "REVIEW-120-UI: expression and scaling edits update compiled rack output without a rebuild.";
         if (rows.Any(r => r.Path.StartsWith("Calculated/", StringComparison.Ordinal)))
             throw new InvalidOperationException("TC-VAR-05: removed calculated variable still listed.");
         yield return "TC-VAR-05: calculated variable created, displayed, protected while in use, persisted and removed.";

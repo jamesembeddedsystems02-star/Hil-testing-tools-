@@ -116,13 +116,13 @@ public sealed class Bench
         // or bus state. Discarding here silently lost active captures (#73).
         if (Recorder.IsRecording) Recorder.Stop();
         var calibration = Model.Parameters;
+        Model.Traffic.Clear();
+        Model.Traffic.AddRange(Scenario.Traffic);
         Model.Reset(Scenario.Initial);
         Model.Parameters = calibration;
         VehicleEcus.Reset();
         VehicleEcus.Advance(Model.Current, Model.EgoTravel, 0);
         releasedLeadConditions.Clear();
-        Model.Traffic.Clear();
-        Model.Traffic.AddRange(Scenario.Traffic);
         RadarSensorOk = Scenario.Initial.RadarValid;
         SensorValid = RadarSensorOk;
         ObserverTasks.Reset();
@@ -154,6 +154,8 @@ public sealed class Bench
             HashSet<string>? suppressed = Scenario.FaultActive(ScenarioDefinition.RadarMessageLoss, t)
                 ? new HashSet<string>(radarMessages, StringComparer.Ordinal) : null;
             Bus.Process(t, Variables, suppressed, Simulation.StepSeconds, applicationCanInputs, applicationCanOutputs);
+            if (Bus.MappingFault is { } fault)
+                Events.Append((long)Math.Round(t / Simulation.StepSeconds), t, "VirtualCanBus", "MappingFault", fault, null);
         }
         if (radarMessages.Count == 0) Model.RadarValid = SensorValid;
         IoRack.ApplyInputs();
@@ -356,5 +358,6 @@ public sealed class Bench
             Variables.Remove(old.Path);
         foreach (var v in list) Variables.Add(v);
         calculated = definitions.ToList();
+        IoRack.RefreshModelBindings(Variables);
     }
 }

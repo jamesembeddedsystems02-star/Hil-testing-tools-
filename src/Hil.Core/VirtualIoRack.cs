@@ -100,7 +100,8 @@ public sealed class VirtualIoRack
             ch.Override = false;
             ch.RestoreInput = false;
             ch.Fault = VirtualPinFault.None;
-            ch.Stimulus = ch.Effective = Encode(ch);
+            ch.Effective = Encode(ch);
+            ch.Stimulus = double.IsFinite(ch.Effective) ? ch.Effective : 0;
         }
     }
 
@@ -108,11 +109,14 @@ public sealed class VirtualIoRack
     {
         if (ch.Model is not { } model) return 0;
         double span = model.Max - model.Min;
-        double normalized = span > 0 ? Math.Clamp((model.Read() - model.Min) / span, 0, 1) : 0;
+        double raw = model.ReadForEvidence();
+        if (!double.IsFinite(raw)) return double.NaN;
+        double normalized = span > 0 ? Math.Clamp((raw - model.Min) / span, 0, 1) : 0;
         return ch.FullScale == 1 ? (normalized >= .5 ? 1 : 0) : normalized * ch.FullScale;
     }
 
-    static double Faulted(Channel ch, double value) => ch.Fault switch
+    // Invalid model evidence must never be disguised by a nominal fault voltage.
+    static double Faulted(Channel ch, double value) => !double.IsFinite(value) ? double.NaN : ch.Fault switch
     {
         VirtualPinFault.OpenCircuit or VirtualPinFault.ShortToGround => 0,
         VirtualPinFault.ShortToSupply => ch.FullScale,
@@ -131,9 +135,9 @@ public sealed class VirtualIoRack
                 ch.RestoreInput = false;
             }
             double pin = ch.Override ? ch.Stimulus : Encode(ch);
-            if (ch.FullScale == 1) pin = pin >= .5 ? 1 : 0;
+            if (ch.FullScale == 1 && double.IsFinite(pin)) pin = pin >= .5 ? 1 : 0;
             ch.Effective = Faulted(ch, pin);
-            if (ch.Override || ch.Fault != VirtualPinFault.None)
+            if (double.IsFinite(ch.Effective) && (ch.Override || ch.Fault != VirtualPinFault.None))
                 model.Write(model.Min + (model.Max - model.Min) * ch.Effective / ch.FullScale);
         }
     }

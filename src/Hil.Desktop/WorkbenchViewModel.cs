@@ -364,6 +364,19 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         var rec = Bench.Recorder;
         if (rec.Channels.Any(Is)) yield return "the Recorder channel list";
         if (Is(rec.Trigger?.Variable) || Is(rec.StopTrigger?.Variable)) yield return "a Recorder trigger";
+        foreach (var application in Project.Applications)
+        {
+            foreach (var task in application.ObserverTasks)
+                if (Is(task.MonitorVariable)) yield return $"observer task '{task.Name}' in application '{application.ApplicationName}'";
+            foreach (var port in application.Ports)
+                if (Is(port.Variable)) yield return $"model port '{port.Name}' in application '{application.ApplicationName}'";
+        }
+        int row = 0;
+        foreach (var mapping in Bench.Bus.ConfiguredMappings())
+        {
+            row++;
+            if (Is(mapping.Variable)) yield return $"bus mapping #{row} ('{mapping.Signal}')";
+        }
         foreach (var (alias, target) in Project.AutomationAliases) if (Is(target)) yield return $"Automation alias ${alias}";
         foreach (var s in Project.Sequences)
             if (s.Blocks.Any(b => Is(b?.Variable)) || (s.TriggeredCapture is { } c && (c.Channels.Any(Is) || Is(c.Start?.Variable) || Is(c.Stop?.Variable))))

@@ -52,6 +52,7 @@ public sealed class BusManagerView : UserControl, ISelfCheck
                 Ui.Group("Bus simulation", restbus, pause),
                 Ui.Group("Bus monitoring",
                     Ui.Command("Clear trace", Glyph.Clear, () => { vm?.Bench.Bus.ClearTrace(); traceRows.Clear(); }),
+                    Ui.Command("Send selected once", Glyph.Play, SendSelectedOnce, "Queue one frame from the selected message on the next virtual step"),
                     Ui.Command("Export ASC log", Glyph.Export, ExportAscDialog),
                     Ui.Command("Save virtual capture", Glyph.Export, SaveVirtualCapture),
                     Ui.Command("Arm virtual replay", Glyph.Open, ArmVirtualReplay),
@@ -106,6 +107,7 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         messages.Columns.Add(Ui.TextColumn("ID", nameof(MessageRow.Id), 0.5));
         messages.Columns.Add(Ui.TextColumn("Sender", nameof(MessageRow.Sender), 0.7));
         messages.Columns.Add(Ui.TextColumn("Cycle [ms]", nameof(MessageRow.Cycle), 0.6));
+        messages.Columns.Add(Ui.TextColumn("Schedule", nameof(MessageRow.Schedule), 1));
         messages.Columns.Add(new DataGridCheckBoxColumn { Header = "Transmit", Binding = new Binding(nameof(MessageRow.Enabled)) { UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged }, Width = new DataGridLength(0.5, DataGridLengthUnitType.Star) });
         messages.ItemsSource = messageRows;
         var manipulationPanel = Ui.Rows(Ui.Pane("Signal manipulation (forced values)", manipulation), Ui.Pane("Message transmission (switch off to simulate loss)", messages), 170);
@@ -177,7 +179,7 @@ public sealed class BusManagerView : UserControl, ISelfCheck
             var ecu = new TreeViewItem { Header = $"ECU {node}{(node == "ACC" ? "  (device under test)" : "  (restbus)")}", IsExpanded = true };
             foreach (var m in bus.Database.Messages.Where(m => m.Sender == node))
             {
-                var msg = new TreeViewItem { Header = $"0x{m.CanId:X3} {m.Name}  [{m.Dlc} B, {(m.HasCyclicSchedule ? $"{m.CycleTimeMs} ms, start +{m.StartDelayMs} ms" : "not scheduled")}]", IsExpanded = false, Tag = m };
+                var msg = new TreeViewItem { Header = $"0x{m.CanId:X3} {m.Name}  [{m.Dlc} B, {m.ScheduleDescription}]", IsExpanded = false, Tag = m };
                 foreach (var s in m.Signals) msg.Items.Add(new TreeViewItem { Header = $"{s.Name}  {s.StartBit}|{s.Length}@{(s.Order == ByteOrder.Intel ? "1" : "0")}{(s.Signed ? "-" : "+")}  {s.Unit}{MultiplexLabel(s)}", Tag = s });
                 ecu.Items.Add(msg);
             }
@@ -289,6 +291,20 @@ public sealed class BusManagerView : UserControl, ISelfCheck
             $"Initial value (unmapped): {(s.StartPhysical is double initial ? Ui.Num(initial, "G6") + " " + s.Unit + $" (raw 0x{s.StartRawBits:X})" : "legacy physical zero")}\n" +
             $"Receivers: {string.Join(", ", s.Receivers)}\nMapping: {string.Join("; ", maps.DefaultIfEmpty("none"))}\n" +
             $"Forced: {(bus.TryGetOverride(s, out var f) ? Ui.Num(f) : "no")}\nLast value on bus: {live}";
+    }
+
+    void SendSelectedOnce()
+    {
+        if (vm is null) return;
+        vm.RequireNoLiveAutomation();
+        var bus = vm.Bench.Bus;
+        if (!vm.IsApplicationCurrent) throw new InvalidOperationException("Build and load the current application first.");
+        var name = matrix.SelectedItem is TreeViewItem item ? item.Tag switch { DbcMessage m => m.Name, DbcSignal s => s.Message, _ => null } : null;
+        name ??= (messages.SelectedItem as MessageRow)?.Name;
+        if (name is null) throw new ArgumentException("Select a message or signal in the matrix.");
+        bus.QueueSendOnce(name);
+        vm.Log($"Queued one virtual frame for {name}; transmission occurs at the next running step.");
+        RefreshLive();
     }
 
     void SetRestbus(bool on)
@@ -676,6 +692,7 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         public string Id => "0x" + m.CanId.ToString("X3");
         public string Sender => m.Sender;
         public int Cycle => m.CycleTimeMs;
+        public string Schedule => m.ScheduleDescription;
         public bool Enabled
         {
             get => !bus.DisabledMessages.Contains(m.Name);

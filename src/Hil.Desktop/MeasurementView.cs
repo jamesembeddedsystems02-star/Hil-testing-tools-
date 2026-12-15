@@ -879,6 +879,21 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
             persisted[1].Type != "Index Plotter" || persisted[2].Type != "Multistate Display")
             throw new InvalidOperationException("TC-MEAS-04: extra instruments did not render or persist.");
         yield return "TC-MEAS-04: XY and Index traces rendered; multistate label and project round trip verified.";
+        // #116: feed both real instruments one invalid sample between valid ones.
+        var gapBench = new Bench();
+        gapBench.ApplyCalculatedVariables([new("Probe", "1 / ([ACC/SetSpeed] - 100)")]);
+        var gapXY = new SamplePlot(gapBench, new InstrumentSpec("XY Plotter", ["Simulation/Time", "Calculated/Probe"], "XY quality", 0, 0), true);
+        var gapIndex = new SamplePlot(gapBench, new InstrumentSpec("Index Plotter", ["Calculated/Probe"], "Index quality", 0, 0), false);
+        foreach (double speed in new[] { 90d, 100d, 110d })
+        {
+            gapBench.Variables.Write("ACC/SetSpeed", speed); gapBench.Step();
+            gapXY.OnStep(); gapIndex.OnStep();
+        }
+        gapXY.Refresh(); gapIndex.Refresh();
+        foreach (var plot in new[] { gapXY, gapIndex })
+            if (plot.PointCount != 2 || plot.SegmentCount != 2 || plot.InvalidCount != 1 || !plot.Axes.Contains("1 invalid skipped"))
+                throw new InvalidOperationException("PLOT-QUALITY-002: invalid sample erased history or connected across the gap.");
+        yield return "PLOT-QUALITY-002: XY and Index retain both valid samples in separate segments; invalid count shown.";
         // TC-VAR-05: calculated variable in the Variable Browser, on a layout, protected while in use.
         vm.ApplyCalculatedVariables([new("RelSpeed", "[Plant/EgoSpeed] - [Environment/LeadSpeed]", "km/h", -216, 216)]);
         filter.Text = "";
@@ -897,6 +912,53 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
         Select(calculatedDisplay);
         RemoveSelected();
         vm.ApplyCalculatedVariables([]);
+        // #115: exercise the actual VM guard with active/inactive model ports,
+        // observer monitors and CAN mappings, including the validity companion.
+        var original = vm.Project.Configuration;
+        var taskDefinitions = original.ObserverTasks.ToList();
+        var busMappings = vm.Bench.Bus.Mappings.ToList();
+        var other = SignalChainProject.Blank("Calculated guard fixture");
+        try
+        {
+            vm.ApplyCalculatedVariables([new("GuardProbe", "[ACC/SetSpeed]")]);
+            original.ObserverTasks.Add(new("GuardMonitor", 10, 0, "Calculated/GuardProbe", 1));
+            if (!vm.BuildAndLoadApplication(original).Success) throw new InvalidOperationException("CALC-USERS-001: build failed.");
+            vm.Bench.Run(.1);
+            bool Refused(string user)
+            {
+                try { vm.ApplyCalculatedVariables([]); return false; }
+                catch (InvalidOperationException ex) { return ex.Message.Contains(user, StringComparison.Ordinal); }
+            }
+            if (!Refused("GuardMonitor")) throw new InvalidOperationException("CALC-USERS-001: monitor deletion allowed.");
+            vm.Bench.Run(.1);
+            var stats = vm.Bench.ObserverTasks.Snapshot().Single(s => s.Name == "GuardMonitor");
+            if (stats.ValidSamples != 20 || stats.InvalidSamples != 0) throw new InvalidOperationException("CALC-USERS-001: monitor evidence lost.");
+            original.ObserverTasks.RemoveAll(t => t.Name == "GuardMonitor");
+            vm.Project.AddApplication(other);
+            other.PutPort(null, new ModelPort { Name="GuardPort", Direction="Out", Variable="CalculatedValidity/GuardProbe" }, vm.Bench.Variables);
+            if (!Refused("GuardPort")) throw new InvalidOperationException("CALC-USERS-001: inactive port deletion allowed.");
+            other.RemovePort(other.Ports.Single());
+            other.ObserverTasks.Add(new("InactiveMonitor", 20, 0, "CalculatedValidity/GuardProbe"));
+            if (!Refused("InactiveMonitor")) throw new InvalidOperationException("CALC-USERS-001: inactive monitor deletion allowed.");
+            other.ObserverTasks.Clear();
+            original.PutPort(null, new ModelPort { Name="ActiveGuardPort", Direction="Out", Variable="Calculated/GuardProbe" }, vm.Bench.Variables);
+            if (!Refused("ActiveGuardPort")) throw new InvalidOperationException("CALC-USERS-001: active port deletion allowed.");
+            original.RemovePort(original.Ports.Single(p => p.Name=="ActiveGuardPort"));
+            int mappingIndex = vm.Bench.Bus.Mappings.FindIndex(m=>m.Direction==Hil.Core.Bus.MappingDirection.ModelToBus);
+            if (mappingIndex < 0) throw new InvalidOperationException("CALC-USERS-001: fixture has no transmit mapping.");
+            vm.Bench.Bus.Mappings[mappingIndex] = vm.Bench.Bus.Mappings[mappingIndex] with { Variable="CalculatedValidity/GuardProbe" };
+            if (!Refused("bus mapping")) throw new InvalidOperationException("CALC-USERS-001: bus mapping deletion allowed.");
+        }
+        finally
+        {
+            original.ObserverTasks = taskDefinitions;
+            original.Ports.RemoveAll(p=>p.Name=="ActiveGuardPort");
+            vm.Project.AdditionalApplications.Remove(other);
+            vm.Bench.Bus.Mappings.Clear(); vm.Bench.Bus.Mappings.AddRange(busMappings);
+            vm.ApplyCalculatedVariables([]);
+            vm.BuildAndLoadApplication(original);
+        }
+        yield return "CALC-USERS-001: deletion refused for active/inactive application monitors and ports, CAN mapping and validity path; observer samples remain valid.";
         if (rows.Any(r => r.Path.StartsWith("Calculated/", StringComparison.Ordinal)))
             throw new InvalidOperationException("TC-VAR-05: removed calculated variable still listed.");
         yield return "TC-VAR-05: calculated variable created, displayed, protected while in use, persisted and removed.";

@@ -34,6 +34,18 @@ public sealed class VirtualCanBus
     readonly LinkedList<CanFrame> trace = new();
     readonly Dictionary<string, CanFrame> latest = new(StringComparer.Ordinal);
     readonly Dictionary<uint, long> nextDueMs = new();
+    readonly Dictionary<uint, byte[]> lastChangePayload = new();
+    readonly Dictionary<uint, double> lastTxMs = new();
+    readonly HashSet<string> oneShotMessages = new(StringComparer.Ordinal);
+    public int PendingOneShotCount => oneShotMessages.Count;
+    /// <summary>Queue one virtual frame at the next processing boundary; no physical transmission.</summary>
+    public void QueueSendOnce(string messageName)
+    {
+        if (!Enabled || ReplayArmed) throw new InvalidOperationException("Enable restbus and stop replay before sending.");
+        if (Database.FindMessage(messageName) is null) throw new ArgumentException("Select a message from the current matrix.");
+        if (DisabledMessages.Contains(messageName)) throw new InvalidOperationException("Enable the selected message before sending.");
+        oneShotMessages.Add(messageName);
+    }
     readonly Dictionary<uint, double> lastReceived = new();
     readonly Dictionary<string, ulong> lastMultiplexValues = new(StringComparer.Ordinal);
     readonly Dictionary<uint, int> aliveCounters = new();
@@ -198,7 +210,7 @@ public sealed class VirtualCanBus
         StopReplay();
         ClearTrace(); nextDueMs.Clear(); lastReceived.Clear(); aliveCounters.Clear(); FrameCount = 0;
         activeTimeouts.Clear();
-        lastMultiplexValues.Clear();
+        lastMultiplexValues.Clear(); lastChangePayload.Clear(); lastTxMs.Clear(); oneShotMessages.Clear();
         MappingFault = null;
     }
 
@@ -301,6 +313,7 @@ public sealed class VirtualCanBus
         lastReceived.Clear();
         lastMultiplexValues.Clear();
         activeTimeouts.Clear();
+        oneShotMessages.Clear(); lastChangePayload.Clear(); lastTxMs.Clear();
         replay = frames;
         replayCursor = 0;
     }
@@ -356,10 +369,22 @@ public sealed class VirtualCanBus
         }
         else
         {
-            var schedule = new List<(long Due, int Index, DbcMessage Message)>();
+            var schedule = new List<(double Due, int Index, DbcMessage Message, bool Manual)>();
             for (int index = 0; index < Database.Messages.Count; index++)
             {
                 var msg = Database.Messages[index];
+                bool emit = !DisabledMessages.Contains(msg.Name) && !(suppressed?.Contains(msg.Name) ?? false);
+                // A one-shot is consumed on the next processing boundary, even if the
+                // message becomes disabled or a scenario suppresses it before dispatch.
+                bool manual = oneShotMessages.Remove(msg.Name) && emit;
+                if (manual) schedule.Add((startMs, index, msg, true));
+                if (msg.HasChangeSchedule)
+                {
+                    if (emit && !manual && startMs + epsilonMs >= msg.StartDelayMs &&
+                        (!lastTxMs.TryGetValue(msg.Id, out double last) || startMs - last + epsilonMs >= msg.MinimumSendIntervalMs))
+                        schedule.Add((startMs, index, msg, false));
+                    continue;
+                }
                 if (!msg.HasCyclicSchedule) continue;
                 int cycle = msg.CycleTimeMs;
                 long delay = msg.StartDelayMs;
@@ -367,10 +392,9 @@ public sealed class VirtualCanBus
                 // their schedules rather than emit a backlog when subsequently re-enabled.
                 long first = delay + Math.Max(0, (long)Math.Ceiling((startMs - delay - epsilonMs) / cycle)) * cycle;
                 long due = Math.Max(nextDueMs.GetValueOrDefault(msg.Id), first);
-                bool emit = !DisabledMessages.Contains(msg.Name) && !(suppressed?.Contains(msg.Name) ?? false);
                 while (windowSeconds > 0 ? due < endMs - epsilonMs : due <= startMs + epsilonMs)
                 {
-                    if (emit) schedule.Add((due, index, msg));
+                    if (emit && !(manual && Math.Abs(due - startMs) <= epsilonMs)) schedule.Add((due, index, msg, false));
                     due += cycle;
                 }
                 nextDueMs[msg.Id] = due;
@@ -417,6 +441,11 @@ public sealed class VirtualCanBus
                 var activeSignals = msg.ActiveSignals(selectorValue).ToArray();
                 foreach (var signal in activeSignals)
                     if (!signal.IsMultiplexer) EncodeSignal(signal);
+                // Compare encoded payload rather than unquantized floating-point inputs.
+                // Event messages do not use generated cyclic alive counters.
+                if (msg.HasChangeSchedule && !entry.Manual && lastChangePayload.TryGetValue(msg.Id, out var prior) && prior.AsSpan().SequenceEqual(data)) continue;
+                if (msg.HasChangeSchedule) lastChangePayload[msg.Id] = data.ToArray();
+                lastTxMs[msg.Id] = entry.Due;
                 Deliver(msg, sentAt, data, selectorValue, activeSignals, "Tx");
             }
         }

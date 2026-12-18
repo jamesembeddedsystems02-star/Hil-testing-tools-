@@ -14,6 +14,34 @@ public static partial class VirtualTestSuite
     {
         AddBusIssueTests(Test);
         AddMotionScenarioTests(Test);
+        Test("AUT-AEB-REF-01", "Reference AEB sweep creates unique scenarios and measured evidence", () =>
+        {
+            var (sequence, scenarios) = AebReferenceRegression.Create(new[] { "AEB reference 20 km/h" });
+            var replay = SequenceRunner.FromJson(SequenceRunner.ToJson(new[] { sequence })).Single();
+            var bench = new Bench();
+            bool shape = scenarios.Count == 4 && scenarios.Select(s => s.Name).Distinct().Count() == 4
+                && scenarios[0].Name != "AEB reference 20 km/h"
+                && scenarios.Take(3).Select(s => s.Initial.Gap).SequenceEqual(new[] { 30d, 60d, 75d })
+                && scenarios[3].Faults.Single() == new FaultWindow(ScenarioDefinition.RadarMessageLoss, 5, 5.5)
+                && replay.Blocks.All(b => SequenceRunner.ValidateBlock(b, bench.Variables, scenarios) is null);
+            var run = SequenceRunner.Run(replay, scenarios);
+            var evaluations = run.Blocks.Where(b => b.Index >= 0 && b.Index < replay.Blocks.Count && replay.Blocks[b.Index].IsEvaluation).ToArray();
+            // Offline execution captures an initial setup phase before the first explicit LoadScenario.
+            // Bind assertions to the actual load block, not a hard-coded phase number.
+            int faultLoad = replay.Blocks.FindLastIndex(b => b.Kind == BlockKind.LoadScenario);
+            var faultPhase = run.Blocks.Single(b => b.Index == faultLoad).Phase;
+            var faultChecks = run.Blocks.Where(b => b.Phase == faultPhase && b.Index > faultLoad && b.Index < replay.Blocks.Count
+                && replay.Blocks[b.Index].Kind == BlockKind.Check).ToArray();
+            var loads = run.Blocks.Where(b => b.Index >= 0 && b.Index < replay.Blocks.Count
+                && replay.Blocks[b.Index].Kind == BlockKind.LoadScenario).ToArray();
+            bool evidence = run.Phases.Count == 5 && loads.Length == 4 && loads.Select(b => b.Phase).Distinct().Count() == 4
+                && evaluations.Length == 6
+                && evaluations.All(b => b.Plot is not null && b.Verdict is Verdict.Passed or Verdict.Failed)
+                && faultChecks.Length == 5 && faultChecks.All(b => b.Verdict == Verdict.Passed)
+                && run.Verdict is Verdict.Passed or Verdict.Failed;
+            return (shape && evidence, $"shape={shape}; phases={run.Phases.Count}; evaluations={evaluations.Length}; " +
+                $"fault checks={faultChecks.Count(b => b.Verdict == Verdict.Passed)}/{faultChecks.Length}; sequence={run.Verdict}");
+        });
         Test("INT-002", "Successful calibration write is journaled; rejected writes are not", () =>
         {
             var b = new Bench();

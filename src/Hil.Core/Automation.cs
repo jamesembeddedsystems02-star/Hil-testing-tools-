@@ -167,9 +167,10 @@ public static class SequenceRunner
     public static SequenceResult Run(TestSequence sequence, IEnumerable<ScenarioDefinition>? scenarios = null, ModelParameters? calibration = null, Bus.VirtualCanBus? projectBus = null,
         ScenarioDefinition? initialScenario = null, bool includeLiveBusManipulations = false,
         IReadOnlyDictionary<string, string>? variableAliases = null, SignalChainProject? application = null,
-        IReadOnlyList<CalculatedVariableDefinition>? calculatedVariables = null) =>
+        IReadOnlyList<CalculatedVariableDefinition>? calculatedVariables = null, CancellationToken cancellationToken = default,
+        Action<double>? progress = null) =>
         RunAsync(sequence, scenarios, calibration, projectBus, initialScenario, includeLiveBusManipulations,
-            variableAliases, application, null, null, default, calculatedVariables).GetAwaiter().GetResult();
+            variableAliases, application, null, null, cancellationToken, calculatedVariables, progress).GetAwaiter().GetResult();
 
     /// <summary>Run on the caller-owned loaded bench. Caller must exclusively own the virtual
     /// clock and keep configuration stable. The callback observes completed steps and explicit
@@ -190,7 +191,7 @@ public static class SequenceRunner
         ModelParameters? calibration, Bus.VirtualCanBus? projectBus, ScenarioDefinition? initialScenario,
         bool includeLiveBusManipulations, IReadOnlyDictionary<string, string>? variableAliases,
         SignalChainProject? application, Bench? sharedBench, Func<bool, Task>? update, CancellationToken cancellationToken,
-        IReadOnlyList<CalculatedVariableDefinition>? calculatedVariables = null)
+        IReadOnlyList<CalculatedVariableDefinition>? calculatedVariables = null, Action<double>? progress = null)
     {
         bool live = sharedBench is not null;
         var library = (scenarios ?? ScenarioLibrary.BuiltIn()).ToList();
@@ -283,6 +284,7 @@ public static class SequenceRunner
         }
 
         EvaluationTrace? trace = null;
+        int progressSteps = 0;
         async Task StepAsync()
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -291,6 +293,7 @@ public static class SequenceRunner
             captureRecorder.Capture();
             triggerRecorder?.Capture();
             trace?.Sample();
+            if (++progressSteps % 50 == 0) progress?.Invoke(phaseStart + bench.Time);
             if (update is not null) await update(false);
             cancellationToken.ThrowIfCancellationRequested();
         }
@@ -484,6 +487,8 @@ public static class SequenceRunner
         if (phaseStarted) FinishPhase();
         var capture = phases.Count > 0 ? phases[^1].Capture :
             new RecordingData(Array.Empty<(string, string)>(), Array.Empty<double>(), Array.Empty<double[]>(), DateTime.UtcNow);
+        if (cancellationToken.IsCancellationRequested && !results.Any(r => r.Verdict == Verdict.Aborted))
+            results.Add(new(-1, "Sequence cancellation", Verdict.Aborted, bench.Time, "Operator aborted.") { Phase = phases.Count });
         var verdict = results.Any(r => r.Verdict == Verdict.Aborted) ? Verdict.Aborted
             : results.Any(r => r.Verdict == Verdict.Error) ? Verdict.Error
             : results.Any(r => r.Verdict == Verdict.Failed) ? Verdict.Failed

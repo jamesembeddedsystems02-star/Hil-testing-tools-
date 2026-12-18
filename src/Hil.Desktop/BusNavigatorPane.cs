@@ -23,6 +23,24 @@ internal sealed class BusNavigatorPane : DockPanel
     readonly ObservableCollection<SignalRow> signalRows = new();
     readonly TextBlock status = Ui.Label("", 11.5, color: Ui.Muted);
     DbcDatabase? shown;
+    readonly DataGrid trace = Ui.Table();
+    readonly CheckBox filterSelected = new() { Content = "Selected message only", IsChecked = true, Margin = new Thickness(6) };
+    readonly TextBlock traceStatus = Ui.Label("", 11, color: Ui.Muted);
+    const int DisplayLimit = 300;
+    long traceVersion = -1;
+    string? traceFilter;
+    internal sealed record MonitorRow(CanFrame Frame)
+    {
+        public string Time => Ui.Num(Frame.Time, "0.000");
+        public string Id => Frame.DisplayId;
+        public string Message => Frame.Name;
+        public string Direction => Frame.Direction;
+        public int Length => Frame.Data.Length;
+        public string Data => string.Join(" ", Frame.Data.Select(b => b.ToString("X2")));
+        public string Decoded => Frame.Decoded;
+    }
+    internal IReadOnlyList<MonitorRow> MonitorRows => (trace.ItemsSource as MonitorRow[]) ?? [];
+
 
     public BusNavigatorPane(Func<WorkbenchViewModel?> model)
     {
@@ -39,7 +57,7 @@ internal sealed class BusNavigatorPane : DockPanel
         messages.Columns.Add(Ui.TextColumn("Last frame [s]", nameof(MessageRow.Last), 0.6));
         messages.Columns.Add(Ui.TextColumn("State", nameof(MessageRow.State), 0.9));
         messages.ItemsSource = messageRows;
-        messages.SelectionChanged += (_, _) => ShowSignals();
+        messages.SelectionChanged += (_, _) => { ShowSignals(); RefreshMonitor(); };
 
         signals.Columns.Add(Ui.TextColumn("Signal", nameof(SignalRow.Signal), 1.4));
         signals.Columns.Add(Ui.TextColumn("Value on bus", nameof(SignalRow.Live), 0.8));
@@ -68,7 +86,27 @@ internal sealed class BusNavigatorPane : DockPanel
         Grid.SetColumn(splitter, 1);
         Grid.SetColumn(signals, 2);
         split.Children.Add(messages); split.Children.Add(splitter); split.Children.Add(signals);
-        Children.Add(split);
+        trace.Columns.Add(Ui.TextColumn("Time [s]", nameof(MonitorRow.Time), .7));
+        trace.Columns.Add(Ui.TextColumn("ID", nameof(MonitorRow.Id), .6));
+        trace.Columns.Add(Ui.TextColumn("Message", nameof(MonitorRow.Message), 1.2));
+        trace.Columns.Add(Ui.TextColumn("Dir", nameof(MonitorRow.Direction), .4));
+        trace.Columns.Add(Ui.TextColumn("Bytes", nameof(MonitorRow.Length), .45));
+        trace.Columns.Add(Ui.TextColumn("Data", nameof(MonitorRow.Data), 1.5));
+        trace.Columns.Add(Ui.TextColumn("Decoded signals", nameof(MonitorRow.Decoded), 2));
+        filterSelected.Checked += (_, _) => RefreshMonitor();
+        filterSelected.Unchecked += (_, _) => RefreshMonitor();
+        var monitor = new DockPanel();
+        var monitorTools = new WrapPanel();
+        monitorTools.Children.Add(filterSelected);
+        monitorTools.Children.Add(traceStatus);
+        DockPanel.SetDock(monitorTools, Dock.Top);
+        monitor.Children.Add(monitorTools);
+        monitor.Children.Add(trace);
+        var views = new TabControl();
+        views.Items.Add(new TabItem { Header = "Message controls", Content = split });
+        views.Items.Add(new TabItem { Header = "Live frame monitor", Content = monitor });
+        views.SelectionChanged += (_, _) => RefreshMonitor();
+        Children.Add(views);
     }
 
     internal IReadOnlyList<MessageRow> MessageRows => messageRows;
@@ -114,7 +152,21 @@ internal sealed class BusNavigatorPane : DockPanel
         foreach (var r in messageRows) r.Update();
         foreach (var r in signalRows) r.Update();
         int off = bus.DisabledMessages.Count, forced = bus.Overrides.Count;
+        RefreshMonitor();
         status.Text = $"  Restbus {(bus.Enabled ? "on" : "off")} · {off} message(s) switched off · {forced} override(s) · saved with the experiment";
+    }
+
+    void RefreshMonitor()
+    {
+        if (model() is not { } vm) return;
+        var bus = vm.Bench.Bus;
+        string? selected = filterSelected.IsChecked == true ? SelectedMessage : null;
+        if (traceVersion == bus.TraceVersion && traceFilter == selected) return;
+        traceVersion = bus.TraceVersion;
+        traceFilter = selected;
+        var matching = bus.Trace.Where(f => selected is null || f.Name == selected).ToArray();
+        trace.ItemsSource = matching.Reverse().Take(DisplayLimit).Select(f => new MonitorRow(f)).ToArray();
+        traceStatus.Text = $"{Math.Min(matching.Length, DisplayLimit)}/{matching.Length} retained matching frames · {bus.TraceDroppedCount} older frames discarded globally · capture/replay/export in Bus Manager";
     }
 
     void Manipulate(Action<VirtualCanBus> change, string what)
@@ -173,7 +225,7 @@ internal sealed class BusNavigatorPane : DockPanel
             var frame = Bus.LatestFrame(m.Name);
             string last = frame is null ? "—" : Ui.Num(frame.Time, "0.000");
             string state = !Bus.Enabled ? "restbus off"
-                : Bus.DisabledMessages.Contains(m.Name) ? "switched off"
+                : Bus.DisabledMessages.Contains(m.Name) ? (Bus.IsTimedOut(m.Name, vm.Bench.Time) ? "switched off · timeout" : "switched off")
                 : Bus.HasOutputSuppression(m.Name) ? "invalid source; suppressed"
                 : Bus.IsTimedOut(m.Name, vm.Bench.Time) ? "⚠ timeout"
                 : frame is null ? "no frame yet" : "ok";

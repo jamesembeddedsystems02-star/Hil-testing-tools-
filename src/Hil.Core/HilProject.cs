@@ -133,7 +133,7 @@ public sealed class HilProject
     {
         // Recognize native projects explicitly: unrelated JSON used to deserialize to a
         // fully populated default project because every property has an initializer.
-        using var document = JsonDocument.Parse(json);
+        using var document = JsonImport.Parse(json, "Project file");
         var root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object ||
             !root.TryGetProperty(nameof(Version), out var version) ||
@@ -163,7 +163,7 @@ public sealed class HilProject
                 aliasElement.EnumerateObject().GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase).Any(g => g.Count() > 1))
                 throw new InvalidDataException("AutomationAliases needs unique alias names and string variable paths.");
         }
-        var p = root.Deserialize<HilProject>(Json) ?? throw new InvalidDataException("Empty project file.");
+        var p = JsonImport.Deserialize<HilProject>(root, Json, "Project file") ?? throw new InvalidDataException("Empty project file.");
         p.ValidateReadableContent();
         if (AutomationVariableAliases.Validate(p.AutomationAliases) is { } aliasProblem)
             throw new InvalidDataException(aliasProblem);
@@ -186,6 +186,7 @@ public sealed class HilProject
             throw new InvalidDataException("Application list is missing, too large or has duplicate names.");
         foreach (var app in Applications)
         {
+            if (app.ObserverTasks is null) throw new InvalidDataException("Configuration is missing its observer task list.");
             _ = new VirtualTaskSchedule(app.ObserverTasks);
             if (app.PowerSupply is null) throw new InvalidDataException("Configuration has missing power settings.");
             try { app.PowerSupply.Validate(); } catch (ArgumentException ex) { throw new InvalidDataException(ex.Message, ex); }

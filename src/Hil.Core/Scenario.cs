@@ -81,7 +81,7 @@ public sealed class ScenarioDefinition
     public static string ToJson(ScenarioDefinition s) => JsonSerializer.Serialize(s, Json);
     public static ScenarioDefinition FromJson(string json)
     {
-        var s = JsonSerializer.Deserialize<ScenarioDefinition>(json, Json) ?? throw new InvalidDataException("Empty scenario file.");
+        var s = JsonImport.Deserialize<ScenarioDefinition>(json, Json, "Scenario file") ?? throw new InvalidDataException("Empty scenario file.");
         s.Validate();
         return s;
     }

@@ -123,6 +123,9 @@ public sealed class Bench
         // Finish measurement evidence before resetting model time, signal values,
         // or bus state. Discarding here silently lost active captures (#73).
         if (Recorder.IsRecording) Recorder.Stop();
+        // A reset restarts the downloaded scenario, including its lead maneuver. An online
+        // lead-speed write must not leave the maneuver switched off for every later run.
+        ManualLeadControl = false;
         var calibration = Model.Parameters;
         Model.Traffic.Clear();
         Model.Traffic.AddRange(Scenario.Traffic);

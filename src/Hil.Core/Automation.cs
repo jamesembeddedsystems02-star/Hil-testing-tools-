@@ -859,7 +859,7 @@ public static class SequenceRunner
     public static string ToJson(IEnumerable<TestSequence> sequences) => JsonSerializer.Serialize(sequences.ToList(), Json);
     public static List<TestSequence> FromJson(string json)
     {
-        var list = JsonSerializer.Deserialize<List<TestSequence>>(json, Json) ?? throw new InvalidDataException("Empty sequence file.");
+        var list = JsonImport.Deserialize<List<TestSequence>>(json, Json, "Sequence file") ?? throw new InvalidDataException("Empty sequence file.");
         foreach (var s in list)
         {
             if (s == null || string.IsNullOrWhiteSpace(s.Name)) throw new InvalidDataException("Sequence without name.");

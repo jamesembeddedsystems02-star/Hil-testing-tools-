@@ -179,10 +179,23 @@ public sealed class DbcDatabase
         var quarantined = new HashSet<uint>();
         bool skipIndependentSignals = false;
         int lineNo = 0;
+        bool inComment = false;
         foreach (var raw in text.Split('\n'))
         {
             lineNo++;
             var line = raw.Trim();
+            // CM_ "..." may span several lines (CANdb++ keeps the line breaks). Its continuation
+            // lines are free text: one that starts with BO_, SG_ or BA_ is not a definition.
+            if (inComment)
+            {
+                if (HasOpenQuote(line)) inComment = false;
+                continue;
+            }
+            if (line.StartsWith("CM_", StringComparison.Ordinal) && (line.Length == 3 || char.IsWhiteSpace(line[3])))
+            {
+                inComment = HasOpenQuote(line);
+                continue;
+            }
             if (line.StartsWith("BU_:", StringComparison.Ordinal) || line.StartsWith("BU_ :", StringComparison.Ordinal))
             {
                 nodes.AddRange(line[(line.IndexOf(':') + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries));
@@ -359,6 +372,17 @@ public sealed class DbcDatabase
                     extendedGates?.Contains(s.Name) != true));
             else
                 ValidateMultiplexing(message.Name, message.Signals);
+            // A plain message with overlapping signals stays importable (legacy matrices contain
+            // them), but the restbus packs the signals in order, so shared bits need a diagnostic.
+            if (!complex && !message.Signals.Any(s => s.IsMultiplexer || s.MultiplexValue.HasValue))
+            {
+                var owner = new Dictionary<int, string>();
+                var reported = new HashSet<(string, string)>();
+                foreach (var signal in message.Signals)
+                    foreach (int bit in CanCodec.BitPositions(signal))
+                        if (!owner.TryAdd(bit, signal.Name) && reported.Add((owner[bit], signal.Name)))
+                            warnings.Add($"Message '{message.Name}': signals '{owner[bit]}' and '{signal.Name}' overlap; the later signal overwrites the shared bits on transmission.");
+            }
             bool signed = message.Signals.Any(s => s.IsMultiplexer && s.Signed);
             if (complex || signed)
             {
@@ -380,7 +404,16 @@ public sealed class DbcDatabase
             if (Attribute(id, key) is not { } a) return 0;
             if (int.TryParse(a.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ms) && ms >= 0)
                 return ms;
-            throw new InvalidDataException($"Line {a.Line}: {key} must be a nonnegative integer in milliseconds.");
+            // Attributes declared FLOAT are written as 10.0, 2.5 or 1E+01 by some editors.
+            if (double.TryParse(a.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var real) &&
+                double.IsFinite(real) && real >= 0 && real <= int.MaxValue)
+            {
+                int rounded = (int)Math.Round(real, MidpointRounding.AwayFromZero);
+                if (rounded != real)
+                    warnings.Add($"Line {a.Line}: {key} {a.Value} ms rounded to {rounded} ms (1 ms resolution).");
+                return rounded;
+            }
+            throw new InvalidDataException($"Line {a.Line}: {key} must be a nonnegative number in milliseconds.");
         }
         var result = messages.Select(x =>
         {
@@ -441,6 +474,15 @@ public sealed class DbcDatabase
                 if (!common.Add(bit))
                     throw new InvalidDataException($"Message '{message}': common signal '{signal.Name}' overlaps another always-active signal.");
         return common;
+    }
+
+    /// <summary>True when the line leaves a quoted string open (odd number of unescaped quotes).</summary>
+    static bool HasOpenQuote(string line)
+    {
+        bool open = false;
+        for (int i = 0; i < line.Length; i++)
+            if (line[i] == '"' && (i == 0 || line[i - 1] != '\\')) open = !open;
+        return open;
     }
 
     static double Num(string text, int line) =>

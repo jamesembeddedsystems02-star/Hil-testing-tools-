@@ -19,6 +19,8 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(100) };
     readonly Stopwatch runClock = new();
     long stepsSinceStart;
+    long skippedSinceReport;
+    readonly Stopwatch skipReportClock = new();
     CancellationTokenSource? liveAutomationCancellation;
     public bool LiveAutomationActive => liveAutomationCancellation is not null;
     const int MaxCatchUpSteps = 25;
@@ -170,6 +172,8 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
                         throw new InvalidOperationException("Cannot start: " + string.Join(" ", mappingProblems));
                 }
                 stepsSinceStart = 0;
+                skippedSinceReport = 0;
+                skipReportClock.Reset();
                 runClock.Restart();
                 timer.Start();
                 Log($"Platform running: {Bench.ApplicationName}, scenario '{Bench.Scenario.Name}'.");
@@ -200,6 +204,22 @@ public sealed class WorkbenchViewModel : INotifyPropertyChanged, IDisposable
         timer.Tick += (_, _) =>
         {
             long due = (long)(runClock.Elapsed.TotalSeconds / Simulation.StepSeconds);
+            // After a stall (blocked UI thread, suspended PC) only one bounded catch-up burst runs.
+            // The rest of the backlog is dropped and reported, like a task overrun, instead of
+            // replaying the model at several times real time until the backlog is gone.
+            long backlog = due - stepsSinceStart;
+            if (backlog > MaxCatchUpSteps)
+            {
+                long skipped = backlog - MaxCatchUpSteps;
+                stepsSinceStart += skipped;
+                skippedSinceReport += skipped;
+                if (!skipReportClock.IsRunning || skipReportClock.Elapsed.TotalSeconds >= 5)
+                {
+                    Log($"Platform fell behind wall-clock time: {skippedSinceReport} step(s) ({skippedSinceReport * Simulation.StepSeconds:F2} s) not replayed. Virtual time continues without a gap; this is not hard real time.");
+                    skippedSinceReport = 0;
+                    skipReportClock.Restart();
+                }
+            }
             int count = (int)Math.Clamp(due - stepsSinceStart, 0, MaxCatchUpSteps);
             try
             {

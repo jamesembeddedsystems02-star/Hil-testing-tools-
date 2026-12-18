@@ -667,6 +667,12 @@ public sealed class AutomationView : UserControl, ISelfCheck
         var sequences = originals.Select(s => s.Clone()).ToArray();
         bool manipulate = includeLiveBusManipulations.IsChecked == true;
         var dialog = new OfflineBatchDialog(Window.GetWindow(this), sequences.Length);
+        // A new attempt supersedes all selected evidence, even when the operator
+        // aborts before reaching a later sequence. Never report an old PASS as
+        // evidence for a sequence skipped by the current batch.
+        foreach (var original in originals) results.Remove(original);
+        FillProject(current);
+        ShowCurrentVerdict(CurrentSetup());
         var completed = dialog.Execute((cancel, report) =>
         {
             var source = new Bench();
@@ -695,7 +701,8 @@ public sealed class AutomationView : UserControl, ISelfCheck
         if (all)
         {
             ShowCurrentVerdict(CurrentSetup());
-            resultSummary.Text = $"Run all: {completed.Count(r => r.Verdict == Verdict.Passed)}/{originals.Length} passed; {completed.Count}/{originals.Length} executed.";
+            resultSummary.Text = $"Run all: {completed.Count(r => r.Verdict == Verdict.Passed)}/{originals.Length} passed; {completed.Count}/{originals.Length} executed; {originals.Length - completed.Count} not run.";
+            resultSummary.Foreground = Ui.Muted;
         }
         else if (completed.Count > 0) ShowResult(completed[0]);
     }
@@ -1146,6 +1153,36 @@ public sealed class AutomationView : UserControl, ISelfCheck
             yield return "AUT-OFFLINE-ABORT: responsive dialog Abort stopped long virtual sequence.";
         }
         finally { current = abortProbe; DeleteSequence(); }
+        // Use an isolated sequence list, so the smoke check does not invalidate
+        // the operator's existing result entries merely to test cancellation.
+        var savedSequences = vm.Project.Sequences;
+        var longProbe = new TestSequence { Name = "Batch abort first", Blocks = {
+            new() { Kind = BlockKind.LoadScenario, Text = vm.Project.Scenarios.First().Name },
+            new() { Kind = BlockKind.Wait, Time = 3599 }
+        } };
+        var skippedProbe = new TestSequence { Name = "Previously passed, now skipped", Blocks = {
+            new() { Kind = BlockKind.LoadScenario, Text = vm.Project.Scenarios.First().Name },
+            new() { Kind = BlockKind.Check, Variable = "Power/Crank", Value = 0 }
+        } };
+        try
+        {
+            vm.Project.Sequences = [longProbe, skippedProbe];
+            Open(skippedProbe);
+            RunOfflineBatch(false);
+            if (CurrentResult(skippedProbe, CurrentSetup())?.Verdict != Verdict.Passed)
+                throw new InvalidOperationException("AUT-BATCH-STALE: prior PASS fixture did not execute.");
+            RunOfflineBatch(true, abortFixture: true);
+            if (results[longProbe].Verdict != Verdict.Aborted || results.ContainsKey(skippedProbe)
+                || ReportableRuns().Any(r => r.Name == skippedProbe.Name))
+                throw new InvalidOperationException("AUT-BATCH-STALE: skipped sequence retained prior evidence.");
+            yield return "AUT-BATCH-STALE: aborted batch removed skipped sequence's previously reportable PASS.";
+        }
+        finally
+        {
+            results.Remove(longProbe); results.Remove(skippedProbe);
+            vm.Project.Sequences = savedSequences;
+            Open(savedSequences.FirstOrDefault()); FillProject(current);
+        }
         NewAebReferenceRegression();
         var aebFixture = current!;
         try

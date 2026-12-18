@@ -220,6 +220,7 @@ public static class SequenceRunner
         string? applicationSha = application is null ? null : ApplicationBuildFingerprint(application, projectBus ?? bench.Bus);
         var results = new List<BlockResult>();
         var touchedPins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool touchedPower = false;
         var phases = new List<AutomationPhase>();
         var triggered = new List<AutomationCaptureResult>();
         Recorder? triggerRecorder = null;
@@ -435,6 +436,9 @@ public static class SequenceRunner
                     // The innermost iteration provides the window origin. A scenario download starts a fresh phase.
                     double? iterationStart = loops.Count == 0 ? null :
                         (loops.Peek().Phase == phases.Count ? loops.Peek().Origin : 0);
+                    if (live && block.Kind is (BlockKind.Write or BlockKind.Ramp or BlockKind.Waveform)
+                        && AutomationVariableAliases.Resolve(block.Variable, aliases)?.StartsWith("Power/", StringComparison.OrdinalIgnoreCase) == true)
+                        touchedPower = true; // register before execution: a ramp can be interrupted after its first write
                     var r = await ExecuteAsync(bench, block, pc, aliases, StepAsync, trace, iterationStart);
                     if (block.Kind is BlockKind.Write or BlockKind.SetPinFault or BlockKind.Ramp or BlockKind.Waveform)
                     {
@@ -471,6 +475,8 @@ public static class SequenceRunner
         }
         }
         finally { bench.Bus.InputApplied -= OnOutputQuality; }
+        if (cancellationToken.IsCancellationRequested && !results.Any(r => r.Verdict == Verdict.Aborted))
+            results.Add(new(-1, "Sequence cancellation", Verdict.Aborted, bench.Time, "Operator aborted.") { Phase = phases.Count });
         // Warn explicitly about residual virtual electrical faults; never step on abort.
         var residualFaults = new List<string>();
         if (live && results.Any(r => r.Verdict is Verdict.Error or Verdict.Aborted or Verdict.Failed))
@@ -478,6 +484,18 @@ public static class SequenceRunner
             foreach (string pin in touchedPins.OrderBy(p => p, StringComparer.Ordinal))
                 if (bench.Variables.TryGet(pin, out var variable) && variable.Read() != 0)
                     residualFaults.Add($"Electrical fault still active: {pin} = {(VirtualPinFault)(int)variable.Read()}. Clear or reset before the next run.");
+            if (touchedPower)
+            {
+                var defaults = application!.PowerSupply;
+                double Read(string leaf) => bench.Variables.Read("Power/" + leaf);
+                double enable = Read("Enable"), active = Read("Active"), crank = Read("Crank"),
+                    ignition = Read("Ignition"), ground = Read("GroundConnected"),
+                    nominal = Read("NominalVoltage"), crankVoltage = Read("CrankVoltage");
+                if (enable != (defaults.Enabled ? 1 : 0) || active != enable || crank != 0
+                    || ignition != (defaults.Ignition ? 1 : 0) || ground != (defaults.GroundConnected ? 1 : 0)
+                    || nominal != defaults.NominalVoltage || crankVoltage != defaults.CrankVoltage)
+                    residualFaults.Add(FormattableString.Invariant($"Virtual power commands remain changed or pending: Enable={enable}, Active={active}, Crank={crank}, Ignition={ignition}, GroundConnected={ground}, NominalVoltage={nominal} V, CrankVoltage={crankVoltage} V, applied KL30={Read("KL30")} V, KL15={Read("KL15")} V. Restore commands or reset before the next run."));
+            }
             if (residualFaults.Count > 0)
             {
                 int row = results.FindLastIndex(r => r.Verdict is Verdict.Error or Verdict.Aborted or Verdict.Failed);
@@ -487,8 +505,7 @@ public static class SequenceRunner
         if (phaseStarted) FinishPhase();
         var capture = phases.Count > 0 ? phases[^1].Capture :
             new RecordingData(Array.Empty<(string, string)>(), Array.Empty<double>(), Array.Empty<double[]>(), DateTime.UtcNow);
-        if (cancellationToken.IsCancellationRequested && !results.Any(r => r.Verdict == Verdict.Aborted))
-            results.Add(new(-1, "Sequence cancellation", Verdict.Aborted, bench.Time, "Operator aborted.") { Phase = phases.Count });
+
         var verdict = results.Any(r => r.Verdict == Verdict.Aborted) ? Verdict.Aborted
             : results.Any(r => r.Verdict == Verdict.Error) ? Verdict.Error
             : results.Any(r => r.Verdict == Verdict.Failed) ? Verdict.Failed

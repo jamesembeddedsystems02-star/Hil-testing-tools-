@@ -303,6 +303,38 @@ public static partial class VirtualTestSuite
             var run = SequenceRunner.Run(seq);
             return (run.Verdict == Verdict.Passed && run.Blocks.Count(b => b.Verdict == Verdict.Passed) == 3, run.Summary);
         });
+        Test("POWER-004", "Interrupted live power commands are disclosed without advancing or silently resetting the platform", () =>
+        {
+            var project = new HilProject();
+            var scenario = project.Scenarios.First();
+            var b = new Bench();
+            if (!b.LoadApplication(project.Configuration).Success) return (false, "Application did not load");
+            var seq = new TestSequence { Name = "Abort crank", Blocks = {
+                new() { Kind = BlockKind.LoadScenario, Text = scenario.Name },
+                new() { Kind = BlockKind.Write, Variable = "$PowerEnable", Value = 1 },
+                new() { Kind = BlockKind.Write, Variable = "Power/Crank", Value = 1 },
+                new() { Kind = BlockKind.Wait, Time = 10 }
+            } };
+            var aliases = new Dictionary<string, string> { ["PowerEnable"] = "Power/Enable" };
+            using var cancellation = new CancellationTokenSource();
+            var run = SequenceRunner.RunOnPlatformAsync(seq, b, project.Configuration, project.Scenarios, aliases,
+                update: downloaded => { if (!downloaded) cancellation.Cancel(); return Task.CompletedTask; },
+                cancellationToken: cancellation.Token).GetAwaiter().GetResult();
+            bool interrupted = run.Verdict == Verdict.Aborted && b.Time == .02
+                && b.Variables.Read("Power/Crank") == 1 && b.Variables.Read("Power/KL30") == 7
+                && run.ResidualElectricalFaults.SingleOrDefault()?.Contains("Crank=1") == true
+                && run.Blocks.Last().Evidence.Contains("Virtual power commands remain changed")
+                && SequenceRunner.HtmlReport([run]).Contains("Virtual power commands remain changed");
+            b.Reset();
+            bool reset = b.Variables.Read("Power/Crank") == 0 && b.Variables.Read("Power/Enable") == 0;
+            seq.Blocks.RemoveAt(3);
+            seq.Blocks.Add(new() { Kind = BlockKind.Write, Variable = "Power/Crank", Value = 0 });
+            seq.Blocks.Add(new() { Kind = BlockKind.Write, Variable = "Power/Enable", Value = 0 });
+            seq.Blocks.Add(new() { Kind = BlockKind.Check, Variable = "Power/Crank", Value = 1 });
+            var clean = SequenceRunner.RunOnPlatformAsync(seq, b, project.Configuration, project.Scenarios, aliases).GetAwaiter().GetResult();
+            return (interrupted && reset && clean.Verdict == Verdict.Failed && clean.ResidualElectricalFaults.Count == 0,
+                $"aborted={interrupted}; reset={reset}; clean failure={clean.Verdict}; residual={clean.ResidualElectricalFaults.Count}");
+        });
         Test("AUT-OFFLINE-CANCEL", "Offline cancellation stops on virtual clock boundary", () =>
         {
             using var cancellation = new CancellationTokenSource();

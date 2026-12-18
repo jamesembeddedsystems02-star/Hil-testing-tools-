@@ -245,6 +245,15 @@ public static partial class VirtualTestSuite
             var problem = SequenceRunner.ValidateBlock(block, new Bench().Variables);
             return (problem?.Contains("waveform specification") == true, problem ?? "Unexpected acceptance");
         });
+        Test("AUT-OFFLINE-CANCEL", "Offline cancellation stops on virtual clock boundary", () =>
+        {
+            using var cancellation = new CancellationTokenSource();
+            var sequence = new TestSequence { Blocks = { new() { Kind = BlockKind.Wait, Time = 3599 } } };
+            double last = 0;
+            var r = SequenceRunner.Run(sequence, cancellationToken: cancellation.Token, progress: t => { last = t; cancellation.Cancel(); });
+            return (r.Verdict == Verdict.Aborted && r.VirtualDuration < 3599 && last >= .99 && last <= 1.01,
+                $"verdict={r.Verdict}; virtual duration={r.VirtualDuration}; progress={last}");
+        });
         Test("AUT-EVAL-LOOP", "Loop evaluations use their own iteration for explicit and until-now windows", () =>
         {
             var scenario = ScenarioLibrary.BuiltIn().Single(s => s.Name == "Manual follow (default)");

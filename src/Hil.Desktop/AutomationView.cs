@@ -61,10 +61,10 @@ public sealed class AutomationView : UserControl, ISelfCheck
             ("Home", new[]
             {
                 Ui.Group("Execution",
-                    Ui.Command("Execute offline", Glyph.Play, RunCurrent, "Execute the selected sequence on the offline platform"),
+                    Ui.Command("Execute offline", Glyph.Play, () => RunOfflineBatch(false), "Execute selected sequence on an isolated background platform"),
                     Ui.Command("Run on platform", Glyph.Play, RunLive, "Execute on the shared virtual platform; explicit scenario download required"),
                     Ui.Command("Abort", Glyph.Stop, () => vm?.AbortLiveAutomation()),
-                    Ui.Command("Execute all", Glyph.Play, RunAll),
+                    Ui.Command("Execute all", Glyph.Play, () => RunOfflineBatch(true)),
                     Ui.Command("Regression suite", Glyph.Check, () => { vm?.RunRegression(); resultTabs.SelectedIndex = 1; }, "Run the built-in model regression tests")),
                 Ui.Group("Report",
                     Ui.Command("Generate report", Glyph.Report, ReportDialog),
@@ -83,7 +83,8 @@ public sealed class AutomationView : UserControl, ISelfCheck
                     Ui.Command("Export", Glyph.Save, Export)),
                 Ui.Group("Templates",
                     Ui.Command("New from template", Glyph.New, () => NewFromTemplate(0), "Setup / Stimulus / Evaluation / Cleanup test (Cleanup always runs)"),
-                    Ui.Command("Evaluation example", Glyph.New, () => NewFromTemplate(1), "Lead vehicle brakes: band, reference, event delay, rise time and settling"))
+                    Ui.Command("Evaluation example", Glyph.New, () => NewFromTemplate(1), "Lead vehicle brakes: band, reference, event delay, rise time and settling"),
+                    Ui.Command("AEB regression example", Glyph.New, NewAebReferenceRegression, "Create 20/40/50 km/h stationary-target scenarios and 500 ms radar CAN loss; trace-based checks, not a UDS DTC test"))
             }),
             ("Sequence", new[]
             {
@@ -651,6 +652,54 @@ public sealed class AutomationView : UserControl, ISelfCheck
         File.WriteAllText(path, SequenceRunner.HtmlReport([run], "Online platform run — historical evidence", CurrentReportOptions()));
     }
 
+    // Modal workbench-wide edit lock, but the dispatcher remains responsive for Abort and progress.
+    // Capture all mutable project inputs on the UI thread before handing work to a private virtual bench.
+    void RunOfflineBatch(bool all, bool abortFixture = false)
+    {
+        if (vm is null || (!all && current is null)) return;
+        RequireHealthyWorkbench();
+        vm.RequireNoLiveAutomation();
+        if (!vm.IsApplicationCurrent) throw new InvalidOperationException("Build and load the current application first.");
+        var originals = all ? vm.Project.Sequences.ToArray() : new[] { current! };
+        if (originals.Length == 0) return;
+        var snapshot = HilProject.FromJson(vm.Project.CaptureLiveState(vm.Bench).ToJson());
+        var initial = vm.Bench.Scenario.Clone();
+        var sequences = originals.Select(s => s.Clone()).ToArray();
+        bool manipulate = includeLiveBusManipulations.IsChecked == true;
+        var dialog = new OfflineBatchDialog(Window.GetWindow(this), sequences.Length);
+        var completed = dialog.Execute((cancel, report) =>
+        {
+            var source = new Bench();
+            snapshot.ApplyTo(source);
+            var output = new List<SequenceResult>();
+            for (int i = 0; i < sequences.Length; i++)
+            {
+                int index = i;
+                if (i > 0 && cancel.IsCancellationRequested) break;
+                report(index, sequences[index].Name, 0);
+                var run = SequenceRunner.Run(sequences[index], snapshot.Scenarios, snapshot.Calibration, source.Bus, initial,
+                    manipulate, snapshot.AutomationAliases, snapshot.Configuration, snapshot.CalculatedVariables, cancel,
+                    seconds => report(index, sequences[index].Name, seconds));
+                output.Add(run);
+                if (run.Verdict == Verdict.Aborted) break;
+            }
+            return output;
+        }, abortFixture);
+        for (int i = 0; i < completed.Count; i++)
+        {
+            var run = completed[i];
+            results[originals[i]] = run;
+            vm.Log($"{run.Summary} — {run.VirtualDuration:F1} s virtual in {run.WallTime.TotalMilliseconds:F0} ms.");
+        }
+        FillProject(current);
+        if (all)
+        {
+            ShowCurrentVerdict(CurrentSetup());
+            resultSummary.Text = $"Run all: {completed.Count(r => r.Verdict == Verdict.Passed)}/{originals.Length} passed; {completed.Count}/{originals.Length} executed.";
+        }
+        else if (completed.Count > 0) ShowResult(completed[0]);
+    }
+
     void RunCurrent()
     {
         if (current is null) return;
@@ -729,6 +778,23 @@ public sealed class AutomationView : UserControl, ISelfCheck
         var options = CurrentReportOptions();
         File.WriteAllBytes(path, SequenceRunner.PdfReport(ordered, $"{vm!.Project.Name} — test report ({ordered.Length} sequences)", options));
         vm.Log($"PDF report written: {path} ({options.Describe()}).");
+    }
+
+    void NewAebReferenceRegression()
+    {
+        if (vm is null) return;
+        if (vm.LiveAutomationActive)
+        {
+            vm.Log("Abort or finish the online run before adding the AEB example.");
+            return;
+        }
+        var (sequence, scenarios) = AebReferenceRegression.Create(vm.Project.Scenarios.Select(s => s.Name));
+        sequence.Name = Unique(sequence.Name);
+        foreach (var scenario in scenarios) vm.RegisterScenario(scenario);
+        vm.Project.Sequences.Add(sequence);
+        FillProject(sequence);
+        Open(sequence);
+        vm.Log($"Created {sequence.Name} and {scenarios.Count} ModelDesk scenarios. Run offline or build/load the application and run on platform. UDS DTC coverage is not included.");
     }
 
     void NewFromTemplate(int index)
@@ -1066,6 +1132,35 @@ public sealed class AutomationView : UserControl, ISelfCheck
         finally { DeleteSequence(); }
         yield return "AUT-EES-UI-001: electrical error library authored open/clear steps, observed input change and recovery, and produced report.";
         yield return VerifyEvaluationLibrary();
+        var abortProbe = new TestSequence { Name = Unique("Offline abort self-check"), Blocks = {
+            new() { Kind = BlockKind.LoadScenario, Text = vm.Project.Scenarios.First().Name },
+            new() { Kind = BlockKind.Wait, Time = 3599 }
+        } };
+        vm.Project.Sequences.Add(abortProbe);
+        Open(abortProbe);
+        try
+        {
+            RunOfflineBatch(false, abortFixture: true);
+            if (results[abortProbe].Verdict != Verdict.Aborted || results[abortProbe].VirtualDuration >= 3599)
+                throw new InvalidOperationException("AUT-OFFLINE-ABORT: the actual offline dialog did not cancel execution.");
+            yield return "AUT-OFFLINE-ABORT: responsive dialog Abort stopped long virtual sequence.";
+        }
+        finally { current = abortProbe; DeleteSequence(); }
+        NewAebReferenceRegression();
+        var aebFixture = current!;
+        try
+        {
+            RunOfflineBatch(false);
+            var aeb = results[aebFixture];
+            if (aeb.Blocks.Count(b => b.Plot is not null) != 6 || aeb.Verdict is Verdict.Error or Verdict.Aborted)
+                throw new InvalidOperationException("AUT-AEB-UI: real template did not produce six measured plots.");
+            yield return $"AUT-AEB-UI: reference sequence executed with {aeb.Verdict} (measured, not forced), six plots.";
+        }
+        finally
+        {
+            current = aebFixture; DeleteSequence();
+            vm.Project.Scenarios.RemoveAll(s => aebFixture.Blocks.Any(b => b.Kind == BlockKind.LoadScenario && b.Text == s.Name));
+        }
         var priorScenario = vm.Bench.Scenario.Clone();
         var measurement = vm.Bench.Recorder;
         var channels = measurement.Channels.ToArray();

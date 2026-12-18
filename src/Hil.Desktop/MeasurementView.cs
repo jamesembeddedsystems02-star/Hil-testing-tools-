@@ -848,19 +848,24 @@ public sealed partial class MeasurementView : UserControl, ISelfCheck
             string radar = bench.RadarReceiveMessages.FirstOrDefault()
                 ?? throw new InvalidOperationException("TC-BUS-10: no mapped radar message.");
             var row = navigator.MessageRows.Single(r => r.Name == radar);
+            navigator.Select(radar);
             bench.Run(.5);
+            navigator.RefreshLive();
+            var latestBefore = navigator.MonitorRows.First().Frame.Time;
+            if (navigator.MonitorRows.Any(f => f.Message != radar))
+                throw new InvalidOperationException("NAV-MON-001: selected-message filter leaked another frame.");
             row.Transmit = false;
             bench.Run(1);
             navigator.RefreshLive();
             var saved = vm.Project.CaptureLiveState(bench);
-            if (row.State != "switched off" || !bus.IsTimedOut(radar, bench.Time) || bench.Model.Current.Mode != Simulation.ModeRadarLost
+            if (row.State != "switched off · timeout" || navigator.MonitorRows.First().Frame.Time != latestBefore || !bus.IsTimedOut(radar, bench.Time) || bench.Model.Current.Mode != Simulation.ModeRadarLost
                 || saved.BusNavigator?.DisabledMessages.Contains(radar) != true || BusConfiguration(saved) != configBefore
                 || HilProject.FromJson(saved.ToJson()).BusNavigator?.DisabledMessages.Contains(radar) != true)
                 throw new InvalidOperationException($"TC-BUS-10: switching off {radar} in the Navigator did not reach the ACC or the experiment.");
             row.Transmit = true;
             bench.Run(1);
             navigator.RefreshLive();
-            if (row.State != "ok" || bench.Model.Current.Mode == Simulation.ModeRadarLost)
+            if (row.State != "ok" || navigator.MonitorRows.First().Frame.Time <= latestBefore || bench.Model.Current.Mode == Simulation.ModeRadarLost)
                 throw new InvalidOperationException("TC-BUS-10: radar message did not recover after switching it on.");
             string validity = Hil.Core.Bus.VirtualCanBus.SignalKey(bus.ResolveSignal(bus.Mappings.First(m => m.Variable == Bench.RadarValidityInput).Signal)!);
             navigator.Select(bus.ResolveSignal(validity)!.Message);

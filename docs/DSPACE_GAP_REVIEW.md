@@ -1,50 +1,29 @@
 # Gap review against the dSPACE toolchain
 
-Independent learning project. dSPACE product names are used only to describe the workflow each workspace imitates; no dSPACE code, assets, file formats or affiliation.
-Reference: dSPACE product pages for ControlDesk, ConfigurationDesk/Bus Manager, AutomationDesk and ModelDesk (dspace.com), plus general knowledge of the tools.
+Build 51 baseline and Build 52 candidate scope (2026-12-18). Independent virtual training workbench; not dSPACE software, not hardware-certified, and not a vendor API/file-format implementation. "Implemented" means a usable **virtual** workflow, not full feature parity. Check the exact main commit's CI evidence for validation.
 
-Evidence for recorder triggers, playback, and virtual CAN FD is maintained in the [implementation evidence table](SOFTWARE_PARITY_ACCEPTANCE.md#implementation-evidence).
-
-Status legend: **Done** = implemented and covered by automated tests or the Windows UI smoke test · **Partial** · **Gap** = not implemented.
+Official workflow references: [ConfigurationDesk](https://www.dspace.com/en/pub/home/products/sw/impsw/configurationdesk.cfm), [SCALEXIO](https://www.dspace.com/en/pub/home/products/hw/simulator_hardware/scalexio.cfm), [ControlDesk and Bus Navigator](https://www.dspace.com/en/pub/home/products/sw/experimentandvisualization/controldesk.cfm), [AutomationDesk](https://www.dspace.com/en/ltd/home/products/sw/test_automation_software/automationdesk.cfm), [ModelDesk](https://www.dspace.com/en/pub/home/products/sw/automotive_simulation_models/produkte_asm/modeldesk.cfm), [historical ASM/MotionDesk ADAS workflow](https://www.dspace.com/en/pub/home/news/engineers-insights/blog_inc_adas_1607.cfm). MotionDesk is a legacy comparison (dSPACE states end-of-life December 31, 2024).
 
 ## 1. Toolchain flow
 
-| dSPACE flow step | Real tool | Before this branch | Now |
+| Workspace | Reference workflow | Implemented virtual functionality | Remaining tracked gap |
 |---|---|---|---|
-| Connect model ports to I/O functions and external devices, resolve conflicts, build the real-time application | ConfigurationDesk | Three fixed boxes | **Done** — editable signal chain, conflicts viewer, build (blocked by errors), application loaded on the platform |
-| Import communication matrix, configure restbus, map bus signals to the model | Bus Manager | Read-only list of 4 values | **Done** — DBC import, ECU/frame/signal browser, restbus at GenMsgCycleTime, signal mapping, RX timeout substitution |
-| Parameterize model, define maneuvers and traffic, download to the simulator | ModelDesk | Lead-speed slider and radar checkbox | **Done** — parameter set, maneuver segments, traffic fellows, fault events, preview, download |
-| Go online, build layouts from the variable browser, calibrate, record | ControlDesk | Fixed readouts and two small plots | **Done** — Project Manager, Variable Browser, free-form layout with 6 instrument types, working/reference page, data sets, recorder to MF4/CSV, Measurement Data Pool |
-| Visualise the running simulation | MotionDesk | Visual-only scene; demos invisible to the ADAS model | **Done** — scenario traffic rendered from the model; radar, AEB and collision react to it |
-| Automate tests through the XIL API, produce reports | AutomationDesk | Fixed regression list | **Done** — sequences built from library blocks, offline execution, verdicts, result browser, HTML report, JSON import/export |
-| One project holding everything | dSPACE projects/experiments | None | **Done** — `.gshil` project file (configuration, bus, scenarios, sequences, layout, calibration) |
+| Configuration | Graphical I/O, model/bus mapping, compile/load application | Editable signal chain and topology, conflict validation, virtual application loading, model metadata/observer tasks | #106 full blank topology; #129/#130 model import/generated code; #29 executable FMI; #30 independent task scheduling |
+| SCALEXIO platform | Real-time processors, electrical I/O, FIU, ECU connection | Software simulation clock, logical signal routing and fault states, no physical board or electrical current model | #133 rack architecture and electrical simulation; #30 timing; actual hardware out of scope |
+| Bus Manager | Configure network matrices and restbus | DBC classic CAN/CAN FD, configured timing, simple multiplex, counters, virtual capture/replay and ASC export; LDF preview | #24 executable ARXML/LIN, #25 receive E2E/CRC/SecOC, #26 synchronized MF4/replay, #83 multiple matrices and remaining send types |
+| ControlDesk | Online measurement, calibration, bus monitoring and experiment instruments | Free-form layouts, individual trace styles, XY/index and state instruments, calculated variables, working/reference calibration, recording and Data Pool; Build 52 candidate adds bounded frame monitor in Bus Navigator | #27 A2L import/CDF, #28 XCP/UDS/ODX, #33 trigger chains and remaining instrument/docking features; #144 monitor acceptance |
+| AutomationDesk | Graphical sequences, platform-neutral test libraries, evaluation, reports, execution/debug | Native sequences, aliases, loops, time-window evaluation, virtual pin faults, waveform stimulation, HTML/PDF evidence, online/offline execution; Build 52 candidate adds background offline run with modal edit lock, Abort and progress, plus measured AEB template | #32 parallel execution/debugging/standard interfaces, #142 broader reference benchmark, #147 cancellation acceptance; no ASAM XIL conformance or vendor COM integration |
+| ModelDesk | Parameter sets, roads and scenario authoring; online/offline download | Editable parameters, road-relative traffic, maneuver/fault windows, gap triggers and parameter sweeps; Build 52 candidate creates AEB reference scenarios | #31 OpenDRIVE/OpenSCENARIO and richer road/maneuver exchange |
+| Motion visualization | Legacy MotionDesk scenario visualization | Model-driven 3D vehicle/pedestrian positions, observer selection, in-memory playback | No physical sensor rendering, full road-network exchange or high-fidelity graphics; part of #31/#142 |
+| Project workflow | Experiment and project persistence | Native .gshil configuration, scenarios, aliases, bus, calibration, layouts and sequences | Project integration scope #106/#142; not compatible with vendor files |
 
 ## 2. Interface
 
-| dSPACE UI element | Now |
-|---|---|
-| Ribbon with File tab and task tabs | **Done** in every workspace (File · Home · tool-specific tabs) |
-| Quick access toolbar | **Done** (new/open/save, run/stop/reset) |
-| Project Manager / navigator pane | **Done** (Configuration, Measurement, Automation, Scenario, Bus) |
-| Properties pane | **Done** (Configuration properties browser, instrument properties, block properties, signal properties) |
-| Message Viewer | **Done** (bottom of the window) |
-| Free placement of instruments on a layout | **Done** (drag on a 10 px grid; positions saved in the project) |
-| Separate application windows per tool | **Done** — every tool can be opened in its own window (quick access ⧉ or right-click its tab) and docks back when closed |
-| Multiple layouts per experiment | **Done** — layout document tabs; new/rename/delete |
-| Floating/dockable panes inside a tool | **Partial (PR #4)** — shared pane headers now support Float and automatic Dock Back on close, with live content and state preserved; drag-to-origin (PR #4), persistent visibility and floating bounds are available; docking to arbitrary pane groups, edge docking zones and auto-hide remain gaps |
-| Instrument property editing | **Partial** — title and fixed Y axis; no colours or line styles |
+The independent WPF workbench includes project and variable browsers, editable properties, message viewer, layouts, floating panes, separate workspace windows and graphical sequences. Persistent pane visibility and bounds are supported; arbitrary edge docking/auto-hide remain #33.
 
 ## 3. Remaining functional gaps (for later milestones)
 
-| Area | Gap |
-|---|---|
-| ControlDesk | Multi-stage trigger chains, XY/index plotters, multiple rasters per platform, ECU calibration via XCP/A2L, embedded Python interpreter |
-| ConfigurationDesk | Simulink/FMU model analysis, multi-core/task configuration, real code generation (the build produces a description only) |
-| Bus Manager | ARXML/LDF/FIBEX, extended/nested multiplexed signals, E2E/checksum and counter configuration, bus-trace replay |
-| AutomationDesk | Parallel block, data objects, STZ signal descriptions, PDF reports, test management integration (If/Else, Loop and Ramp stimulus are done) |
-| ModelDesk | Road generator (curves, lanes), conditions/triggers between maneuver steps, parameter variation |
-| MotionDesk | Saving animations to file, multiple observers side by side, sensor visualisation beyond the illustrative radar cone |
-| Platform | Hard real time, physical I/O and electrical fault insertion remain out of scope (see HARDWARE_ROADMAP.md) |
+Issue links are relative to this repository's [open issues](https://github.com/jamesembeddedsystems02-star/Hil-testing-tools-/issues). Do not duplicate long-running feature tickets. Prioritize test evidence integrity, execution cancellation, and consistent run-time monitoring before hardware integration. Larger components require independent runtime fixtures and, where applicable, licensed-tool or physical bench validation. The AEB template is an educational scenario, not a regulatory qualification or UDS DTC test.
 
 ## 4. Model limitations made visible
 

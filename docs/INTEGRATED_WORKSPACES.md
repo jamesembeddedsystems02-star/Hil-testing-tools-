@@ -14,3 +14,7 @@ One window hosts six tools that share one virtual platform; any tool can also be
 | Bus Manager | Buses Browser · Bus monitor / signal mapping · Properties (configuration; run-time manipulation is in Measurement ▸ Bus Navigator) | Home (restbus, monitor) · Communication Matrix · Mapping |
 
 Verification: see TEST_CATALOG.md (automated) and USER_GUIDE.md section 7 (manual). Desktop timing is not hard real time. Physical I/O, floating/dockable panes inside a tool, parallel sequence branches and sensor rendering remain unimplemented; see DSPACE_GAP_REVIEW.md.
+
+## Offline batch and experiment monitoring
+
+Automation → Execute offline / Execute all use an isolated background worker with a modal edit lock. Progress shows sequence number and virtual time; Abort cancels the current sequence, remaining sequences do not execute. The live virtual bench is not the worker platform. Measurement → Bus Navigator → Live frame monitor uses the same bounded CAN trace as Bus Manager; select a message to filter or uncheck the filter to see all retained messages. Capture/replay/export remain in Bus Manager.

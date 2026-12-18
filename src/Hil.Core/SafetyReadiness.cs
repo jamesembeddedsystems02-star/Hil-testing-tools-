@@ -62,7 +62,16 @@ public static class SafetyReadiness
         checks.Add(new("V-RADAR-DTC", scenarios[3].Name, "Local fixture DTC 123456: healthy=00, active=09, recovered history=08, reset=00; first qualification 5.05–5.12 s",
             FormattableString.Invariant($"Healthy={healthy.RadarStatus:X2}; active={failed.RadarStatus:X2}; first qualification={failed.FirstFailure:F2}s; recovered={recovered.RadarStatus:X2}; reset={reset.RadarStatus:X2}; local response={Convert.ToHexString(failed.RadarResponse(0x09))}"),
             diagnostic ? "PASS" : "FAIL"));
-        if (checks.Count != 11 || checks.Select(c => c.Requirement).Distinct(StringComparer.Ordinal).Count() != checks.Count)
+        foreach (int speed in new[] { 20, 40, 50 })
+        {
+            var controlled = AebTriggerRegression.Execute(speed);
+            checks.Add(new($"V-AEB-{speed}-CONTROLLED", controlled.Name,
+                "Initial TTC not triggered; virtual lead speed step at 0.10 s; TTC < 1.5 s, response within 0.22 s; positive gap and no collision",
+                AebTriggerRegression.Evidence(controlled),
+                AebTriggerRegression.Complete(controlled) ? "PASS" :
+                    controlled.Verdict == Verdict.Failed ? "FAIL" : "ERROR"));
+        }
+        if (checks.Count != 14 || checks.Select(c => c.Requirement).Distinct(StringComparer.Ordinal).Count() != checks.Count)
             throw new InvalidOperationException("Incomplete or duplicate virtual safety requirements.");
         return new(Scope, "NOT QUALIFIED — no production safety release approval", revision, DateTime.UtcNow.ToString("O"),
             checks.All(c => c.Verdict == "PASS") ? "PASS" : "BLOCKED", checks.AsReadOnly());

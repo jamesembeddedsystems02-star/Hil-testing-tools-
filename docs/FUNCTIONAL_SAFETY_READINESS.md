@@ -8,9 +8,12 @@
 | V-AEB-20/40/50-SETUP | Correct initial nominal speed and gap | Per-block actual values |
 | V-AEB-20/40/50-GAP | Positive minimum gap and no collision | Full-rate gap band and collision checks |
 | V-AEB-20/40/50-REACTION | TTC event occurs and AEB active within 0.22 s | Measured trigger and event delay; absent event fails |
+| V-AEB-20/40/50-CONTROLLED | Independent trigger-positive fixture: equal initial speeds, synthetic target speed step at 0.10 s; TTC < 1.5 s, AEB within 0.22 s; no contact | Full-raster measured stimulus, trigger and event evidence |
 | V-RADAR-LOSS-RECOVERY | Radar validity and ACC mode respond to 500 ms CAN loss | Five pre/during/post checks |
 | V-RADAR-DTC | Local simulator DTC qualification, recovery history and reset | Actual local inspector response |
 | ECU-ISOLATION-* | Each of 24 synthetic domains independently faults and recovers | Availability, fault state, signal bounds, reset |
+
+The original 30/60/75 m stationary-target cases remain unchanged. Their absent TTC trigger remains a failed reaction check; passing the controlled stimulus does not overwrite or waive it. The controlled lead-speed discontinuity is a software test fixture, not a physically valid target maneuver. Default calibration and limits remain unchanged. Negative controls remove the stimulus or disable the modeled AEB threshold only in a dedicated test, and must not pass acceptance.
 
 These illustrative thresholds are inherited from the educational AEB reference, not OEM-approved safety requirements. No test is allowed to turn missing evidence or a failed acceptance into a PASS. Any failed/error acceptance blocks the strict virtual acceptance command. An engineering release can still be packaged with explicit NOT QUALIFIED labeling and the acceptance evidence, to permit diagnosis; it is not a production release.
 

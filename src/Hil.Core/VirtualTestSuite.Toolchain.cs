@@ -42,6 +42,23 @@ public static partial class VirtualTestSuite
             return (shape && evidence, $"shape={shape}; phases={run.Phases.Count}; evaluations={evaluations.Length}; " +
                 $"fault checks={faultChecks.Count(b => b.Verdict == Verdict.Passed)}/{faultChecks.Length}; sequence={run.Verdict}");
         });
+        foreach (int speed in new[] { 20, 40, 50 })
+        {
+            Test($"AUT-AEB-TRIGGER-{speed}", "Controlled TTC stimulus and measured AEB response at " + speed + " km/h", () =>
+            {
+                var run = AebTriggerRegression.Execute(speed);
+                return (AebTriggerRegression.Complete(run), AebTriggerRegression.Evidence(run));
+            });
+        }
+        Test("AUT-AEB-TRIGGER-NEGATIVE", "AEB acceptance rejects missing stimulus and suppressed response", () =>
+        {
+            var missing = AebTriggerRegression.Execute(40, applyStimulus: false);
+            var disabled = AebTriggerRegression.Execute(40, calibration: ModelParameters.Reference with { AebTtc = 0 });
+            bool missingRejected = missing.Blocks.SingleOrDefault(b => b.Index == 10)?.Verdict == Verdict.Failed;
+            bool disabledRejected = disabled.Blocks.SingleOrDefault(b => b.Index == 10)?.Verdict == Verdict.Failed;
+            return (missingRejected && disabledRejected && !AebTriggerRegression.Complete(missing) && !AebTriggerRegression.Complete(disabled),
+                $"missing stimulus rejected={missingRejected}; disabled response rejected={disabledRejected}");
+        });
         Test("INT-002", "Successful calibration write is journaled; rejected writes are not", () =>
         {
             var b = new Bench();

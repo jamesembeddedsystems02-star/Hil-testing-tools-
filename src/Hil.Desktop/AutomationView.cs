@@ -153,7 +153,7 @@ public sealed class AutomationView : UserControl, ISelfCheck
         props.Children.Add(Ui.Label("Write: Variable := Value. Wait: Time. Wait until: condition with timeout. Check: condition now. " +
             "Check while: condition held for Time. Load scenario: downloads and resets the offline platform.", 11, color: Ui.Muted));
 
-        props.Children.Add(Ui.Label("Evaluation library: blocks evaluate the signals recorded since the last Load scenario (phase time). " +
+        props.Children.Add(Ui.Label("Evaluation library: blocks evaluate the signals recorded since the last Load scenario (phase time), or since the current innermost loop iteration starts (iteration time). " +
             "Window = Time … Time 2 (0 = until now); add a Wait first. Band: Value … Value 2. Reference: Text = linear: 0=100; 30=100, step: …, " +
             "or variable: Group/Name; Tolerance abs, Value 2 rel. %. Rise time / settling: final Value (settling band = Tolerance), Limit = max time. " +
             "Event: after Variable Operator Value, Variable 2 Operator 2 Value 2 within Limit. Step: Text = step name; a step named Cleanup always runs.", 11, color: Ui.Muted));
@@ -886,6 +886,20 @@ public sealed class AutomationView : UserControl, ISelfCheck
         yield return resultSummary.Text;
         var failed = results.Values.Where(r => r.Verdict != Verdict.Passed).Select(r => r.Name).ToList();
         if (failed.Count > 0) throw new InvalidOperationException("Sequences not passing: " + string.Join(", ", failed));
+        var loopProbe = VirtualTestSuite.EvaluationLoopProbe(vm.Project.Scenarios.Single(s => s.Name == "Manual follow (default)").Name, 2);
+        loopProbe.Name = Unique("Loop evaluation self-check");
+        vm.Project.Sequences.Add(loopProbe);
+        Open(loopProbe);
+        try
+        {
+            RunCurrent();
+            var rows = results[loopProbe].Blocks.Where(r => r.Index == 4).ToArray();
+            if (!rows.Select(r => r.Verdict).SequenceEqual(new[] { Verdict.Passed, Verdict.Failed, Verdict.Failed })
+                || rows[2].Plot is not { WindowStart: > 4 })
+                throw new InvalidOperationException("Loop evaluation reused stale evidence.");
+            yield return "AUT-EVAL-LOOP: Result Browser shows Pass, Fail, Fail for successive iterations.";
+        }
+        finally { current = loopProbe; DeleteSequence(); }
         NewSequence();
         AddBlock(BlockKind.Check);
         kind.SelectedItem = BlockKind.Check; variable.Text = "Plant/EgoSpeed"; op.SelectedItem = ">"; value.Text = "500";

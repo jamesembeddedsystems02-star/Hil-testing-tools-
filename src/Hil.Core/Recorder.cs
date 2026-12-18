@@ -164,6 +164,14 @@ public sealed class Recorder
     /// <summary>Drops a running recording (used on platform reset).</summary>
     public void Discard() { IsRecording = false; IsArmed = false; time.Clear(); foreach (var c in columns) c.Clear(); }
 
+    // Used only by the untriggered Automation phase capture; do not rearm or resample triggers.
+    internal void RefreshInitialSample()
+    {
+        if (!IsRecording || Trigger is not null || StopTrigger is not null || time.Count != 1
+            || Math.Abs(clock() - time[0]) > 1e-9) return;
+        for (int i = 0; i < active.Length; i++) columns[i][0] = active[i].Read();
+    }
+
     internal void Capture(bool force = false)
     {
         if (!IsRecording) return;

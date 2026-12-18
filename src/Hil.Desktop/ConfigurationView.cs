@@ -32,8 +32,13 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
     readonly ListBox taskSummary = new();
     readonly TextBox timingEditor = new() { AcceptsReturn = true, MinHeight = 55, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     readonly ListBox timingResults = new();
+    readonly ComboBox rackChannel = new() { ItemsSource = FunctionBlock.Types.Where(t => t != "CAN").SelectMany(SignalChainProject.Resources).ToArray(), SelectedIndex = 0 };
+    readonly CheckBox supplyEnable = new() { Content = "Drive vehicle supply" }, supplyIgnition = new() { Content = "KL15 on", IsChecked = true },
+        supplyGround = new() { Content = "KL31 connected", IsChecked = true }, supplyCrank = new() { Content = "Crank dip" };
+    readonly TextBox supplyNominal = Ui.Field("13.5"), supplyCrankVoltage = Ui.Field("7");
+    readonly TextBlock supplyStatus = new() { TextWrapping = TextWrapping.Wrap };
     readonly TextBox rackVoltage = new() { Text = "2.5", Width = 65 };
-    readonly CheckBox rackOverride = new() { Content = "Drive AI1", IsChecked = true };
+    readonly CheckBox rackOverride = new() { Content = "Drive input", IsChecked = true };
     readonly ComboBox rackFault = new() { ItemsSource = Enum.GetValues<VirtualPinFault>(), SelectedIndex = 0 };
     readonly TextBlock rackStatus = new() { TextWrapping = TextWrapping.Wrap };
     readonly TextBlock timingStatus = new() { TextWrapping = TextWrapping.Wrap };
@@ -163,8 +168,9 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         fmuPanel.Children.Add(fmuPorts);
         bottom.Items.Add(new TabItem { Header = "FMU metadata", Content = fmuPanel });
         var rackPanel = new StackPanel();
-        rackPanel.Children.Add(new TextBlock { Text = "Virtual rack lab: build the default signal chain, drive AI1 (0–5 V), inject a fault and run the platform. DO1 observes the brake lamp. Software only.", TextWrapping = TextWrapping.Wrap });
-        rackPanel.Children.Add(Ui.Form(("AI1 voltage (V)", rackVoltage), ("Input override", rackOverride), ("AI1 fault", rackFault)));
+        rackPanel.Children.Add(new TextBlock { Text = "Virtual rack lab: build a signal chain, select a compiled scalar channel, stimulate input or inject a fault, and run the platform. Software only.", TextWrapping = TextWrapping.Wrap });
+        rackPanel.Children.Add(Ui.Form(("Channel", rackChannel), ("Stimulus (channel unit)", rackVoltage), ("Input override", rackOverride), ("Fault", rackFault)));
+        rackChannel.SelectionChanged += (_, _) => RefreshRackChannel();
         var rackButtons = new WrapPanel();
         rackButtons.Children.Add(Ui.Small("Apply virtual stimulus", ApplyRackStimulus));
         rackButtons.Children.Add(Ui.Small("Read rack", RefreshRackStatus));
@@ -172,6 +178,18 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         rackPanel.Children.Add(rackStatus);
         rackPanel.Children.Add(new TextBlock { Text = "All rack channels are available in Measurement via the IO/ variable prefix. Use a Display or Slider for values and fault controls; fault codes: 0 none, 1 open, 2 ground, 3 supply.", TextWrapping = TextWrapping.Wrap });
         bottom.Items.Add(new TabItem { Header = "Virtual rack lab", Content = new ScrollViewer { Content = rackPanel } });
+        var powerPanel = new StackPanel();
+        powerPanel.Children.Add(new TextBlock { Text = "Virtual low-voltage supply (software only). Enable to drive ECU observers via KL30 and KL15; open KL31 models supply loss. Crank is a held voltage dip. The supply is applied at the next 20 ms step.", TextWrapping = TextWrapping.Wrap });
+        powerPanel.Children.Add(Ui.Form(("Enable", supplyEnable), ("Nominal V", supplyNominal), ("Crank V", supplyCrankVoltage),
+            ("Ignition", supplyIgnition), ("Ground return", supplyGround), ("Runtime crank", supplyCrank)));
+        var powerButtons = new WrapPanel();
+        powerButtons.Children.Add(Ui.Small("Save application defaults", SavePowerDefaults));
+        powerButtons.Children.Add(Ui.Small("Load defaults into editor", LoadPowerDefaults));
+        powerButtons.Children.Add(Ui.Small("Apply runtime commands", ApplyPowerCommands));
+        powerButtons.Children.Add(Ui.Small("Read supply", RefreshPowerStatus));
+        powerPanel.Children.Add(powerButtons);
+        powerPanel.Children.Add(supplyStatus);
+        bottom.Items.Add(new TabItem { Header = "Virtual power supply", Content = new ScrollViewer { Content = powerPanel } });
 
         var diagramScroll = new ScrollViewer { Content = diagram, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var centre = Ui.Rows(Ui.Pane("Signal chain — global working view", diagramScroll, summary), Ui.Pane("Function blocks (model–function mapping, hardware resources)", functions), 230);
@@ -630,20 +648,40 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         timingResults.ItemsSource = run.Tasks.Select(t => $"{t.Name}: {t.Jobs} jobs; {t.DeadlineMisses} misses; delay {t.MaxStartDelayUs} µs; response {t.MaxResponseUs} µs; period deviation {t.MaxPeriodDeviationUs} µs").ToArray();
     }
 
+    string RackPath => "IO/" + ((rackChannel.SelectedItem as string ?? "AI 1").Replace(" ", ""));
+    void RefreshRackChannel()
+    {
+        if (vm is null) return;
+        var v = vm.Bench.Variables;
+        string path = RackPath;
+        bool input = v.TryGet(path + "/Stimulus", out var stimulus);
+        rackVoltage.IsEnabled = rackOverride.IsEnabled = input;
+        if (input)
+        {
+            rackVoltage.Text = Ui.Num(stimulus.Read(), "G6");
+            rackOverride.IsChecked = v.Read(path + "/Override") == 1;
+        }
+        rackFault.SelectedItem = (VirtualPinFault)(int)v.Read(path + "/Fault");
+        RefreshRackStatus();
+    }
     void ApplyRackStimulus()
     {
         if (vm is null) return;
-        if (!vm.IsApplicationCurrent)
-            throw new InvalidOperationException("Build and load the application before using the rack.");
-        if (!double.TryParse(rackVoltage.Text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double voltage) ||
-            !double.IsFinite(voltage) || voltage < 0 || voltage > 5)
-            throw new ArgumentException("AI1 requires a voltage between 0 and 5 V.");
+        vm.RequireNoLiveAutomation();
+        if (!vm.IsApplicationCurrent) throw new InvalidOperationException("Build and load the application before using the rack.");
         var v = vm.Bench.Variables;
-        if (v.Read("IO/AI1/Connected") == 0) throw new InvalidOperationException("AI1 is not connected in the loaded application.");
-        v.Write("IO/AI1/Stimulus", voltage);
-        v.Write("IO/AI1/Override", rackOverride.IsChecked == true ? 1 : 0);
-        v.Write("IO/AI1/Fault", (int)(rackFault.SelectedItem is VirtualPinFault fault ? fault : VirtualPinFault.None));
-        vm.Log("Virtual AI1 stimulus staged; applied on next 20 ms step.");
+        string path = RackPath;
+        if (v.Read(path + "/Connected") == 0) throw new InvalidOperationException("Selected channel is not connected in the loaded application.");
+        if (v.TryGet(path + "/Stimulus", out var stimulus))
+        {
+            if (!double.TryParse(rackVoltage.Text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double value) ||
+                !double.IsFinite(value) || value < stimulus.Min || value > stimulus.Max)
+                throw new ArgumentException($"Stimulus requires {stimulus.Min}..{stimulus.Max} {stimulus.Unit}.");
+            v.Write(path + "/Stimulus", value);
+            v.Write(path + "/Override", rackOverride.IsChecked == true ? 1 : 0);
+        }
+        v.Write(path + "/Fault", (int)(rackFault.SelectedItem is VirtualPinFault fault ? fault : VirtualPinFault.None));
+        vm.Log($"Virtual rack {path}: commands staged for next 20 ms step.");
         RefreshRackStatus();
     }
 
@@ -651,11 +689,62 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
     {
         if (vm is null) return;
         var v = vm.Bench.Variables;
-        rackStatus.Text = FormattableString.Invariant($"t={vm.Bench.Time:F2} s · AI1 connected={v.Read("IO/AI1/Connected"):F0}, effective={v.Read("IO/AI1/Value"):F2} V · ACC set speed={v.Read("ACC/SetSpeed"):F1} km/h · DO1={v.Read("IO/DO1/Value"):F0}");
+        string p = RackPath;
+        rackStatus.Text = FormattableString.Invariant($"t={vm.Bench.Time:F2} s · {p} connected={v.Read(p + "/Connected"):F0}, effective={v.Read(p + "/Value"):F2} {v[p + "/Value"].Unit} · ACC set speed={v.Read("ACC/SetSpeed"):F1} km/h · DO1={v.Read("IO/DO1/Value"):F0}");
+    }
+
+    VirtualPowerConfiguration ReadPowerEditor()
+    {
+        double Parse(TextBox field) => double.TryParse(field.Text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double value)
+            ? value : throw new ArgumentException("Enter a numeric voltage using a decimal point.");
+        var config = new VirtualPowerConfiguration { Enabled = supplyEnable.IsChecked == true, NominalVoltage = Parse(supplyNominal),
+            CrankVoltage = Parse(supplyCrankVoltage), Ignition = supplyIgnition.IsChecked == true, GroundConnected = supplyGround.IsChecked == true };
+        config.Validate();
+        return config;
+    }
+
+    void LoadPowerDefaults()
+    {
+        if (vm is null) return;
+        var config = Chain.PowerSupply;
+        supplyEnable.IsChecked = config.Enabled; supplyNominal.Text = Ui.Num(config.NominalVoltage, "G6");
+        supplyCrankVoltage.Text = Ui.Num(config.CrankVoltage, "G6"); supplyIgnition.IsChecked = config.Ignition;
+        supplyGround.IsChecked = config.GroundConnected; supplyCrank.IsChecked = false;
+        RefreshPowerStatus();
+    }
+
+    void SavePowerDefaults()
+    {
+        EnsureEdit();
+        Chain.PowerSupply = ReadPowerEditor();
+        Validate();
+        vm!.Log("Virtual power defaults saved to application; build/load to activate them on reset.");
+    }
+
+    void ApplyPowerCommands()
+    {
+        if (vm is null) return;
+        vm.RequireNoLiveAutomation();
+        if (!vm.IsApplicationCurrent) throw new InvalidOperationException("Build and load the current application first.");
+        var p = ReadPowerEditor();
+        var v = vm.Bench.Variables;
+        v.Write("Power/NominalVoltage", p.NominalVoltage); v.Write("Power/CrankVoltage", p.CrankVoltage);
+        v.Write("Power/Ignition", p.Ignition ? 1 : 0); v.Write("Power/GroundConnected", p.GroundConnected ? 1 : 0);
+        v.Write("Power/Crank", supplyCrank.IsChecked == true ? 1 : 0); v.Write("Power/Enable", p.Enabled ? 1 : 0);
+        vm.Log("Virtual power commands staged for next step.");
+        RefreshPowerStatus();
+    }
+
+    void RefreshPowerStatus()
+    {
+        if (vm is null) return;
+        var v = vm.Bench.Variables;
+        supplyStatus.Text = FormattableString.Invariant($"t={vm.Bench.Time:F2} s · source active={v.Read("Power/Active"):F0} · KL30={v.Read("Power/KL30"):F2} V · KL15={v.Read("Power/KL15"):F2} V · ECU supply={v.Read("Vehicle/Input/SupplyVoltage"):F2} V · BMS online={v.Read("ECU/BMS/Online"):F0} · under/over status={v.Read("Diagnostics/Supply/UnderVoltageStatus"):F0}/{v.Read("Diagnostics/Supply/OverVoltageStatus"):F0}");
     }
 
     void LoadTaskEditor()
     {
+        LoadPowerDefaults();
         taskEditor.Text = string.Join(Environment.NewLine, Chain.ObserverTasks.Select(task =>
             FormattableString.Invariant($"{task.Name}, {task.PeriodMs}, {task.OffsetMs}, {task.MonitorVariable}, {task.Priority}")));
         RefreshTaskSummary();
@@ -805,7 +894,26 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         if (vm.Bench.Variables.Read("ACC/SetSpeed") != 108)
             throw new InvalidOperationException("Virtual rack did not recover.");
         vm.Bench.Reset();
-        yield return "Virtual rack lab: analog stimulus, open circuit, recovery and reset verified.";
+        rackChannel.SelectedItem = "DO 1";
+        rackFault.SelectedItem = VirtualPinFault.ShortToSupply;
+        ApplyRackStimulus(); vm.Bench.Step();
+        if (vm.Bench.Variables.Read("IO/DO1/Value") != 1) throw new InvalidOperationException("RACK-GENERAL: DO1 fault not applied.");
+        rackFault.SelectedItem = VirtualPinFault.None;
+        ApplyRackStimulus(); vm.Bench.Step(); rackChannel.SelectedItem = "AI 1";
+        vm.Bench.Reset();
+        yield return "Virtual rack lab: analog stimulus, output fault selection, recovery and reset verified.";
+        supplyEnable.IsChecked = true; supplyNominal.Text = "13.5"; supplyCrankVoltage.Text = "7";
+        supplyGround.IsChecked = true; supplyIgnition.IsChecked = true;
+        supplyCrank.IsChecked = true; ApplyPowerCommands(); vm.Bench.Run(.1); RefreshPowerStatus();
+        if (vm.Bench.Variables.Read("Diagnostics/Supply/UnderVoltageStatus") != 9 || !supplyStatus.Text.Contains("KL30=7.00") ||
+            vm.Bench.Variables.Read("ECU/BMS/Online") != 0)
+            throw new InvalidOperationException("POWER-UI: crank command did not affect ECU observer and diagnostic.");
+        supplyCrank.IsChecked = false; ApplyPowerCommands(); vm.Bench.Step();
+        if (vm.Bench.Variables.Read("ECU/BMS/Online") != 1 || vm.Bench.Variables.Read("Diagnostics/Supply/UnderVoltageStatus") != 8)
+            throw new InvalidOperationException("POWER-UI: recovery did not reach ECU observer and diagnostic.");
+        supplyEnable.IsChecked = false; ApplyPowerCommands(); vm.Bench.Step(); vm.Bench.Reset();
+        LoadPowerDefaults();
+        yield return "POWER-UI: real power editor commands, crank dip, synthetic DTC qualification and recovery verified.";
         string fmuFixture = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"hil-smoke-{Guid.NewGuid():N}.fmu");
         try
         {

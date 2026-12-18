@@ -187,6 +187,8 @@ public sealed class HilProject
         foreach (var app in Applications)
         {
             _ = new VirtualTaskSchedule(app.ObserverTasks);
+            if (app.PowerSupply is null) throw new InvalidDataException("Configuration has missing power settings.");
+            try { app.PowerSupply.Validate(); } catch (ArgumentException ex) { throw new InvalidDataException(ex.Message, ex); }
             if (app.Devices == null || app.Functions == null || app.Ports == null || app.InstalledBoards == null ||
                 app.Devices.Any(d => d == null || d.Pins == null || d.Pins.Any(string.IsNullOrWhiteSpace)) ||
                 app.Functions.Any(f => f == null) || app.Ports.Any(p => p == null))

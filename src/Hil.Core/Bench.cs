@@ -41,6 +41,7 @@ public sealed class Bench
             .Select(f => inputPorts[f.ModelPort].Variable)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         IoRack.Compile(compiled, Variables);
+        PowerSupply.Configure(compiled.PowerSupply);
         simulatedInputs = compiled.Functions.Where(f => f.SimulatedIo && f.Direction == "In")
             .Select(f => (inputPorts[f.ModelPort].Variable, f.InitialModelValue)).ToArray();
         simulatedRadarInput = simulatedInputs.Any(p => p.Path.Equals(RadarValidityInput, StringComparison.OrdinalIgnoreCase));
@@ -56,7 +57,7 @@ public sealed class Bench
     }
 
     /// <summary>Project changes invalidate the old loaded application.</summary>
-    public void UnloadApplication() { applicationCanInputs = null; applicationCanOutputs = null; simulatedInputs = []; simulatedRadarInput = false; IoRack.Unload(); }
+    public void UnloadApplication() { applicationCanInputs = null; applicationCanOutputs = null; simulatedInputs = []; simulatedRadarInput = false; IoRack.Unload(); PowerSupply.Release(Variables); PowerSupply.Configure(new()); PowerSupply.Reset(); }
     public void LoadObserverTasks(VirtualTaskSchedule schedule)
     {
         ObserverTasks = schedule ?? throw new ArgumentNullException(nameof(schedule));
@@ -67,6 +68,7 @@ public sealed class Bench
     public Simulation Model { get; } = new();
     public VehicleEcuSimulation VehicleEcus { get; } = new();
     public VirtualIoRack IoRack { get; } = new();
+    public VirtualPowerSupply PowerSupply { get; } = new();
     public VariableRegistry Variables { get; }
     public VirtualCanBus Bus { get; } = new();
     public Recorder Recorder { get; }
@@ -143,7 +145,13 @@ public sealed class Bench
         }
         if (simulatedRadarInput) Model.RadarValid = simulatedRadarCommand && SensorValid;
         IoRack.Reset();
+        PowerSupply.Reset();
+        ApplyPowerSupply();
+        if (PowerSupply.Active) VehicleEcus.Advance(Model.Current, Model.EgoTravel, 0);
     }
+
+    void ApplyPowerSupply() => PowerSupply.Apply(Variables, (kind, path, value) =>
+        Events.Append((long)Math.Round(Time / Simulation.StepSeconds), Time, "VirtualPowerSupply", kind, path, value));
 
     public Sample Step()
     {
@@ -179,6 +187,7 @@ public sealed class Bench
         }
         else if (radarMessages.Count == 0) Model.RadarValid = SensorValid;
         IoRack.ApplyInputs();
+        ApplyPowerSupply(); // selected supply takes precedence over direct/routed supply and ignition inputs
         // Sample-and-hold observer releases for [t, t + 20 ms) read the start-of-step state.
         ObserverTasks.AdvancePlantStep(Variables);
         var sample = Model.Step();
@@ -271,6 +280,7 @@ public sealed class Bench
         r.Add(new Variable("Diagnostics/Supply/UnderVoltageStatus", "-", VariableKind.Measurement, 0, 9, "Synthetic undervoltage DTC status mask", () => Diagnostics.UnderVoltageStatus));
         r.Add(new Variable("Diagnostics/Supply/OverVoltageStatus", "-", VariableKind.Measurement, 0, 9, "Synthetic overvoltage DTC status mask", () => Diagnostics.OverVoltageStatus));
         IoRack.Register(r);
+        PowerSupply.Register(r);
         return r;
     }
 

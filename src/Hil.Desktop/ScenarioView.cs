@@ -18,6 +18,8 @@ public sealed class ScenarioView : UserControl, ISelfCheck
     readonly ListBox list = new() { BorderThickness = new Thickness(0) };
     readonly TextBox name = Ui.Field(width: 260), description = new() { TextWrapping = TextWrapping.Wrap, AcceptsReturn = true, Height = 54 };
     readonly TextBox ego = Ui.Field(), lead = Ui.Field(), gap = Ui.Field(), setSpeed = Ui.Field(), duration = Ui.Field();
+    readonly CheckBox useDynamics = new() { Content = "Grip-limited vehicle plant", VerticalAlignment = VerticalAlignment.Center };
+    readonly TextBox roadFriction = Ui.Field(), actuatorTime = Ui.Field();
     readonly CheckBox radarOk = new() { Content = "Radar sensor healthy at start", VerticalAlignment = VerticalAlignment.Center };
     readonly DataGrid segments = Ui.Table(readOnly: false), traffic = Ui.Table(readOnly: false), faults = Ui.Table(readOnly: false);
     readonly List<SegmentRow> segmentRows = new();
@@ -91,6 +93,11 @@ public sealed class ScenarioView : UserControl, ISelfCheck
         parameterSet.Children.Add(Ui.Label("Initial conditions (parameter set)", 12, true));
         parameterSet.Children.Add(Ui.Form(("Ego speed [km/h]", ego), ("Lead speed [km/h]", lead), ("Gap to lead [m]", gap),
             ("ACC set speed [km/h]", setSpeed), ("Duration [s]", duration), ("", radarOk)));
+        parameterSet.Children.Add(Ui.Label("Longitudinal dynamics (optional)", 12, true));
+        parameterSet.Children.Add(Ui.Form(("", useDynamics), ("Initial road grip [μ]", roadFriction), ("Actuator time constant [s]", actuatorTime)));
+        parameterSet.Children.Add(Ui.Label("With grip-limited plant enabled, RoadFriction and Brake inputs affect motion. Otherwise the original reference plant is used.", 11.5, color: Ui.Muted));
+        useDynamics.Checked += (_, _) => { roadFriction.IsEnabled = actuatorTime.IsEnabled = true; };
+        useDynamics.Unchecked += (_, _) => { roadFriction.IsEnabled = actuatorTime.IsEnabled = false; };
 
         var tabs = scenarioTabs;
         tabs.Items.Add(new TabItem { Header = "Parameter set", Content = new ScrollViewer { Content = parameterSet } });
@@ -220,6 +227,10 @@ public sealed class ScenarioView : UserControl, ISelfCheck
         ego.Text = Ui.Num(s.Initial.EgoSpeed * 3.6, "0.#"); lead.Text = Ui.Num(s.Initial.LeadSpeed * 3.6, "0.#");
         gap.Text = Ui.Num(s.Initial.Gap); setSpeed.Text = Ui.Num(s.Initial.SetSpeed * 3.6, "0.#"); duration.Text = Ui.Num(s.Duration);
         radarOk.IsChecked = s.Initial.RadarValid;
+        useDynamics.IsChecked = s.Dynamics is not null;
+        roadFriction.Text = Ui.Num(s.Dynamics?.InitialRoadFriction ?? 0.9, "G17");
+        actuatorTime.Text = Ui.Num(s.Dynamics?.ActuatorTimeConstant ?? 0.15, "G17");
+        roadFriction.IsEnabled = actuatorTime.IsEnabled = useDynamics.IsChecked == true;
         segmentRows.Clear(); segmentRows.AddRange(s.LeadProfile.Select(x => new SegmentRow
         {
             Start = x.Start, TargetKph = x.TargetKph, Accel = x.Accel,
@@ -244,6 +255,7 @@ public sealed class ScenarioView : UserControl, ISelfCheck
         var s = new ScenarioDefinition
         {
             Name = name.Text.Trim(), Description = description.Text.Trim(), Duration = Read(duration, "Duration"),
+            Dynamics = useDynamics.IsChecked == true ? new VehicleDynamicsSettings(Read(roadFriction, "Road grip"), Read(actuatorTime, "Actuator time constant")) : null,
             Initial = new VirtualBenchConfig(Read(ego, "Ego speed") / 3.6, Read(lead, "Lead speed") / 3.6, Read(gap, "Gap"), Read(setSpeed, "Set speed") / 3.6, radarOk.IsChecked == true),
             LeadProfile = segmentRows.Select(r => new SpeedSegment(r.Start, r.TargetKph, r.Accel)
                 { StartWhenGapAtMost = ReadThreshold(r.GapThreshold) }).ToList(),
@@ -446,6 +458,20 @@ public sealed class ScenarioView : UserControl, ISelfCheck
             throw new InvalidOperationException("The virtual sweep changed the active project or bench.");
         yield return "Scenario sweep button: three labeled reference-bench results; active project and bench unchanged.";
         scenarioTabs.SelectedItem = priorTab;
+        // Exercise real controls and round-trip the new model selection through Download.
+        list.SelectedItem = "Grip lab - low grip";
+        if (useDynamics.IsChecked != true || FromEditor().Dynamics != new VehicleDynamicsSettings(0.2, 0.15))
+            throw new InvalidOperationException("Grip lab parameters were not retained by the scenario editor.");
+        roadFriction.Text = "0";
+        if (Apply(false)) throw new InvalidOperationException("Invalid grip accepted.");
+        ShowSelected();
+        Download();
+        if (!vm.Bench.Model.UsesVehicleDynamics || vm.Bench.Variables.Read("Vehicle/Input/RoadFriction") != 0.2)
+            throw new InvalidOperationException("Grip-limited scenario did not reach the platform.");
+        vm.Bench.Run(1);
+        if (Math.Abs(vm.Bench.Model.Current.Accel) > 0.2 * VehicleDynamicsSettings.Gravity + 1e-9)
+            throw new InvalidOperationException("Applied acceleration exceeded low grip.");
+        yield return "SIM-GRIP-UI: grip parameters retained, invalid grip rejected, download and physical bound verified.";
         list.SelectedItem = "Manual follow (default)";
         Download();
         vm.RefreshAll();

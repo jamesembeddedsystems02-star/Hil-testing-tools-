@@ -4,6 +4,8 @@ public sealed record Sample(double Time, double EgoSpeed, double LeadSpeed, doub
 {
     /// <summary>Latched once the ego touches the lead vehicle or an in-path traffic object.</summary>
     public bool Collision { get; init; }
+    /// <summary>ACC/AEB command before actuator lag, grip and driver braking.</summary>
+    public double AccelRequest { get; init; }
     /// <summary>Distance (m) to the object the controller is tracking.</summary>
     public double TargetDistance { get; init; }
     /// <summary>Longitudinal speed (m/s) of the tracked object.</summary>
@@ -20,6 +22,9 @@ public sealed class Simulation
 
     ModelParameters parameters = ModelParameters.Reference;
     long stepCount;
+    VehicleDynamicsSettings? dynamics;
+    double actuatorAcceleration;
+    public bool UsesVehicleDynamics => dynamics is not null;
 
     public double SetSpeed { get; set; } = 22.22;
     public double LeadSpeed { get; set; } = 13.89;
@@ -36,11 +41,15 @@ public sealed class Simulation
     public Sample Current { get; private set; } = Initial(new VirtualBenchConfig());
 
     public void Reset() => Reset(new VirtualBenchConfig());
-    public void Reset(VirtualBenchConfig config)
+    public void Reset(VirtualBenchConfig config, VehicleDynamicsSettings? settings = null)
     {
-        config.Validate(); EgoTravel = 0; stepCount = 0; ImpactSpeed = 0; CollisionWith = "";
+        config.Validate(); settings?.Validate();
+        dynamics = settings; actuatorAcceleration = 0;
+        EgoTravel = 0; stepCount = 0; ImpactSpeed = 0; CollisionWith = "";
         SetSpeed = config.SetSpeed; LeadSpeed = config.LeadSpeed; RadarValid = config.RadarValid;
         Current = Initial(config);
+        var initialTarget = FindTarget(0, config.Gap);
+        Current = Current with { TargetDistance = initialTarget.Distance, TargetSpeed = initialTarget.Speed, Target = initialTarget.Name };
         if (Current.Collision)
         {
             CollisionWith = "Lead vehicle";
@@ -71,13 +80,17 @@ public sealed class Simulation
         foreach (var obj in Traffic)
         {
             var (d, lateral) = obj.StateAt(time, EgoTravel);
-            if (obj.InPath(lateral) && d > -obj.Length && d < distance) { distance = Math.Max(0, d); speed = obj.Speed; name = obj.Name; }
+            if (obj.InPath(lateral) && d >= 0 && d < distance) { distance = Math.Max(0, d); speed = obj.Speed; name = obj.Name; }
         }
         return (distance, speed, name, distance <= parameters.SensorRange);
     }
 
-    public Sample Step()
+    public Sample Step(double? roadFriction = null, double driverBrakePercent = 0)
     {
+        double friction = roadFriction ?? dynamics?.InitialRoadFriction ?? 0.9;
+        if (!double.IsFinite(friction) || friction < 0.05 || friction > 1 ||
+            !double.IsFinite(driverBrakePercent) || driverBrakePercent < 0 || driverBrakePercent > 100)
+            throw new ArgumentOutOfRangeException(nameof(roadFriction), "Grip must be 0.05–1 and brake pedal 0–100%.");
         var s = Current;
         var p = parameters;
         double t = s.Time;
@@ -97,8 +110,28 @@ public sealed class Simulation
             if (target.Found && relative > 0 && target.Distance / relative < p.AebTtc * p.AebTtcFactorAt(s.EgoSpeed * 3.6, relative)) { a = p.AebDecel; mode = ModeAeb; }
         }
 
+        double request = a;
+        if (dynamics is not null)
+        {
+            // A simplified net-acceleration actuator, limited by available longitudinal tyre grip.
+            // The brake pedal takes priority over positive ACC demand; no driver accelerator override.
+            double grip = friction * VehicleDynamicsSettings.Gravity;
+            double brakeDemand = -VehicleDynamicsSettings.Gravity * driverBrakePercent / 100;
+            double demand = driverBrakePercent > 0 ? Math.Min(request, brakeDemand) : request;
+            double bounded = Math.Clamp(demand, -grip, grip);
+            double alpha = 1 - Math.Exp(-StepSeconds / dynamics.ActuatorTimeConstant);
+            actuatorAcceleration = Math.Clamp(actuatorAcceleration + alpha * (bounded - actuatorAcceleration), -grip, grip);
+            a = actuatorAcceleration;
+        }
+
         double v = Math.Max(0, s.EgoSpeed + a * StepSeconds);
         double meanSpeed = (s.EgoSpeed + v) * 0.5;
+        // Integrate to the exact stop inside a step; no reverse movement or phantom deceleration while held.
+        if (a < 0 && v == 0)
+        {
+            meanSpeed = s.EgoSpeed * Math.Min(StepSeconds, -s.EgoSpeed / a) / (2 * StepSeconds);
+            a = -s.EgoSpeed / StepSeconds;
+        }
         double previousTravel = EgoTravel;
         EgoTravel += meanSpeed * StepSeconds;
         double rawGap = s.Gap + (LeadSpeed - meanSpeed) * StepSeconds;
@@ -106,9 +139,9 @@ public sealed class Simulation
         double time = ++stepCount * StepSeconds;
 
         // Contact detection: primary lead, or overlapping traffic at the ego front-bumper reference.
-        // The simplified model uses the participant's longitudinal length, not a full ego body.
+        // Swept rectangular overlap includes the full nominal ego length and participant length.
         bool collision = false;
-        if (rawGap <= 0 && s.Gap > 0) { collision = true; CollisionWith = "Lead vehicle"; ImpactSpeed = meanSpeed - LeadSpeed; }
+        if (rawGap <= 0 && s.Gap > 0) { collision = true; CollisionWith = "Lead vehicle"; ImpactSpeed = Math.Max(0, meanSpeed - LeadSpeed); }
         foreach (var obj in Traffic)
         {
             if (collision) break;
@@ -120,7 +153,7 @@ public sealed class Simulation
         if (collision) { mode = ModeCollision; a = 0; }
         var next = FindTarget(time, gap);
         return Current = new(time, v, LeadSpeed, gap, a, RadarValid, mode)
-        { Collision = collision, TargetDistance = next.Distance, TargetSpeed = next.Speed, Target = next.Name };
+        { Collision = collision, AccelRequest = request, TargetDistance = next.Distance, TargetSpeed = next.Speed, Target = next.Name };
     }
 
     // Intersect the two swept overlap intervals on the same 20 ms tick; merely
@@ -139,7 +172,7 @@ public sealed class Simulation
             return enter <= exit;
         }
         double width = TrafficObject.EgoHalfWidth + obj.HalfWidth;
-        return Clip(before.Distance, after.Distance, -obj.Length, 0) &&
+        return Clip(before.Distance, after.Distance, -TrafficObject.EgoLength - obj.Length, 0) &&
             Clip(before.Lateral, after.Lateral, -width, width);
     }
 
@@ -152,7 +185,7 @@ public sealed class Simulation
         EgoTravel += meanSpeed * StepSeconds;
         double gap = Math.Max(0, s.Gap + (LeadSpeed - meanSpeed) * StepSeconds);
         double time = ++stepCount * StepSeconds;
-        return Current = s with { Time = time, EgoSpeed = v, LeadSpeed = LeadSpeed, Gap = gap, Accel = 0, RadarValid = RadarValid };
+        return Current = s with { Time = time, EgoSpeed = v, LeadSpeed = LeadSpeed, Gap = gap, Accel = 0, AccelRequest = 0, RadarValid = RadarValid };
     }
 }
 

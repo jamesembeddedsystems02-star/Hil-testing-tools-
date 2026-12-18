@@ -247,5 +247,13 @@ internal static class RegressionBaseline
         "AUT-AEB-TRIGGER-40",
         "AUT-AEB-TRIGGER-50",
         "AUT-AEB-TRIGGER-NEGATIVE",
+        "SIM-GRIP-001",
+        "SIM-GRIP-002",
+        "SIM-GRIP-003",
+        "SIM-GRIP-004",
+        "SIM-GRIP-005",
+        "SIM-FOOTPRINT-001",
+        "SIM-RADAR-001",
+        "SIM-ALL-SCENARIOS",
     ];
 }

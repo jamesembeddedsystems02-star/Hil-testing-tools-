@@ -126,7 +126,7 @@ public sealed class Bench
         var calibration = Model.Parameters;
         Model.Traffic.Clear();
         Model.Traffic.AddRange(Scenario.Traffic);
-        Model.Reset(Scenario.Initial);
+        Model.Reset(Scenario.Initial, Scenario.Dynamics);
         Model.Parameters = calibration;
         VehicleEcus.Reset();
         VehicleEcus.Advance(Model.Current, Model.EgoTravel, 0);
@@ -137,6 +137,7 @@ public sealed class Bench
         ObserverTasks.Reset();
         Bus.Reset();
         Events.Reset();
+        if (Scenario.Dynamics is { } dynamics) Variables.Write("Vehicle/Input/RoadFriction", dynamics.InitialRoadFriction);
         Diagnostics.Reset();
         foreach (var input in simulatedInputs)
         {
@@ -190,7 +191,7 @@ public sealed class Bench
         ApplyPowerSupply(); // selected supply takes precedence over direct/routed supply and ignition inputs
         // Sample-and-hold observer releases for [t, t + 20 ms) read the start-of-step state.
         ObserverTasks.AdvancePlantStep(Variables);
-        var sample = Model.Step();
+        var sample = Model.Step(Variables.Read("Vehicle/Input/RoadFriction"), Variables.Read("Vehicle/Input/Brake"));
         VehicleEcus.Advance(sample, Model.EgoTravel, Simulation.StepSeconds);
         IoRack.SampleOutputs();
         Diagnostics.Observe(sample, Variables.Read("Vehicle/Input/SupplyVoltage"));
@@ -222,7 +223,7 @@ public sealed class Bench
     {
         var s = Model.Current;
         double closing = s.EgoSpeed - s.TargetSpeed;
-        return closing > 1e-6 ? Math.Min(99, s.TargetDistance / closing) : 99;
+        return closing > 1e-6 && s.TargetDistance <= Model.Parameters.SensorRange ? Math.Min(99, s.TargetDistance / closing) : 99;
     }
 
     VariableRegistry BuildVariables()
@@ -248,7 +249,9 @@ public sealed class Bench
         r.Add(new Variable("Sensor/Radar/ObjRelSpeed", "m/s", VariableKind.Measurement, -327, 327, "Closing speed to tracked object (positive = approaching)",
             () => Model.Current.EgoSpeed - Model.Current.TargetSpeed));
         r.Add(new Variable("Sensor/Radar/ObjValid", "-", VariableKind.Measurement, 0, 1, "Radar reports valid data", () => SensorValid ? 1 : 0));
-        r.Add(new Variable("Sensor/Radar/TTC", "s", VariableKind.Measurement, 0, 99, "Time to collision with tracked object (99 = not closing)", TimeToCollision));
+        r.Add(new Variable("Sensor/Radar/TargetDetected", "-", VariableKind.Measurement, 0, 1, "Healthy radar has a geometrically in-range forward target (not a perception model)",
+            () => SensorValid && Model.Current.TargetDistance <= Model.Parameters.SensorRange ? 1 : 0));
+        r.Add(new Variable("Sensor/Radar/TTC", "s", VariableKind.Measurement, 0, 99, "Time to collision with tracked object (99 = not closing or out of range)", TimeToCollision));
         r.Add(new Variable(RadarValidityInput, "-", VariableKind.Input, 0, 1, "Radar validity received through the mapped CAN signal",
             () => Model.RadarValid ? 1 : 0, v =>
             {
@@ -262,7 +265,7 @@ public sealed class Bench
         r.Add(new Variable("ACC/SetSpeed", "km/h", VariableKind.Input, 0, 216, "Driver set speed", () => Model.SetSpeed * 3.6, v => Model.SetSpeed = v / 3.6));
         r.Add(new Variable("ACC/Mode", "-", VariableKind.Measurement, 0, 4, "0 Ready, 1 ACC, 2 AEB, 3 Radar unavailable, 4 Collision",
             () => VariableRegistry.ModeCode(Model.Current.Mode)));
-        r.Add(new Variable("ACC/AccelRequest", "m/s²", VariableKind.Measurement, -12, 5, "Controller acceleration request", () => Model.Current.Accel));
+        r.Add(new Variable("ACC/AccelRequest", "m/s²", VariableKind.Measurement, -12, 5, "Controller acceleration request before grip and actuator limits", () => Model.Current.AccelRequest));
         r.Add(new Variable("ACC/AebActive", "-", VariableKind.Measurement, 0, 1, "AEB braking active", () => Model.Current.Mode == Simulation.ModeAeb ? 1 : 0));
         P("TimeGap", "s", 0.5, 5, "ACC desired time gap", p => p.TimeGap, (p, v) => p with { TimeGap = v });
         P("StandstillGap", "m", 0.5, 20, "ACC gap at standstill", p => p.StandstillGap, (p, v) => p with { StandstillGap = v });

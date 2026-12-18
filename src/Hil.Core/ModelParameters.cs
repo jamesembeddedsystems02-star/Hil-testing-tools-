@@ -147,6 +147,7 @@ public sealed record TrafficObject(string Name, string Kind, double Distance, do
     double LateralSpeed = 0, double Start = 0, double Duration = 0)
 {
     public const double EgoHalfWidth = 0.95;
+    public const double EgoLength = 4.4; // nominal rectangular passenger car footprint
     public double Length => Kind == "Pedestrian" ? 0.5 : 4.4;
     public double HalfWidth => Kind == "Pedestrian" ? 0.3 : 0.95;
 

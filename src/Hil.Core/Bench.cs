@@ -129,7 +129,6 @@ public sealed class Bench
         Model.Reset(Scenario.Initial, Scenario.Dynamics);
         Model.Parameters = calibration;
         VehicleEcus.Reset();
-        if (Scenario.Dynamics is { } dynamics) Variables.Write("Vehicle/Input/RoadFriction", dynamics.InitialRoadFriction);
         VehicleEcus.Advance(Model.Current, Model.EgoTravel, 0);
         releasedLeadConditions.Clear();
         RadarSensorOk = Scenario.Initial.RadarValid;
@@ -138,6 +137,7 @@ public sealed class Bench
         ObserverTasks.Reset();
         Bus.Reset();
         Events.Reset();
+        if (Scenario.Dynamics is { } dynamics) Variables.Write("Vehicle/Input/RoadFriction", dynamics.InitialRoadFriction);
         Diagnostics.Reset();
         foreach (var input in simulatedInputs)
         {

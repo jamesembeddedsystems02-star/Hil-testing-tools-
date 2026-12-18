@@ -84,7 +84,8 @@ public sealed class AutomationView : UserControl, ISelfCheck
                 Ui.Group("Templates",
                     Ui.Command("New from template", Glyph.New, () => NewFromTemplate(0), "Setup / Stimulus / Evaluation / Cleanup test (Cleanup always runs)"),
                     Ui.Command("Evaluation example", Glyph.New, () => NewFromTemplate(1), "Lead vehicle brakes: band, reference, event delay, rise time and settling"),
-                    Ui.Command("AEB regression example", Glyph.New, NewAebReferenceRegression, "Create 20/40/50 km/h stationary-target scenarios and 500 ms radar CAN loss; trace-based checks, not a UDS DTC test"))
+                    Ui.Command("AEB regression example", Glyph.New, NewAebReferenceRegression, "Create 20/40/50 km/h stationary-target scenarios and 500 ms radar CAN loss; trace-based checks, not a UDS DTC test"),
+                    Ui.Command("Controlled AEB lab", Glyph.New, () => NewControlledAebLab(), "Create three measured trigger-positive virtual exercises; synthetic lead-speed step, not physical braking or safety qualification"))
             }),
             ("Sequence", new[]
             {
@@ -804,6 +805,28 @@ public sealed class AutomationView : UserControl, ISelfCheck
         vm.Log($"Created {sequence.Name} and {scenarios.Count} ModelDesk scenarios. Run offline or build/load the application and run on platform. UDS DTC coverage is not included.");
     }
 
+    IReadOnlyList<TestSequence> NewControlledAebLab()
+    {
+        if (vm is null) return Array.Empty<TestSequence>();
+        vm.RequireNoLiveAutomation();
+        var created = new List<TestSequence>();
+        var names = new HashSet<string>(vm.Project.Scenarios.Select(s => s.Name), StringComparer.OrdinalIgnoreCase);
+        foreach (int speed in new[] { 20, 40, 50 })
+        {
+            var (sequence, scenario) = AebTriggerRegression.Create(speed);
+            string root = scenario.Name;
+            for (int i = 2; !names.Add(scenario.Name); i++) scenario.Name = $"{root} ({i})";
+            sequence.Name = Unique(sequence.Name);
+            sequence.Blocks[0].Text = scenario.Name;
+            vm.RegisterScenario(scenario);
+            vm.Project.Sequences.Add(sequence);
+            created.Add(sequence);
+        }
+        FillProject(created[0]); Open(created[0]);
+        vm.Log("Created three controlled virtual AEB lab sequences and scenarios. Build/load the application, select a sequence and Execute offline. Review measured TTC, AEB event and clearance; no physical safety qualification.");
+        return created;
+    }
+
     void NewFromTemplate(int index)
     {
         var template = TestTemplates.All[index];
@@ -1197,6 +1220,36 @@ public sealed class AutomationView : UserControl, ISelfCheck
         {
             current = aebFixture; DeleteSequence();
             vm.Project.Scenarios.RemoveAll(s => aebFixture.Blocks.Any(b => b.Kind == BlockKind.LoadScenario && b.Text == s.Name));
+        }
+        var controlled = NewControlledAebLab().Concat(NewControlledAebLab()).ToArray();
+        try
+        {
+            var scenarioNames = controlled.Select(c => c.Blocks[0].Text).ToArray();
+            if (controlled.Length != 6 || scenarioNames.Distinct(StringComparer.OrdinalIgnoreCase).Count() != 6
+                || controlled.Select(c => c.Name).Distinct().Count() != 6)
+                throw new InvalidOperationException("AUT-CONTROLLED-AEB-UI: repeated template creation did not preserve unique names.");
+            foreach (var fixture in controlled.Take(3))
+            {
+                Open(fixture);
+                RunOfflineBatch(false);
+                if (!results.TryGetValue(fixture, out var run) || !AebTriggerRegression.Complete(run))
+                    throw new InvalidOperationException($"AUT-CONTROLLED-AEB-UI: {fixture.Name} did not pass against the compiled application: {run?.Summary}");
+            }
+            var reloaded = HilProject.FromJson(vm.Project.CaptureLiveState(vm.Bench).ToJson());
+            if (controlled.Any(c => !reloaded.Sequences.Any(x => x.Name == c.Name && x.Blocks[0].Text == c.Blocks[0].Text)
+                || !reloaded.Scenarios.Any(x => x.Name == c.Blocks[0].Text)))
+                throw new InvalidOperationException("AUT-CONTROLLED-AEB-UI: project roundtrip lost scenario or sequence links.");
+            yield return "AUT-CONTROLLED-AEB-UI: three controlled AEB exercises executed against the compiled application; repeated creation and roundtrip verified.";
+        }
+        finally
+        {
+            foreach (var fixture in controlled)
+            {
+                results.Remove(fixture);
+                vm.Project.Sequences.Remove(fixture);
+                vm.Project.Scenarios.RemoveAll(s => s.Name == fixture.Blocks[0].Text);
+            }
+            Open(vm.Project.Sequences.FirstOrDefault()); FillProject(current);
         }
         var priorScenario = vm.Bench.Scenario.Clone();
         var measurement = vm.Bench.Recorder;

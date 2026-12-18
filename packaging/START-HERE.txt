@@ -5,3 +5,6 @@ No .NET SDK, Git or administrator installation is required on a supported Window
 Keep the executable and any accompanying files together.
 The application is unsigned; verify the source and download origin before running it.
 Virtual ADAS training only. No physical ECU connections, production testing or real-time guarantees.
+
+Start with docs/LEARNER_QUICKSTART.md (open in Notepad or a Markdown viewer).
+The full USER_GUIDE.md and practice labs are in docs/. results.csv is software regression evidence; safety-evidence.json reports separate virtual safety acceptance. NOT QUALIFIED for production safety use.

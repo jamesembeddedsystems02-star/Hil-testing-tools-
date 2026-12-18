@@ -4,6 +4,19 @@ namespace Hil.Core;
 public sealed record TestResult(string Id,string Name,bool Passed,string Evidence);
 public static partial class VirtualTestSuite
 {
+    public static TestSequence EvaluationLoopProbe(string scenario, double end) => new()
+    {
+        Name = "Loop evidence",
+        Blocks = {
+            new() { Kind = BlockKind.LoadScenario, Text = scenario },
+            new() { Kind = BlockKind.Write, Variable = "ACC/SetSpeed", Value = 30 },
+            new() { Kind = BlockKind.Loop, Value = 3 },
+            new() { Kind = BlockKind.Wait, Time = 2 },
+            new() { Kind = BlockKind.EvaluateBand, Variable = "ACC/SetSpeed", Value = 25, Value2 = 35, Time = .02, Time2 = end },
+            new() { Kind = BlockKind.Write, Variable = "ACC/SetSpeed", Value = 80 },
+            new() { Kind = BlockKind.EndLoop }
+        }
+    };
     public static IReadOnlyList<TestResult> Run()
     {
         var results=new List<TestResult>();
@@ -231,6 +244,37 @@ public static partial class VirtualTestSuite
             var block = new TestBlock { Kind=BlockKind.Waveform, Variable="ACC/SetSpeed", Time=.1, Text=null! };
             var problem = SequenceRunner.ValidateBlock(block, new Bench().Variables);
             return (problem?.Contains("waveform specification") == true, problem ?? "Unexpected acceptance");
+        });
+        Test("AUT-EVAL-LOOP", "Loop evaluations use their own iteration for explicit and until-now windows", () =>
+        {
+            var scenario = ScenarioLibrary.BuiltIn().Single(s => s.Name == "Manual follow (default)");
+            bool ok = true;
+            var evidence = new List<string>();
+            foreach (double end in new[] { 2.0, 0.0 })
+            {
+                var r = SequenceRunner.Run(EvaluationLoopProbe(scenario.Name, end));
+                var rows = r.Blocks.Where(b => b.Index == 4).ToArray();
+                ok &= rows.Select(b => b.Verdict).SequenceEqual(new[] { Verdict.Passed, Verdict.Failed, Verdict.Failed })
+                    && rows[2].Plot is { WindowStart: > 4, WindowEnd: > 5.99 }
+                    && rows[2].Evidence.Contains("Iteration-relative");
+                evidence.Add(string.Join("/", rows.Select(b => b.Verdict)));
+            }
+            return (ok, string.Join("; ", evidence));
+        });
+        Test("AUT-EVAL-ZERO", "Phase zero setup stimulus and window-start diagnostic", () =>
+        {
+            var s = new TestSequence { Blocks = {
+                new() { Kind = BlockKind.LoadScenario, Text = "Manual follow (default)" },
+                new() { Kind = BlockKind.Write, Variable = "ACC/SetSpeed", Value = 30 },
+                new() { Kind = BlockKind.Wait, Time = 2 },
+                new() { Kind = BlockKind.EvaluateBand, Variable = "ACC/SetSpeed", Value = 25, Value2 = 35, Time2 = 2 },
+                new() { Kind = BlockKind.EvaluateBand, Variable = "ACC/SetSpeed", Value = 25, Value2 = 35, Time = 3 }
+            } };
+            var r = SequenceRunner.Run(s);
+            var first = r.Blocks.Single(b => b.Index == 3);
+            var second = r.Blocks.Single(b => b.Index == 4);
+            return (first.Verdict == Verdict.Passed && second.Verdict == Verdict.Error && second.Evidence.Contains("window starts at 3.00"),
+                first.Evidence + "; " + second.Evidence);
         });
         Test("REVIEW-EVAL-QUALITY", "Evaluation cannot pass invalid calculated evidence and preserves genuine zero", () =>
         {

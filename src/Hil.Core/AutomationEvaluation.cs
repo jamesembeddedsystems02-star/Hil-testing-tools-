@@ -76,6 +76,13 @@ public sealed class EvaluationTrace
         Sample();
     }
 
+    // Before the first integration step, instantaneous setup writes define the phase's initial sample.
+    internal void RefreshInitialSample()
+    {
+        if (time.Count != 1 || Math.Abs(clock() - origin) > 1e-9) return;
+        for (int i = 0; i < variables.Length; i++) values[i][0] = variables[i].ReadForEvidence();
+    }
+
     public void Sample()
     {
         if (time.Count >= MaxSamples) { Truncated = true; return; }
@@ -204,18 +211,26 @@ public static class AutomationEvaluation
 
     /// <summary>Evaluates a recorded phase. Windows are phase-local; data after "now" is not yet recorded.</summary>
     public static BlockResult Evaluate(TestBlock b, int index, EvaluationTrace trace, IReadOnlyDictionary<string, string> aliases,
-        VariableRegistry registry, double benchTime)
+        VariableRegistry registry, double benchTime, double? iterationStart = null)
     {
         string d = b.Describe();
         int outsideInvalid = 0;
+        double offset = iterationStart ?? 0;
+        double now = trace.Now, t1 = offset + b.Time, t2 = b.Time2 > 0 ? offset + b.Time2 : now;
+        string scope = iterationStart.HasValue
+            ? $" Iteration-relative [{S(b.Time)}, {S(t2 - offset)}] s; phase window [{S(t1)}, {S(t2)}] s (origin {S(offset)} s)."
+            : "";
         BlockResult Result(Verdict v, string evidence, EvaluationPlot? plot = null) => new(index, d, v, benchTime,
-            evidence + (outsideInvalid > 0 ? $" {outsideInvalid} invalid sample(s) outside evaluated ranges (not used)." : "")) { Plot = plot };
+            evidence + scope + (outsideInvalid > 0 ? $" {outsideInvalid} invalid sample(s) outside evaluated ranges (not used)." : "")) { Plot = plot };
         string Resolve(string reference) => AutomationVariableAliases.Resolve(reference, aliases)
             ?? throw new InvalidOperationException($"Unmapped Automation alias '{reference}'.");
 
-        double now = trace.Now, t1 = b.Time, t2 = b.Time2 > 0 ? b.Time2 : now;
         if (trace.Truncated) return Result(Verdict.Error, "The evaluation recording exceeded 3600 s in this phase.");
-        if (t2 > now + 1e-9 || t1 > now + 1e-9)
+        if (t1 > now + 1e-9)
+            return Result(Verdict.Error, $"The evaluation window starts at {S(t1)} s, but this phase has recorded only {S(now)} s. Add a Wait or stimulus before the evaluation block.");
+        if (iterationStart.HasValue && now <= offset + 1e-9)
+            return Result(Verdict.Error, "No platform step recorded in this loop iteration; add a Wait or stimulus.");
+        if (t2 > now + 1e-9)
             return Result(Verdict.Error, $"The evaluation window ends at {S(t2)} s, but this phase has recorded only {S(now)} s. " +
                 "Add a Wait or stimulus before the evaluation block.");
         var T = trace.Time();
@@ -267,7 +282,7 @@ public static class AutomationEvaluation
             case BlockKind.EvaluateReference:
             {
                 var reference = ReferenceSignal.Parse(b.Text);
-                double[] R = reference.Variable is { } rv ? trace.Values(Resolve(rv)) : T.Select(reference.At).ToArray();
+                double[] R = reference.Variable is { } rv ? trace.Values(Resolve(rv)) : T.Select(t => reference.At(t - offset)).ToArray();
                 if (InvalidEvidence(reference.Variable ?? "reference", R, i0, i1) is { } invalidReference) return Result(Verdict.Error, invalidReference);
                 var upper = new double[i1 - i0 + 1];
                 var lower = new double[upper.Length];

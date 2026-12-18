@@ -126,7 +126,7 @@ Select a Time Plotter and configure its display acquisition properties. Leading 
 
 ## Learning Lab — AutomationDesk evaluation, test steps and reports (#80)
 
-**Evaluation library.** Automation ▸ Library Browser ▸ *Evaluation library (recorded signals)* adds blocks that evaluate the signals recorded since the last *Load scenario*, at the full 20 ms rate, in phase time. Record first (*Wait*), then evaluate; a window that is not yet recorded gives an Error that says so. *Time … Time 2* is the window (Time 2 = 0 means "until now").
+**Evaluation library.** Automation ▸ Library Browser ▸ *Evaluation library (recorded signals)* adds blocks that evaluate the signals recorded since the last *Load scenario*, at the full 20 ms rate. Outside loops, times are phase-relative; inside loops, they are relative to the current innermost iteration (a scenario download resets the origin). The report shades the corresponding phase-time window and records both time bases. A loop must record at least one platform step before evaluation. At phase time zero, instantaneous setup writes refresh the initial sample in both evaluation and ordinary phase capture; later iteration boundaries retain the sampled state from the preceding platform step. Use Time = 0.02 s to exclude that boundary if applying a new stimulus there. Record first (*Wait*), then evaluate; a window that is not yet recorded gives an Error that says so. *Time … Time 2* is the window (Time 2 = 0 means "until now").
 
 | Block | Passes when | Fields |
 |---|---|---|

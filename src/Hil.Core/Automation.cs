@@ -318,7 +318,7 @@ public static class SequenceRunner
                 trace.Restart();
             }
         }
-        var loops = new Stack<(int Start, int Remaining, int Iteration)>();
+        var loops = new Stack<(int Start, int Remaining, int Iteration, int Phase, double Origin)>();
         int pc = 0, executed = 0;
         string? step = null;
         bool inCleanup = false;
@@ -393,14 +393,14 @@ public static class SequenceRunner
                         int count = (int)block.Value;
                         results.Add(new(pc, block.Describe(), Verdict.Info, bench.Time, count == 0 ? "skipped" : $"{count} iteration(s)") { Phase = phases.Count + 1, Step = step });
                         if (count == 0) { pc = match[pc] + 1; continue; }
-                        loops.Push((pc, count, 1));
+                        loops.Push((pc, count, 1, phases.Count, trace?.Now ?? 0));
                         pc++;
                         continue;
                     }
                     case BlockKind.EndLoop:
                     {
-                        var (start, remaining, it) = loops.Pop();
-                        if (remaining > 1) { loops.Push((start, remaining - 1, it + 1)); pc = start + 1; }
+                        var (start, remaining, it, _, _) = loops.Pop();
+                        if (remaining > 1) { loops.Push((start, remaining - 1, it + 1, phases.Count, trace?.Now ?? 0)); pc = start + 1; }
                         else pc++;
                         continue;
                     }
@@ -429,7 +429,15 @@ public static class SequenceRunner
                 else
                 {
                     qualityEvidence.Clear(); omittedQualityEvents = 0;
-                    var r = await ExecuteAsync(bench, block, pc, aliases, StepAsync, trace);
+                    // The innermost iteration provides the window origin. A scenario download starts a fresh phase.
+                    double? iterationStart = loops.Count == 0 ? null :
+                        (loops.Peek().Phase == phases.Count ? loops.Peek().Origin : 0);
+                    var r = await ExecuteAsync(bench, block, pc, aliases, StepAsync, trace, iterationStart);
+                    if (block.Kind is BlockKind.Write or BlockKind.SetPinFault or BlockKind.Ramp or BlockKind.Waveform)
+                    {
+                        trace?.RefreshInitialSample();
+                        captureRecorder.RefreshInitialSample();
+                    }
                     if (qualityEvidence.Count > 0)
                         r = r with { Evidence = r.Evidence + " | " + string.Join(" | ", qualityEvidence) +
                             (omittedQualityEvents > 0 ? $" | {omittedQualityEvents} additional quality events omitted from block evidence." : "") };
@@ -641,10 +649,10 @@ public static class SequenceRunner
     }
 
     static async Task<BlockResult> ExecuteAsync(Bench bench, TestBlock b, int index, IReadOnlyDictionary<string, string> aliases, Func<Task> step,
-        EvaluationTrace? trace = null)
+        EvaluationTrace? trace = null, double? iterationStart = null)
     {
         if (b.IsEvaluation)
-            return AutomationEvaluation.Evaluate(b, index, trace ?? throw new InvalidOperationException("No evaluation recording."), aliases, bench.Variables, bench.Time);
+            return AutomationEvaluation.Evaluate(b, index, trace ?? throw new InvalidOperationException("No evaluation recording."), aliases, bench.Variables, bench.Time, iterationStart);
         string? resolved = null;
         string Path() => resolved ??= AutomationVariableAliases.Resolve(b.Variable, aliases)!;
         string d = b.Describe();

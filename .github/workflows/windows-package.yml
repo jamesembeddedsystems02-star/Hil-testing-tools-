@@ -20,12 +20,14 @@ jobs:
       - name: Verify Windows workspace interactions
         if: github.event_name == 'push'
         run: dotnet run --project tests/Hil.UiSmoke/Hil.UiSmoke.csproj -c Release -- screenshots
+      - name: Generate separate virtual safety acceptance evidence
+        run: dotnet run --project tests/Hil.SmokeTests/Hil.SmokeTests.csproj -c Release -- --safety-evidence safety-evidence.json
       - name: Publish self-contained Windows x64 executable
         run: dotnet publish src/Hil.Desktop/Hil.Desktop.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:PublishTrimmed=false -o portable
       - name: Assemble portable package
         shell: pwsh
         run: |
-          Copy-Item packaging/Run-HIL.bat,packaging/START-HERE.txt,results.csv -Destination portable
+          Copy-Item packaging/Run-HIL.bat,packaging/START-HERE.txt,results.csv,safety-evidence.json -Destination portable
           if (!(Test-Path portable/Hil.Desktop.exe)) { throw 'Executable missing' }
           Compress-Archive -Path portable/* -DestinationPath Global-Scalar-HIL-Testing-Setup-win-x64.zip
           Get-FileHash Global-Scalar-HIL-Testing-Setup-win-x64.zip -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  Global-Scalar-HIL-Testing-Setup-win-x64.zip" } | Set-Content Global-Scalar-HIL-Testing-Setup-win-x64.sha256
@@ -58,5 +60,5 @@ jobs:
             throw "$tag exists but is missing expected assets; inspect it before retrying."
           }
           $tagArguments = if ($env:GITHUB_REF_TYPE -eq 'tag') { @('--verify-tag') } else { @('--target', $env:GITHUB_SHA) }
-          gh release create $tag Global-Scalar-HIL-Testing-Setup-win-x64.zip Global-Scalar-HIL-Testing-Setup-win-x64.sha256 @tagArguments --title "Global Scalar HIL Testing Setup Windows $tag" --notes "Self-contained Windows x64 training build with project workflow and DBC checks. Virtual regressions and Windows GUI smoke tests passed. Unsigned; no physical HIL support."
+          gh release create $tag Global-Scalar-HIL-Testing-Setup-win-x64.zip Global-Scalar-HIL-Testing-Setup-win-x64.sha256 @tagArguments --title "Global Scalar HIL Testing Setup Windows $tag" --notes "Self-contained Windows x64 training build with project workflow and DBC checks. Virtual regressions and Windows GUI smoke tests passed. Unsigned; no physical HIL support. Separate virtual safety acceptance evidence included; NOT ISO 26262 qualified, NOT approved for production safety use."
           if ($LASTEXITCODE -ne 0) { throw 'Release publication failed' }

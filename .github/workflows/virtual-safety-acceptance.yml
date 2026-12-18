@@ -1,0 +1,21 @@
+name: Strict virtual safety acceptance (not production qualification)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  acceptance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Require all scoped virtual safety acceptance checks
+        run: dotnet run --project tests/Hil.SmokeTests/Hil.SmokeTests.csproj -c Release -- --require-safety-acceptance safety-evidence.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: virtual-safety-acceptance-evidence
+          path: safety-evidence.json
+          if-no-files-found: error

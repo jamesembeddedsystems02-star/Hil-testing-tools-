@@ -448,6 +448,28 @@ public static partial class VirtualTestSuite
             bool bounded = vars.All.Where(v=>v.Path.StartsWith("ECU/")).All(v=>double.IsFinite(v.Read()) && v.Read()>=v.Min && v.Read()<=v.Max);
             return (initial && isolation && underVoltage && reset && bounded, $"domains={VehicleEcuSimulation.Domains.Count}; local fault={isolation}; under-voltage={underVoltage}; reset={reset}");
         });
+        foreach (string domain in VehicleEcuSimulation.Domains)
+        {
+            Test("ECU-ISOLATION-" + domain, "Individual virtual fault isolation and recovery: " + domain, () =>
+            {
+                var b = new Bench(); var v = b.Variables;
+                double Read(string d, string leaf) => v.Read("ECU/" + d + "/" + leaf);
+                bool State(string? faulted) => VehicleEcuSimulation.Domains.All(d =>
+                    Read(d, "Online") == (d == faulted ? 0 : 1) &&
+                    Read(d, "FaultActive") == (d == faulted ? 1 : 0));
+                bool Bounded() => v.All.Where(x => x.Path.StartsWith("ECU/", StringComparison.Ordinal))
+                    .All(x => double.IsFinite(x.Read()) && x.Read() >= x.Min && x.Read() <= x.Max);
+                b.Step(); bool healthy = State(null) && Bounded();
+                v.Write("ECU/" + domain + "/InjectFault", 1);
+                b.Step(); bool fault = State(domain) && Bounded();
+                v.Write("ECU/" + domain + "/InjectFault", 0);
+                b.Step(); bool recovery = State(null) && Bounded();
+                v.Write("ECU/" + domain + "/InjectFault", 1); b.Step(); b.Reset();
+                bool reset = State(null) && Read(domain, "InjectFault") == 0 && Bounded();
+                return (healthy && fault && recovery && reset,
+                    $"domain={domain}; healthy={healthy}; isolated fault={fault}; recovery={recovery}; reset={reset}");
+            });
+        }
         Test("ECU-002", "EV charging, ABS stimulus and synchronized recorder", () =>
         {
             var b = new Bench();

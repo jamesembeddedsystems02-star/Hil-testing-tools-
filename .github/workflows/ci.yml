@@ -17,11 +17,15 @@ jobs:
         with:
           dotnet-version: '10.0.x'
       - run: dotnet run --project tests/Hil.SmokeTests/Hil.SmokeTests.csproj -c Release -- results-linux.csv
+      - name: Generate separate virtual functional-safety evidence (not qualification)
+        run: dotnet run --project tests/Hil.SmokeTests/Hil.SmokeTests.csproj -c Release -- --safety-evidence safety-evidence-linux.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: linux-virtual-test-results
-          path: results-linux.csv
+          path: |
+            results-linux.csv
+            safety-evidence-linux.json
 
   windows:
     runs-on: windows-latest
@@ -32,11 +36,15 @@ jobs:
           dotnet-version: '10.0.x'
       - run: dotnet build src/Hil.Desktop/Hil.Desktop.csproj -c Release
       - run: dotnet run --project tests/Hil.SmokeTests/Hil.SmokeTests.csproj -c Release -- results.csv
+      - name: Generate separate virtual functional-safety evidence (not qualification)
+        run: dotnet run --project tests/Hil.SmokeTests/Hil.SmokeTests.csproj -c Release -- --safety-evidence safety-evidence-windows.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: virtual-test-results
-          path: results.csv
+          path: |
+            results.csv
+            safety-evidence-windows.json
 
   ui-smoke:
     runs-on: windows-latest

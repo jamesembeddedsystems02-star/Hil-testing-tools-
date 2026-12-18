@@ -42,7 +42,7 @@ jobs:
         run: |
           Copy-Item packaging/Run-HIL.bat,packaging/START-HERE.txt,results.csv,safety-evidence.json -Destination portable
           New-Item -ItemType Directory -Force portable/docs | Out-Null
-          Copy-Item docs/LEARNER_QUICKSTART.md,docs/USER_GUIDE.md,docs/AEB_REFERENCE_REGRESSION.md,docs/FUNCTIONAL_SAFETY_READINESS.md,docs/DSPACE_WORKFLOW_FILE_FORMAT_AUDIT.md,docs/MOTION_TRAFFIC.md,docs/VIRTUAL_A2L.md,docs/LEARNING_LAB_TIMING.md,docs/LEARNING_LAB_VIRTUAL_IO.md,docs/LEARNING_LAB_LIVE_AUTOMATION.md,docs/LEARNING_LAB_PLOT_TRIGGER.md -Destination portable/docs
+          Copy-Item docs/LEARNER_QUICKSTART.md,docs/SIMULATION_FIDELITY_REVIEW.md,docs/USER_GUIDE.md,docs/AEB_REFERENCE_REGRESSION.md,docs/FUNCTIONAL_SAFETY_READINESS.md,docs/DSPACE_WORKFLOW_FILE_FORMAT_AUDIT.md,docs/MOTION_TRAFFIC.md,docs/VIRTUAL_A2L.md,docs/LEARNING_LAB_TIMING.md,docs/LEARNING_LAB_VIRTUAL_IO.md,docs/LEARNING_LAB_LIVE_AUTOMATION.md,docs/LEARNING_LAB_PLOT_TRIGGER.md -Destination portable/docs
           if (!(Test-Path portable/docs/LEARNER_QUICKSTART.md)) { throw 'Learner guide missing' }
           if (!(Test-Path portable/Hil.Desktop.exe)) { throw 'Executable missing' }
           Compress-Archive -Path portable/* -DestinationPath Global-Scalar-HIL-Testing-Setup-win-x64.zip

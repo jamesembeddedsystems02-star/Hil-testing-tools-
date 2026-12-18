@@ -28,12 +28,16 @@ public sealed class ScenarioDefinition
     public List<TrafficObject> Traffic { get; set; } = new();
     public List<FaultWindow> Faults { get; set; } = new();
     public double Duration { get; set; } = 30;
+    /// <summary>Opt-in longitudinal plant; null preserves legacy reference controller behavior.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public VehicleDynamicsSettings? Dynamics { get; set; }
 
     public void Validate()
     {
         if (string.IsNullOrWhiteSpace(Name) || Name.Length > 100) throw new ArgumentException("Scenario needs a name (max 100 characters).");
         ArgumentNullException.ThrowIfNull(Initial);
         Initial.Validate();
+        Dynamics?.Validate();
         if (LeadProfile == null || Traffic == null || Faults == null)
             throw new ArgumentException("Scenario is missing its lead profile, traffic, or fault list.");
         if (!double.IsFinite(Duration) || Duration <= 0 || Duration > 3600) throw new ArgumentOutOfRangeException(nameof(Duration));
@@ -169,6 +173,18 @@ public static class ScenarioLibrary
                 new("First pedestrian", "Pedestrian", 41, -4, 0, 1.4, 0, 6),
                 new("Second pedestrian", "Pedestrian", 62, 4.2, 0, -1.4, 2.4, 6)
             }
+        },
+        new ScenarioDefinition
+        {
+            Name = "Grip lab - dry road", Duration = 15,
+            Description = "72 km/h approaching a stopped lead 70 m ahead. Friction-limited actuator with 0.15 s time constant and nominal dry grip 0.9. Compare with low grip.",
+            Initial = new(20, 0, 70, 20), Dynamics = new(0.9, 0.15)
+        },
+        new ScenarioDefinition
+        {
+            Name = "Grip lab - low grip", Duration = 15,
+            Description = "Same initial conditions as dry road. Grip 0.2 limits available deceleration; collision may occur even with AEB commanded. This is synthetic, not an NCAP test.",
+            Initial = new(20, 0, 70, 20), Dynamics = new(0.2, 0.15)
         },
         new ScenarioDefinition
         {

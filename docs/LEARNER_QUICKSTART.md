@@ -41,3 +41,9 @@ Use Generate report or PDF report in Automation after running current sequences.
 
 ## Release deployment evidence
 For releases with `portable-startup-evidence.json`, verify the ZIP SHA-256 matches the checksum and evidence. The release gate compares every archived file with staging, extracts to a fresh path with spaces and runs the published executable through normal WPF startup, eight workspaces, default virtual build/start/stop, project save/reopen and normal close. This is a bounded automated deployment check on a Windows CI runner, not a manual user test or verification on every supported Windows version. The separate safety report still determines virtual acceptance.
+
+## Compare real-vehicle-like longitudinal response (grip lab)
+1. From Scenario select Grip lab - dry road, inspect Parameter set > Longitudinal dynamics, then Download & start after building the application. Repeat with Grip lab - low grip; both use the same initial speeds and gap.
+2. In Measurement select `Plant/EgoSpeed`, `Environment/Gap`, `ACC/AccelRequest`, `Plant/EgoAccel`, `Vehicle/Input/RoadFriction`, `ACC/AebActive`, `Simulation/Collision` and `Simulation/ImpactSpeed`. Plot request and actual acceleration together. Record separate runs; a slower actuator and low grip reduce available deceleration.
+3. Start from a new/reset scenario. While running, change RoadFriction or Brake in the Chassis layout and observe real plant speed change in this mode. Positive ACC demand does not override the manual brake pedal. Scenario reset restores initial grip. Legacy scenarios keep the original direct-command plant.
+4. Compare clearance and collision, not just AEB-active flag. AEB may command braking but cannot guarantee avoidance. Full model limitations and validation coverage are in SIMULATION_FIDELITY_REVIEW.md. These synthetic labs are not real vehicle stopping-distance predictions.

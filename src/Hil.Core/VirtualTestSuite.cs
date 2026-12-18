@@ -231,7 +231,8 @@ public static partial class VirtualTestSuite
             bool initial = initialBench.Model.Collided && Collides(new("Contact", "Car", 0, 0, 0), .02);
             bool lateral = Collides(new("Cut in", "Car", -1, -3, 0, 1, 0, 3), 3);
             bool adjacent = !Collides(new("Adjacent", "Car", -1, -3, 0), 3);
-            bool cleared = !Collides(new("Cleared", "Car", -6, 0, 0), 3);
+            // -6 m is still inside the combined nominal ego/fellow footprint; -9 m is clear.
+            bool cleared = !Collides(new("Cleared", "Car", -9, 0, 0), 3);
             var contactScenario = new ScenarioDefinition { Name="Contact fixture", Initial=new(0,0,100,0), Traffic={new("Contact","Car",0,0,0)} };
             var seq = new TestSequence { Name="No collision must fail", Blocks={
                 new(){Kind=BlockKind.LoadScenario,Text=contactScenario.Name},
@@ -515,6 +516,7 @@ public static partial class VirtualTestSuite
                 VehicleEcuSimulation.Domains.All(d=>dashboards.Any(i=>i.Variables.Contains("ECU/"+d+"/FaultActive")));
             return (all && dashboards.Select(i=>i.Layout).Distinct().Count()==6, $"ECU instruments={dashboards.Count}; layouts={dashboards.Select(i=>i.Layout).Distinct().Count()}");
         });
+        AddVehicleDynamicsTests(Test);
         AddFmuMetadataTests(Test);
         AddToolchainTests(Test);
         AddRecorderEdgeTests(Test);

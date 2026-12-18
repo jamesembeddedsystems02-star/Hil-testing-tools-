@@ -48,7 +48,7 @@ internal sealed class OfflineBatchDialog : Window
             {
                 // The fixture sends the same click as the real operator after the modal dispatcher starts.
                 if (abortFixture)
-                    Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => abort.RaiseEvent(new RoutedEventArgs(Button.ClickEvent))));
+                    _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => abort.RaiseEvent(new RoutedEventArgs(Button.ClickEvent))));
                 output = await Task.Run(() => run(cancellation.Token, (index, name, time) =>
                     Volatile.Write(ref progress, $"Sequence {index + 1}/{total}: {name}\nVirtual time {time:F2} s")));
             }

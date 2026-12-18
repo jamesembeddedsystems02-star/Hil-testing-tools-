@@ -1,0 +1,39 @@
+name: Independent file-format interoperability
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  interop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compare exported virtual A2L with independent parser
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p interop-evidence
+          python -m venv "$RUNNER_TEMP/a2l-venv"
+          "$RUNNER_TEMP/a2l-venv/bin/python" -m pip install pya2ldb==1.0.360
+          dotnet run --project tests/Hil.SmokeTests -c Release -- --export-virtual-a2l interop-evidence/virtual-bench.a2l interop-evidence/expected-registry.json
+          "$RUNNER_TEMP/a2l-venv/bin/python" tests/interop/check_virtual_a2l.py interop-evidence/virtual-bench.a2l interop-evidence/expected-registry.json 2>&1 | tee interop-evidence/a2l.log
+      - name: Decode virtual CAN MDF4 using independent bus reader
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p interop-evidence
+          python -m venv "$RUNNER_TEMP/mdf-venv"
+          "$RUNNER_TEMP/mdf-venv/bin/python" -m pip install -r tools/gscan-mf4/requirements.txt
+          "$RUNNER_TEMP/mdf-venv/bin/python" -m unittest discover -s tools/gscan-mf4 -v 2>&1 | tee interop-evidence/mdf.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: independent-interop-evidence
+          path: interop-evidence/

@@ -9,6 +9,8 @@ on:
         type: boolean
         default: false
 jobs:
+  independent-formats:
+    uses: ./.github/workflows/interop.yml
   linux-core:
     runs-on: ubuntu-latest
     steps:

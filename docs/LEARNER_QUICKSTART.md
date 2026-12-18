@@ -38,3 +38,6 @@ Use Generate report or PDF report in Automation after running current sequences.
 - No AEB trigger: confirm the controlled template, default reference calibration and unchanged scenario; report a missing trigger rather than marking PASS.
 - Modified results are stale: execute again and generate a new report.
 - Use Help from the repository or the included USER_GUIDE.md for detailed controls and other labs.
+
+## Release deployment evidence
+For releases with `portable-startup-evidence.json`, verify the ZIP SHA-256 matches the checksum and evidence. The release gate compares every archived file with staging, extracts to a fresh path with spaces and runs the published executable through normal WPF startup, eight workspaces, default virtual build/start/stop, project save/reopen and normal close. This is a bounded automated deployment check on a Windows CI runner, not a manual user test or verification on every supported Windows version. The separate safety report still determines virtual acceptance.

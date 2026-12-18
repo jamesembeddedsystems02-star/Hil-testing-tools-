@@ -10,6 +10,24 @@ public partial class App : System.Windows.Application
 
     public App() => DispatcherUnhandledException += RecoverDispatcherException;
 
+    protected override void OnStartup(System.Windows.StartupEventArgs e)
+    {
+        // Opt-in deployment check. Normal startup still uses the original StartupUri.
+        if (e.Args is ["--portable-startup-check", var directory])
+        {
+            var root = Path.GetFullPath(directory);
+            Directory.CreateDirectory(root);
+            Environment.SetEnvironmentVariable("GLOBALSCALAR_UI_LAYOUT_PATH", Path.Combine(root, "layout.json"));
+            Environment.SetEnvironmentVariable("GLOBALSCALAR_RECORDINGS_DIRECTORY", Path.Combine(root, "recordings"));
+            ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;
+            base.OnStartup(e);
+            Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,
+                new Action(async () => await PortableStartupCheck.RunAsync(this, root)));
+            return;
+        }
+        base.OnStartup(e);
+    }
+
     // Explicit allowlist. Unknown exception types and wrapped exceptions are not presumed recoverable.
     public static bool CanOfferRecovery(Exception exception) =>
         exception.InnerException is null && exception.GetType() is { } t &&

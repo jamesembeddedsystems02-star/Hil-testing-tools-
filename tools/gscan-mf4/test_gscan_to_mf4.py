@@ -37,6 +37,39 @@ class VirtualMdfTest(unittest.TestCase):
                     assert_allclose(decoded.get("Speed").samples, [0.1, 0.2])
             self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
 
+    def test_reject_invalid_capture_without_output(self):
+        valid_frame = {"Seconds": 0, "EncodedId": 801, "Data": "AQ=="}
+        cases = {
+            "malformed JSON": "{",
+            "unsupported format": json.dumps({"Format": "other", "Frames": [valid_frame]}),
+            "empty frames": json.dumps({"Format": "global-scalar-virtual-can-v1", "Frames": []}),
+            "invalid base64": json.dumps({"Format": "global-scalar-virtual-can-v1",
+                                           "Frames": [dict(valid_frame, Data="%%%")]}),
+            "FD payload": json.dumps({"Format": "global-scalar-virtual-can-v1",
+                                       "Frames": [dict(valid_frame, Data="AAAAAAAAAAAA")]}),
+            "out of order time": json.dumps({"Format": "global-scalar-virtual-can-v1",
+                                             "Frames": [dict(valid_frame, Seconds=1), valid_frame]}),
+            "invalid CAN ID": json.dumps({"Format": "global-scalar-virtual-can-v1",
+                                           "Frames": [dict(valid_frame, EncodedId=2048)]}),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            capture, output = root / "invalid.gscan", root / "invalid.mf4"
+            command = [sys.executable, str(Path(__file__).with_name("gscan_to_mf4.py")),
+                       "--assume-classic-can", str(capture), str(output)]
+            for name, payload in cases.items():
+                with self.subTest(name=name):
+                    capture.write_text(payload, encoding="utf-8")
+                    result = subprocess.run(command, capture_output=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(output.exists())
+            capture.write_text(json.dumps({"Format": "global-scalar-virtual-can-v1",
+                                           "Frames": [valid_frame]}))
+            result = subprocess.run([x for x in command if x != "--assume-classic-can"],
+                                    capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(output.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

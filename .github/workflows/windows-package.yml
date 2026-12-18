@@ -4,12 +4,25 @@ on:
     branches: [main]
     tags: ["build-*"]
     paths: ["packaging/release-version.txt"]
+  pull_request:
+    paths:
+      - '.github/workflows/windows-package.yml'
+      - '.github/workflows/interop.yml'
+      - 'tests/interop/**'
+      - 'tools/gscan-mf4/**'
+      - 'packaging/Verify-Portable.ps1'
+      - 'src/Hil.Desktop/App.xaml.cs'
+      - 'src/Hil.Desktop/PortableStartupCheck.cs'
   workflow_dispatch:
 permissions:
   contents: write
 jobs:
+  independent-formats:
+    uses: ./.github/workflows/interop.yml
   package:
+    needs: independent-formats
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -34,6 +47,9 @@ jobs:
           if (!(Test-Path portable/Hil.Desktop.exe)) { throw 'Executable missing' }
           Compress-Archive -Path portable/* -DestinationPath Global-Scalar-HIL-Testing-Setup-win-x64.zip
           Get-FileHash Global-Scalar-HIL-Testing-Setup-win-x64.zip -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  Global-Scalar-HIL-Testing-Setup-win-x64.zip" } | Set-Content Global-Scalar-HIL-Testing-Setup-win-x64.sha256
+      - name: Verify exact ZIP and run extracted self-contained executable
+        shell: pwsh
+        run: ./packaging/Verify-Portable.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: Global-Scalar-HIL-Testing-Setup-win-x64
@@ -41,6 +57,7 @@ jobs:
             portable/
             Global-Scalar-HIL-Testing-Setup-win-x64.zip
             Global-Scalar-HIL-Testing-Setup-win-x64.sha256
+            portable-startup-evidence.json
           if-no-files-found: error
       - name: Publish downloadable release
         if: github.event_name == 'push'
@@ -63,5 +80,5 @@ jobs:
             throw "$tag exists but is missing expected assets; inspect it before retrying."
           }
           $tagArguments = if ($env:GITHUB_REF_TYPE -eq 'tag') { @('--verify-tag') } else { @('--target', $env:GITHUB_SHA) }
-          gh release create $tag Global-Scalar-HIL-Testing-Setup-win-x64.zip Global-Scalar-HIL-Testing-Setup-win-x64.sha256 @tagArguments --title "Global Scalar HIL Testing Setup Windows $tag" --notes "Self-contained Windows x64 training build with project workflow and DBC checks. Virtual regressions and Windows GUI smoke tests passed. Unsigned; no physical HIL support. Separate virtual safety acceptance evidence included; NOT ISO 26262 qualified, NOT approved for production safety use."
+          gh release create $tag Global-Scalar-HIL-Testing-Setup-win-x64.zip Global-Scalar-HIL-Testing-Setup-win-x64.sha256 portable-startup-evidence.json @tagArguments --title "Global Scalar HIL Testing Setup Windows $tag" --notes "Self-contained Windows x64 training build with project workflow and DBC checks. Virtual regressions, Windows GUI smoke tests extracted executable startup/project roundtrip and independent virtual A2L/CAN MDF4 interoperability passed. Unsigned; no physical HIL support. Separate virtual safety acceptance evidence included; NOT ISO 26262 qualified, NOT approved for production safety use."
           if ($LASTEXITCODE -ne 0) { throw 'Release publication failed' }

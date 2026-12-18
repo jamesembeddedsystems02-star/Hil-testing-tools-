@@ -1,4 +1,4 @@
-// Build 54 release evidence, commit aa9d1f7668e254730c65c3cfe5de9311746c4e05.
+// Build 56 release evidence, commit e79f9226797892434077b61e0e792669665937d3 (244 stable IDs).
 // Removing a baseline case requires an explicit reviewed change to this inventory.
 internal static class RegressionBaseline
 {
@@ -219,5 +219,33 @@ internal static class RegressionBaseline
         "VAR-CALC-002",
         "VAR-CALC-003",
         "VAR-CALC-004",
+        "ECU-ISOLATION-ECM",
+        "ECU-ISOLATION-TCM",
+        "ECU-ISOLATION-BMS",
+        "ECU-ISOLATION-VCU",
+        "ECU-ISOLATION-MCU",
+        "ECU-ISOLATION-OBC",
+        "ECU-ISOLATION-DCDC",
+        "ECU-ISOLATION-ABS",
+        "ECU-ISOLATION-ESC",
+        "ECU-ISOLATION-EPS",
+        "ECU-ISOLATION-EPB",
+        "ECU-ISOLATION-BCM",
+        "ECU-ISOLATION-HVAC",
+        "ECU-ISOLATION-Cluster",
+        "ECU-ISOLATION-IVI",
+        "ECU-ISOLATION-Telematics",
+        "ECU-ISOLATION-Gateway",
+        "ECU-ISOLATION-SRS",
+        "ECU-ISOLATION-TPMS",
+        "ECU-ISOLATION-Suspension",
+        "ECU-ISOLATION-Camera",
+        "ECU-ISOLATION-Parking",
+        "ECU-ISOLATION-Retarder",
+        "ECU-ISOLATION-SCR",
+        "AUT-AEB-TRIGGER-20",
+        "AUT-AEB-TRIGGER-40",
+        "AUT-AEB-TRIGGER-50",
+        "AUT-AEB-TRIGGER-NEGATIVE",
     ];
 }

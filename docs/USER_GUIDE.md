@@ -118,7 +118,7 @@ Open Configuration → Virtual rack lab, build the default signal chain and foll
 
 ## Learning Lab — shared online automation
 
-Select **Run on platform** in Automation for a sequence whose first block loads a scenario. Keep Measurement recording enabled to capture on the same bench, or disable it and use the separate automation evidence. Use Abort or Stop to cancel. See [Lab 03](LEARNING_LAB_LIVE_AUTOMATION.md).
+Select **Run on platform** in Automation for a sequence whose first block loads a scenario. Keep Measurement recording enabled to capture on the same bench, or disable it and use the separate automation evidence. Use Abort or Stop to cancel. Interrupted or failed live sequences that change virtual power commands disclose retained or pending state in their evidence; the virtual clock is not advanced to force recovery. Restore commands or reset the platform before the next run. See [Lab 03](LEARNING_LAB_LIVE_AUTOMATION.md).
 
 ## Learning Lab — independent display trigger
 
@@ -150,6 +150,6 @@ Model-to-bus data quality: invalid active source values suppress their frames wi
 
 ### Offline test batches and live CAN monitoring
 
-Execute offline and Execute all now show a responsive progress dialog with Abort. Project edits are locked until the isolated worker completes; canceled sequence evidence has an Aborted verdict, and later batch sequences are skipped. In Measurement → Bus Navigator → Live frame monitor, the latest 300 matching retained frames show time, ID, message, direction, byte count, data and decoded signals. The monitor can filter to the selected message or show all; the bus retains up to 5000 frames. Capture/replay/ASC export remain in Bus Manager. The published package does not implement physical interfaces.
+Execute offline and Execute all now show a responsive progress dialog with Abort. Project edits are locked until the isolated worker completes; canceled sequence evidence has an Aborted verdict, and later batch sequences are skipped. A new batch supersedes the previous results of every selected sequence; skipped sequences have no current evidence and are omitted from reports. In Measurement → Bus Navigator → Live frame monitor, the latest 300 matching retained frames show time, ID, message, direction, byte count, data and decoded signals. The monitor can filter to the selected message or show all; the bus retains up to 5000 frames. Capture/replay/ASC export remain in Bus Manager. The published package does not implement physical interfaces.
 
 Automation → Project → Templates → AEB regression example adds four scenarios and a test sequence; see [AEB reference regression](AEB_REFERENCE_REGRESSION.md) for measured criteria and limits.

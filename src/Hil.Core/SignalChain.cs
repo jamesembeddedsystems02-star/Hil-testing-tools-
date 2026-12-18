@@ -60,6 +60,7 @@ public sealed class SignalChainProject
     // One software rack; board groups enable the corresponding fixed virtual resources.
     public static readonly string[] BoardTypes = ["CAN", "Analog input", "Analog output", "Digital input", "Digital output", "PWM output"];
     public List<string> InstalledBoards { get; set; } = BoardTypes.ToList();
+    public VirtualPowerConfiguration PowerSupply { get; set; } = new();
     public string ModelName { get; set; } = "ACC_Model";
     public bool StrictCanOutputRoutes { get; set; }
     public static string BoardFor(string functionType) => functionType switch
@@ -194,6 +195,8 @@ public sealed class SignalChainProject
     public List<Conflict> Validate(VariableRegistry? variables = null)
     {
         var c = new List<Conflict>();
+        try { (PowerSupply ?? throw new ArgumentException("Missing virtual power settings.")).Validate(); }
+        catch (ArgumentException ex) { c.Add(new("Error", "Virtual power supply", ex.Message)); }
         if (string.IsNullOrWhiteSpace(ApplicationName) || string.IsNullOrWhiteSpace(ModelName)) c.Add(new("Error", "Application", "Application and model names are required."));
         if (InstalledBoards is null || InstalledBoards.Any(b => !BoardTypes.Contains(b)) || InstalledBoards.Distinct().Count() != InstalledBoards.Count)
             c.Add(new("Error", "Hardware topology", "Invalid or duplicate virtual board group."));
@@ -282,6 +285,7 @@ public sealed class SignalChainProject
             return new(false, "", log);
         }
         log.Add($"Validated the virtual bindings for {Functions.Count} function block(s) and {Ports.Count} model port(s); no hardware I/O code generated.");
+        log.Add($"Virtual power source: {(PowerSupply.Enabled ? "enabled" : "manual inputs")} · nominal {PowerSupply.NominalVoltage:G} V · crank {PowerSupply.CrankVoltage:G} V; software only.");
         log.Add("Plant configuration: fixed 20 ms (model step, bus cycle, recorder).");
         log.Add("Observer release forecast [0,1000 ms): independent read-only sample callbacks on held plant state; no sub-step plant execution or hardware timing guarantee.");
         foreach (var task in schedule!.Summarize(1000))
@@ -336,6 +340,7 @@ public sealed class SignalChainProject
         b.AppendLine($"platform: {Platform}");
         b.AppendLine($"model: {ModelName}");
         b.AppendLine("virtual_boards: " + string.Join(", ", InstalledBoards));
+        b.AppendLine($"virtual_power: enabled={PowerSupply.Enabled}, nominal={PowerSupply.NominalVoltage.ToString(CultureInfo.InvariantCulture)} V, crank={PowerSupply.CrankVoltage.ToString(CultureInfo.InvariantCulture)} V, ignition={PowerSupply.Ignition}, ground={PowerSupply.GroundConnected}");
         b.AppendLine("virtual_observer_tasks (no sub-step plant execution):");
         foreach (var task in new VirtualTaskSchedule(ObserverTasks).Summarize(1000))
             b.AppendLine($"  - {task.Name}: period {task.PeriodMs} ms; offset {task.OffsetMs} ms; priority {task.Priority}; monitor {task.MonitorVariable}");

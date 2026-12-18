@@ -245,6 +245,64 @@ public static partial class VirtualTestSuite
             var problem = SequenceRunner.ValidateBlock(block, new Bench().Variables);
             return (problem?.Contains("waveform specification") == true, problem ?? "Unexpected acceptance");
         });
+        Test("POWER-001", "Virtual KL30/KL15 source drives ECU and debounced diagnostic; disable restores manual inputs", () =>
+        {
+            var b = new Bench(); var v = b.Variables;
+            v.Write("Vehicle/Input/SupplyVoltage", 12);
+            v.Write("Power/Enable", 1); b.Step();
+            bool enabled = v.Read("Power/KL30") == 13.5 && v.Read("Power/KL15") == 13.5 && v.Read("ECU/BMS/Online") == 1;
+            v.Write("Power/Crank", 1); b.Run(.08);
+            bool debounce = v.Read("Diagnostics/Supply/UnderVoltageStatus") == 0;
+            b.Step();
+            bool crank = v.Read("Power/KL30") == 7 && v.Read("ECU/BMS/Online") == 0 && v.Read("Diagnostics/Supply/UnderVoltageStatus") == 9;
+            v.Write("Power/Crank", 0); b.Step();
+            bool recover = v.Read("ECU/BMS/Online") == 1 && v.Read("Diagnostics/Supply/UnderVoltageStatus") == 8;
+            v.Write("Power/Ignition", 0); b.Step();
+            bool ignition = v.Read("Power/KL30") == 13.5 && v.Read("Power/KL15") == 0 && v.Read("ECU/BMS/Online") == 0;
+            v.Write("Power/Ignition", 1); v.Write("Power/GroundConnected", 0); b.Step();
+            bool ground = v.Read("Power/KL30") == 0 && v.Read("Vehicle/Input/SupplyVoltage") == 0 && v.Read("ECU/BMS/Online") == 0;
+            v.Write("Power/GroundConnected", 1); v.Write("Power/NominalVoltage", 17); b.Run(.1);
+            bool over = v.Read("Diagnostics/Supply/OverVoltageStatus") == 9;
+            v.Write("Power/Enable", 0); b.Step();
+            bool released = v.Read("Power/Active") == 0 && v.Read("Vehicle/Input/SupplyVoltage") == 12 && v.Read("ECU/BMS/Online") == 1;
+            bool journal = b.Events.Entries.Any(x => x.Kind == "PowerVoltageChanged") && b.Events.Entries.Any(x => x.Kind == "PowerSourceReleased");
+            return (enabled && debounce && crank && recover && ignition && ground && over && released && journal,
+                $"enable={enabled}; debounce={debounce}; crank={crank}; recovery={recover}; KL15={ignition}; KL31={ground}; over={over}; release={released}; journal={journal}");
+        });
+        Test("POWER-002", "Persisted power defaults, reset, failed build and legacy manual mode", () =>
+        {
+            var project = new HilProject();
+            project.Configuration.PowerSupply = new() { Enabled = true, NominalVoltage = 12.4, CrankVoltage = 6, Ignition = false };
+            var reopened = HilProject.FromJson(project.ToJson());
+            var b = new Bench(); var v = b.Variables;
+            bool loaded = b.LoadApplication(reopened.Configuration).Success && v.Read("Power/KL30") == 12.4 && v.Read("Power/KL15") == 0;
+            v.Write("Power/Ignition", 1); v.Write("Power/Crank", 1); b.Step();
+            bool crank = v.Read("Power/KL30") == 6;
+            b.Reset();
+            bool reset = v.Read("Power/KL30") == 12.4 && v.Read("Power/Crank") == 0 && v.Read("Power/KL15") == 0;
+            reopened.Configuration.PowerSupply = new() { Enabled = true, NominalVoltage = 6, CrankVoltage = 10 };
+            bool rejected = !b.LoadApplication(reopened.Configuration).Success && v.Read("Power/KL30") == 12.4;
+            var legacy = SignalChainProject.FromJson("{}");
+            b.UnloadApplication(); b.Reset(); v.Write("Vehicle/Input/SupplyVoltage", 8); b.Step();
+            bool manual = !legacy.PowerSupply.Enabled && v.Read("Power/Active") == 0 && v.Read("Vehicle/Input/SupplyVoltage") == 8;
+            return (loaded && crank && reset && rejected && manual, $"loaded={loaded}; crank={crank}; reset={reset}; rejected={rejected}; legacy/manual={manual}");
+        });
+        Test("POWER-003", "Offline Automation drives power commands and verifies actual diagnostic evidence", () =>
+        {
+            var seq = new TestSequence { Name = "Power cycling", Blocks = {
+                new() { Kind = BlockKind.Write, Variable = "Power/Enable", Value = 1 },
+                new() { Kind = BlockKind.Write, Variable = "Power/Crank", Value = 1 },
+                new() { Kind = BlockKind.Wait, Time = .1 },
+                new() { Kind = BlockKind.Check, Variable = "Diagnostics/Supply/UnderVoltageStatus", Value = 9 },
+                new() { Kind = BlockKind.Write, Variable = "Power/Crank", Value = 0 },
+                new() { Kind = BlockKind.Wait, Time = .02 },
+                new() { Kind = BlockKind.Check, Variable = "ECU/BMS/Online", Value = 1 },
+                new() { Kind = BlockKind.Check, Variable = "Diagnostics/Supply/UnderVoltageStatus", Value = 8 },
+                new() { Kind = BlockKind.Write, Variable = "Power/Enable", Value = 0 }
+            } };
+            var run = SequenceRunner.Run(seq);
+            return (run.Verdict == Verdict.Passed && run.Blocks.Count(b => b.Verdict == Verdict.Passed) == 3, run.Summary);
+        });
         Test("AUT-OFFLINE-CANCEL", "Offline cancellation stops on virtual clock boundary", () =>
         {
             using var cancellation = new CancellationTokenSource();

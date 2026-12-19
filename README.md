@@ -1,4 +1,4 @@
-# Global Scalar HIL Testing Setup
+# Global Scalar HIL Testing Setup — Virtual Automotive ECU and ADAS Test Workbench
 
 Independent dSPACE-inspired C#/.NET 10 WPF engineering workbench for learning virtual ADAS/ECU testing. It reproduces the HIL toolchain workflow — configuration, bus simulation, scenario parameterization, measurement and calibration, 3D animation and test automation — on a virtual platform. Not affiliated with dSPACE.
 
@@ -74,3 +74,9 @@ Virtual platform only: no physical I/O, CAN hardware drivers, hard real-time tar
 - `tests/Hil.UiSmoke` — Windows GUI smoke test with screenshots.
 - `docs` — documentation.
 - `.github/workflows` — Windows build, regression tests, GUI smoke test and portable package.
+
+## Related projects
+
+- [BMS HIL Testing Framework for Battery Management ECUs (Python)](https://github.com/jamesembeddedsystems02-star/autosartool)
+- [Automotive SPICE (ASPICE) Project Documentation Templates](https://github.com/jamesembeddedsystems02-star/aspice-project-documents-)
+- [Adaptive AUTOSAR over Ethernet: SOME/IP Radar Demo (C++17)](https://github.com/jamesembeddedsystems02-star/adaptive-autosar-)

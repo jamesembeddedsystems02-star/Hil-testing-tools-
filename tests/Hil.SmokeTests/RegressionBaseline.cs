@@ -264,5 +264,9 @@ internal static class RegressionBaseline
         "DBC-INT-RANGE-001",
         "EVAL-RISE-INTERP-001",
         "PLANT-VMAX-001",
+        "ASC-IMPORT-001",
+        "ASC-IMPORT-002",
+        "ASC-IMPORT-003",
+        "ASC-REPLAY-001",
     ];
 }

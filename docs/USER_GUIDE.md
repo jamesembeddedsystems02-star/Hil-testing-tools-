@@ -97,6 +97,13 @@ In Bus Manager, **Save virtual capture** saves the monitor's retained frames to 
 *.gscan file (up to 5,000 frames). The first saved frame is time zero; original frame spacing,
 encoded arbitration IDs and bytes are preserved. This is not ASC or ASAM MDF bus logging.
 
+**ECU roles.** In the Communication Matrix each ECU is either simulated by the restbus or the device under test.
+The simulator transmits the frames of simulated ECUs (**Tx**) and receives the frames of the device under test
+(**Rx**); the bus monitor and the ASC export show this direction. The training matrix starts with ACC under
+test, an imported DBC with every ECU simulated. Select an ECU and choose **Communication Matrix ▸ Toggle ECU
+role** to change it; the choice is saved in the project. In this virtual bench the ACC is itself a model, so the
+role only changes the direction shown, not who computes the signals. Test: BUS-ROLE-001.
+
 **Arm virtual replay** also accepts a Vector ASC log (`*.asc`) recorded with another tool — CANoe/CANalyzer,
 python-can, or this tool's own **Export ASC log**. Classical CAN and CAN FD data frames of the first channel in
 the log are loaded (hexadecimal or decimal base, absolute or relative time stamps); the first frame becomes time

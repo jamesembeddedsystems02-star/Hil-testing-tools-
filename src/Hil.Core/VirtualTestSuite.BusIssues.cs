@@ -62,7 +62,7 @@ public static partial class VirtualTestSuite
             bool complete = recipient.Bus.ReplayComplete;
             recipient.Bus.StopReplay();
             recipient.Run(.12);
-            bool resuming = recipient.Bus.Trace.Last().Direction == "Tx";
+            bool resuming = recipient.Bus.Trace.Reverse().Take(8).Any(f => f.Direction == "Tx");
             return (equal && delivered && complete && resuming,
                 $"Frames={received.Length}; identical={equal}; DBC receive={delivered}; complete={complete}; restbus resumed={resuming}");
         });

@@ -320,11 +320,16 @@ public sealed class VirtualCanBus
 
     public bool ReplayArmed => replay is not null;
     public bool ReplayComplete => replay is not null && replayCursor == replay.Length;
-    public void ArmReplay(string nativeCapture, double time)
+    /// <summary>What the armed replay holds (format, frame count, ignored events); null when no replay is armed.</summary>
+    public string? ReplaySummary { get; private set; }
+    /// <summary>Arms a native virtual capture or a Vector ASC log for replay through the loaded matrix.</summary>
+    public void ArmReplay(string capture, double time)
     {
         if (!Enabled || !double.IsFinite(time) || time < 0)
             throw new InvalidOperationException("Replay requires an enabled virtual bus and a valid virtual clock.");
-        var frames = VirtualBusCapture.Read(nativeCapture);
+        var imported = VirtualBusCapture.Import(capture);
+        var frames = imported.Frames;
+        ReplaySummary = imported.Summary;
         replayOrigin = time;
         lastReceived.Clear();
         lastMultiplexValues.Clear();
@@ -333,7 +338,7 @@ public sealed class VirtualCanBus
         replay = frames;
         replayCursor = 0;
     }
-    public void StopReplay() { replay = null; replayCursor = 0; }
+    public void StopReplay() { replay = null; replayCursor = 0; ReplaySummary = null; }
 
     /// <summary>
     /// Generates all frames due in [t,t+windowSeconds) with distinct bus timestamps.

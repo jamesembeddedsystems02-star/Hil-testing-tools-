@@ -97,6 +97,13 @@ In Bus Manager, **Save virtual capture** saves the monitor's retained frames to 
 *.gscan file (up to 5,000 frames). The first saved frame is time zero; original frame spacing,
 encoded arbitration IDs and bytes are preserved. This is not ASC or ASAM MDF bus logging.
 
+**Arm virtual replay** also accepts a Vector ASC log (`*.asc`) recorded with another tool — CANoe/CANalyzer,
+python-can, or this tool's own **Export ASC log**. Classical CAN and CAN FD data frames of the first channel in
+the log are loaded (hexadecimal or decimal base, absolute or relative time stamps); the first frame becomes time
+zero. Remote frames, error frames, status lines and other channels are not replayed, and at most 5,000 frames
+are loaded; the Message Viewer states what was loaded and what was left out. Tests: ASC-IMPORT-001…003,
+ASC-REPLAY-001 (the first uses a log written by python-can).
+
 Stop the virtual platform, choose **Arm virtual replay**, select that file and start the platform.
 The virtual receive path replays matching IDs and payload lengths through the currently loaded DBC.
 Unmatched frames appear in Trace as unmapped; no mappings are invented. Replay replaces periodic

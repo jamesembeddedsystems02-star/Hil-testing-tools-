@@ -525,6 +525,7 @@ public static partial class VirtualTestSuite
         AddLdfPreviewTests(Test);
         AddReview58Tests(Test);
         AddReview58RobustnessTests(Test);
+        AddAscReplayTests(Test);
         AddAliveCounterTests(Test);
         AddRadarMappingTests(Test);
         AddProjectPersistenceTests(Test);

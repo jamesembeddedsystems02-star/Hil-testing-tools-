@@ -388,6 +388,7 @@ public sealed class BusManagerView : UserControl, ISelfCheck
     }
 
     const string VirtualCaptureFilter = "Global Scalar virtual CAN capture (*.gscan)|*.gscan";
+    const string ReplaySourceFilter = "CAN capture or log (*.gscan;*.asc)|*.gscan;*.asc|" + VirtualCaptureFilter + "|Vector ASC log (*.asc)|*.asc";
 
     void SaveVirtualCapture()
     {
@@ -399,12 +400,12 @@ public sealed class BusManagerView : UserControl, ISelfCheck
     void ArmVirtualReplay()
     {
         if (vm!.IsRunning) throw new InvalidOperationException("Stop the virtual platform before arming replay.");
-        var dialog = new Microsoft.Win32.OpenFileDialog { Filter = VirtualCaptureFilter };
+        var dialog = new Microsoft.Win32.OpenFileDialog { Filter = ReplaySourceFilter };
         if (dialog.ShowDialog() != true) return;
-        if (new FileInfo(dialog.FileName).Length > VirtualBusCapture.MaxFileBytes)
-            throw new InvalidDataException("Virtual CAN capture is too large.");
+        if (new FileInfo(dialog.FileName).Length > VirtualBusCapture.MaxAscChars)
+            throw new InvalidDataException("CAN capture or log is too large.");
         vm.Bench.Bus.ArmReplay(File.ReadAllText(dialog.FileName), vm.Bench.Time);
-        vm.Log("Virtual CAN replay armed. Start the platform to replay instead of restbus traffic.");
+        vm.Log("Virtual CAN replay armed. " + vm.Bench.Bus.ReplaySummary + " Start the platform to replay instead of restbus traffic.");
         RefreshLive();
     }
 

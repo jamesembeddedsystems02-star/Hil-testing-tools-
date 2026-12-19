@@ -72,6 +72,50 @@ public static partial class VirtualTestSuite
             }
         });
 
+        test("EVAL-RISE-INTERP-001", "Rise time interpolates the 10 % and 90 % crossings alike when both fall in one sample interval", () =>
+        {
+            static TestBlock B(BlockKind kind, string variable = "", double value = 0, double time = 0, string text = "") =>
+                new() { Kind = kind, Variable = variable, Value = value, Time = time, Text = text };
+            var sequence = new TestSequence
+            {
+                Name = "Rise", Blocks =
+                {
+                    B(BlockKind.LoadScenario, text: "Manual follow (default)"), B(BlockKind.Wait, time: 1),
+                    B(BlockKind.Write, "ACC/SetSpeed", 50), B(BlockKind.Wait, time: 1),
+                    new() { Kind = BlockKind.EvaluateRiseTime, Variable = "ACC/SetSpeed", Value = 50, Time = 0.5, Limit = 0.0165 },
+                    // A slow signal crosses in different intervals; its result must not change.
+                    new() { Kind = BlockKind.EvaluateRiseTime, Variable = "Plant/EgoSpeed", Value = 50, Time = 0, Limit = 30 }
+                }
+            };
+            var result = SequenceRunner.Run(sequence);
+            var step = result.Blocks[4];
+            // One 20 ms interval from 80 to 50 km/h: 10 % at 2 ms, 90 % at 18 ms into it.
+            bool interpolated = step.Verdict == Verdict.Passed && step.Evidence.Contains("= 0.016 s") &&
+                step.Evidence.Contains("t10 = 1.002 s") && step.Evidence.Contains("t90 = 1.018 s");
+            return (interpolated && result.Blocks[5].Verdict != Verdict.Error, step.Evidence);
+        });
+
+        test("PLANT-VMAX-001", "A slow actuator cannot carry the ego past the 216 km/h model limit", () =>
+        {
+            var bench = new Bench();
+            bench.LoadScenario(new ScenarioDefinition { Name = "Top speed", Duration = 60, Initial = new(20, 60, 300, 60), Dynamics = new(0.9, 2) });
+            double top = 0, accelAtLimit = double.NaN;
+            string? outside = null;
+            for (int i = 0; i < 3000; i++)
+            {
+                bench.Step();
+                top = Math.Max(top, bench.Variables.Read("Plant/EgoSpeed"));
+                if (bench.Model.Current.EgoSpeed >= Simulation.MaxEgoSpeed) accelAtLimit = bench.Model.Current.Accel;
+                foreach (var v in bench.Variables.All)
+                {
+                    double x = v.Read();
+                    if (!double.IsFinite(x) || x < v.Min - 1e-6 || x > v.Max + 1e-6) outside ??= $"{v.Path} = {x:G6}";
+                }
+            }
+            return (Math.Abs(top - 216) < 1e-6 && accelAtLimit == 0 && outside is null,
+                $"top speed {top:F3} km/h; acceleration held at the limit={accelAtLimit:G3}; variable outside its declared range: {outside ?? "none"}");
+        });
+
         test("DBC-INT-RANGE-001", "DBC numbers beyond 32 bits are rejected with the line number, not a runtime overflow", () =>
         {
             int diagnosed = 0;

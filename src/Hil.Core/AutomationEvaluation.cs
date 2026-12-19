@@ -316,8 +316,8 @@ public static class AutomationEvaluation
                 double v0 = V[i0], final = b.Value, amp = final - v0;
                 if (Math.Abs(amp) < 1e-9) return Result(Verdict.Error, $"{b.Variable} is already at {N(final)} {unit} at t = {S(t1)} s; the rise time is undefined.");
                 double l10 = v0 + 0.1 * amp, l90 = v0 + 0.9 * amp, sign = Math.Sign(amp);
-                double? c10 = Crossing(T, V, i0, i1, l10, sign);
-                double? c90 = c10 is null ? null : Crossing(T, V, Array.FindIndex(T, t => t >= c10.Value - 1e-12), i1, l90, sign);
+                double? c10 = Crossing(T, V, i0, i1, l10, sign, i0);
+                double? c90 = c10 is null ? null : Crossing(T, V, Array.FindIndex(T, t => t >= c10.Value - 1e-12), i1, l90, sign, i0);
                 var markers = new List<PlotMarker>();
                 if (c10 is { } m10) markers.Add(new(m10, "10 %", Accent));
                 if (c90 is { } m90) markers.Add(new(m90, "90 %", Accent));
@@ -400,13 +400,16 @@ public static class AutomationEvaluation
         }
     }
 
-    static double? Crossing(double[] T, double[] V, int from, int to, double level, double sign)
+    // Only the first sample of the window has no predecessor to interpolate from. A search that
+    // resumes later (the 90 % level after the 10 % crossing) may find the level already passed at
+    // its first sample: both crossings then lie in the same sample interval and are interpolated alike.
+    static double? Crossing(double[] T, double[] V, int from, int to, double level, double sign, int windowStart)
     {
         if (from < 0) return null;
         for (int i = from; i <= to; i++)
         {
             if ((V[i] - level) * sign < 0) continue;
-            if (i == from) return T[i];
+            if (i <= windowStart) return T[i];
             double a = V[i - 1], c = V[i];
             double f = Math.Abs(c - a) < 1e-12 ? 1 : (level - a) / (c - a);
             return T[i - 1] + f * (T[i] - T[i - 1]);

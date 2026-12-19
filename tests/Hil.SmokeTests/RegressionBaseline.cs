@@ -262,5 +262,7 @@ internal static class RegressionBaseline
         "CALC-DEPTH-001",
         "REC-CSV-UNIT-001",
         "DBC-INT-RANGE-001",
+        "EVAL-RISE-INTERP-001",
+        "PLANT-VMAX-001",
     ];
 }

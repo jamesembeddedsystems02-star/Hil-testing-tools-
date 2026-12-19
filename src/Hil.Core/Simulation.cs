@@ -18,6 +18,8 @@ public sealed class Simulation
 {
     public const int StepMilliseconds = 20;
     public const double StepSeconds = StepMilliseconds / 1000d;
+    /// <summary>Upper limit of the ego speed state (216 km/h), the same limit as the scenario initial conditions.</summary>
+    public const double MaxEgoSpeed = 60;
     public const string ModeReady = "Ready", ModeAcc = "ACC", ModeAeb = "AEB demo", ModeRadarLost = "Radar unavailable", ModeCollision = "Collision";
 
     ModelParameters parameters = ModelParameters.Reference;
@@ -125,6 +127,13 @@ public sealed class Simulation
         }
 
         double v = Math.Max(0, s.EgoSpeed + a * StepSeconds);
+        // The model is specified for 0–216 km/h (initial conditions, set speed, Plant/EgoSpeed range).
+        // A slow actuator can carry the ego past the set speed; hold it at the model limit.
+        if (v > MaxEgoSpeed)
+        {
+            v = MaxEgoSpeed;
+            a = Math.Max(0, (v - s.EgoSpeed) / StepSeconds);
+        }
         double meanSpeed = (s.EgoSpeed + v) * 0.5;
         // Integrate to the exact stop inside a step; no reverse movement or phantom deceleration while held.
         if (a < 0 && v == 0)

@@ -11,7 +11,8 @@ public sealed record RecordingData(IReadOnlyList<(string Path, string Unit)> Cha
     public string ToCsv()
     {
         var b = new StringBuilder("time[s]");
-        foreach (var c in Channels) b.Append(',').Append('"').Append(c.Path.Replace("\"", "\"\"")).Append(" [").Append(c.Unit).Append("]\"");
+        // Quote the whole header cell: a unit may contain a quote, comma or line break as well as the path.
+        foreach (var c in Channels) b.Append(',').Append('"').Append($"{c.Path} [{c.Unit}]".Replace("\"", "\"\"")).Append('"');
         b.Append('\n');
         for (int i = 0; i < Time.Length; i++)
         {

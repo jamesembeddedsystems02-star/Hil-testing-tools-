@@ -254,8 +254,12 @@ public sealed class DbcDatabase
                     if (isNested) nested.Add(messages[^1].Id);
                 }
                 var msg = messages[^1];
+                // \d+ also matches numbers beyond Int32; report them with the line, like every other DBC error.
+                if (!int.TryParse(s.Groups[3].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int startBit) ||
+                    !int.TryParse(s.Groups[4].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int bitLength))
+                    throw new InvalidDataException($"Line {lineNo}: signal start bit or length is not a supported integer.");
                 var signal = new DbcSignal(s.Groups[1].Value,
-                    int.Parse(s.Groups[3].Value, CultureInfo.InvariantCulture), int.Parse(s.Groups[4].Value, CultureInfo.InvariantCulture),
+                    startBit, bitLength,
                     s.Groups[5].Value == "1" ? ByteOrder.Intel : ByteOrder.Motorola, s.Groups[6].Value == "-",
                     Num(s.Groups[7].Value, lineNo), Num(s.Groups[8].Value, lineNo), Num(s.Groups[9].Value, lineNo), Num(s.Groups[10].Value, lineNo),
                     s.Groups[11].Value,
@@ -273,7 +277,8 @@ public sealed class DbcDatabase
             {
                 var type = ValueTypeLine.Match(line);
                 if (!type.Success) throw new InvalidDataException($"Line {lineNo}: invalid SIG_VALTYPE_ declaration.");
-                uint id = uint.Parse(type.Groups[1].Value, CultureInfo.InvariantCulture);
+                if (!uint.TryParse(type.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out uint id))
+                    throw new InvalidDataException($"Line {lineNo}: invalid SIG_VALTYPE_ message ID.");
                 var signal = type.Groups[2].Value;
                 if (id == 0xC0000000u) continue;
                 var kind = type.Groups[3].Value switch

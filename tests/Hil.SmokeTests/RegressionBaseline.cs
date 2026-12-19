@@ -255,5 +255,14 @@ internal static class RegressionBaseline
         "SIM-FOOTPRINT-001",
         "SIM-RADAR-001",
         "SIM-ALL-SCENARIOS",
+        "RESET-LEAD-001",
+        "IMPORT-JSON-001",
+        "DBC-COMMENT-001",
+        "DBC-TIMING-FLOAT-001",
+        "CALC-DEPTH-001",
+        "REC-CSV-UNIT-001",
+        "DBC-INT-RANGE-001",
+        "EVAL-RISE-INTERP-001",
+        "PLANT-VMAX-001",
     ];
 }

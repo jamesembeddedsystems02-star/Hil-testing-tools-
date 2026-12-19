@@ -22,7 +22,7 @@ public sealed class VirtualBusCapture
     public static Entry[] Read(string text)
     {
         if (text.Length > MaxFileBytes) throw new InvalidDataException("Virtual CAN capture is too large.");
-        var capture = JsonSerializer.Deserialize<Document>(text);
+        var capture = JsonImport.Deserialize<Document>(text, null, "Virtual CAN capture");
         Validate(capture);
         return capture!.Frames;
     }

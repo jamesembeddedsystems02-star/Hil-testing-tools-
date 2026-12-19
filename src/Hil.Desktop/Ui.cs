@@ -64,7 +64,10 @@ internal static class Ui
     public static void Safe(Action action)
     {
         try { action(); }
-        catch (Exception ex) when (App.CanOfferRecovery(ex) ||
+        // A file that is not JSON raises JsonException or its reader subclass, usually with an inner
+        // exception. A wrong file picked in an import dialog is an operator mistake, never a reason
+        // to close the workbench.
+        catch (Exception ex) when (App.CanOfferRecovery(ex) || ex is System.Text.Json.JsonException ||
             ((ex.GetType() == typeof(InvalidOperationException) || ex.GetType() == typeof(OverflowException)
                || ex.GetType() == typeof(System.Text.Json.JsonException) || ex.GetType() == typeof(System.IO.InvalidDataException)
                || ex.GetType() == typeof(KeyNotFoundException))

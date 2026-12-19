@@ -36,3 +36,10 @@ embedded in the native project. Share the exports alongside the project.
 
 Use an explicit release tag only after branch regression and retained Windows GUI
 smoke evidence. Keep the baseline and exported evidence with the test project.
+
+## Build 58 review fixes (#170–#173)
+
+- **Reset restarts the maneuver (#170).** A platform reset returns the lead vehicle to the downloaded scenario. An online write to `Environment/LeadSpeed` holds only until the next reset or scenario download.
+- **Damaged or foreign files (#171).** Open project, import sequences, import scenario, import topology, load data set and replay capture report a file that is not JSON, is truncated or has a wrongly typed field in the Message Viewer. The open project and the platform are unchanged.
+- **DBC import (#172).** Multi-line `CM_` comments are skipped up to their closing quote. Timing attributes written as decimals (`10.0`, `1E+01`) import; fractional values round to 1 ms with a warning. Overlapping signals in a plain message import with a warning naming both signals.
+- **Online run loop (#173).** After a stall the platform runs one bounded catch-up burst (25 steps) and drops the remaining backlog with a Message Viewer line. It no longer replays the backlog at several times real time. This is still not hard real time.

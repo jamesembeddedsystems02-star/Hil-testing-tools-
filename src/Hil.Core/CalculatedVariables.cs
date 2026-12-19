@@ -165,9 +165,13 @@ public static class CalculatedExpression
         throw new ArgumentException("Unsupported expression.");
     }
 
+    /// <summary>Deepest accepted expression tree. Far above any hand-written formula, and low enough that
+    /// compiling and reading it cannot exhaust the 1 MB stack of the Windows UI thread.</summary>
+    public const int MaxNesting = 100;
+
     sealed class Parser(string text)
     {
-        int pos;
+        int pos, nesting;
 
         public Node ParseAll()
         {
@@ -175,7 +179,31 @@ public static class CalculatedExpression
             var node = Or();
             Skip();
             if (pos < text.Length) throw Error($"unexpected '{text[pos]}'");
+            // Compilation and every read recurse once per tree level. A left-associative chain
+            // (1+1+1...) is deep without nesting the parser, so measure the tree itself.
+            if (TreeDepth(node) > MaxNesting) throw TooDeep();
             return node;
+        }
+
+        ArgumentException TooDeep() => Error($"expression is nested more than {MaxNesting} levels deep");
+
+        static int TreeDepth(Node root)
+        {
+            int deepest = 0;
+            var pending = new Stack<(Node Node, int Depth)>();
+            pending.Push((root, 1));
+            while (pending.Count > 0)
+            {
+                var (node, depth) = pending.Pop();
+                deepest = Math.Max(deepest, depth);
+                switch (node)
+                {
+                    case Unary u: pending.Push((u.Operand, depth + 1)); break;
+                    case Binary b: pending.Push((b.Left, depth + 1)); pending.Push((b.Right, depth + 1)); break;
+                    case Call c: foreach (var argument in c.Args) pending.Push((argument, depth + 1)); break;
+                }
+            }
+            return deepest;
         }
 
         ArgumentException Error(string message) => new($"Expression error at position {pos + 1}: {message}.");
@@ -224,6 +252,14 @@ public static class CalculatedExpression
 
         // Unary operators bind looser than '^' (as in Python): -2 ^ 2 = -4, 2 ^ -1 = 0.5.
         Node UnaryOp()
+        {
+            // Every nested operand, parenthesis, argument and exponent passes through here.
+            if (++nesting > MaxNesting) throw TooDeep();
+            try { return UnaryOpCore(); }
+            finally { nesting--; }
+        }
+
+        Node UnaryOpCore()
         {
             Skip();
             if (pos < text.Length && text[pos] == '!' && !(pos + 1 < text.Length && text[pos + 1] == '='))

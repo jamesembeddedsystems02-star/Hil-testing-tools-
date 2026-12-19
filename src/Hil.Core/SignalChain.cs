@@ -73,7 +73,9 @@ public sealed class SignalChainProject
     sealed record VirtualTopology(string Format, int Version, List<string> Boards);
     public void ImportVirtualTopology(string json)
     {
-        var topology = JsonSerializer.Deserialize<VirtualTopology>(json, Json);
+        VirtualTopology? topology;
+        try { topology = JsonImport.Deserialize<VirtualTopology>(json, Json, "Topology file"); }
+        catch (InvalidDataException) { throw new InvalidDataException("Not a supported Global Scalar virtual topology; dSPACE .htfx is not supported."); }
         if (topology is null || topology.Format != "GlobalScalar.VirtualTopology" || topology.Version != 1 ||
             topology.Boards is null || topology.Boards.Any(b => !BoardTypes.Contains(b)) ||
             topology.Boards.Distinct(StringComparer.Ordinal).Count() != topology.Boards.Count)
@@ -296,7 +298,7 @@ public sealed class SignalChainProject
 
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
     public string ToJson() => JsonSerializer.Serialize(this, Json);
-    public static SignalChainProject FromJson(string json) => JsonSerializer.Deserialize<SignalChainProject>(json, Json) ?? throw new InvalidDataException("Empty configuration.");
+    public static SignalChainProject FromJson(string json) => JsonImport.Deserialize<SignalChainProject>(json, Json, "Configuration") ?? throw new InvalidDataException("Empty configuration.");
 
     /// <summary>Text description of the built application (written next to the project on build).</summary>
     public string ExportWiringList(VariableRegistry variables)

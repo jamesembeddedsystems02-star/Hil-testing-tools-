@@ -99,6 +99,42 @@ public static partial class VirtualTestSuite
                 $"decimal/relative={dec}; capped at {limited.Frames.Length} with notice={capped}; malformed rejected={rejected}/{malformed.Length}");
         });
 
+        test("BUS-ROLE-001", "Frames of the ECU under test are Rx, simulated ECUs are Tx; the role is editable and saved", () =>
+        {
+            var bench = new Bench();
+            bench.Run(1);
+            string Directions(Bench b) => string.Join(" ", b.Bus.Database.Messages.Select(m =>
+                $"{m.Name}:{string.Concat(b.Bus.Trace.Where(f => f.Name == m.Name).Select(f => f.Direction).Distinct())}"));
+            string training = Directions(bench);
+            bool defaults = training == "RDR_Object:Tx ESP_VehicleSpeed:Tx ACC_Status:Rx" && bench.Bus.IsUnderTest("ACC");
+            bool asc = bench.Bus.ExportAsc(DateTime.UtcNow).Split('\n').Any(l => l.Contains(" 280 ") && l.Contains(" Rx ")) &&
+                bench.Bus.ExportAsc(DateTime.UtcNow).Split('\n').Any(l => l.Contains(" 300 ") && l.Contains(" Tx "));
+            // An unchanged project stores no role list, so existing project files and fingerprints are unaffected.
+            bool unchanged = !new HilProject().CaptureLiveState(bench).ToJson().Contains("BusEcusUnderTest");
+
+            bench.Bus.SetEcuRole("ACC", false);
+            bench.Bus.SetEcuRole("RADAR", true);
+            var project = new HilProject().CaptureLiveState(bench);
+            var reopened = new Bench();
+            HilProject.FromJson(project.ToJson()).ApplyTo(reopened);
+            reopened.Run(1);
+            string edited = Directions(reopened);
+            bool saved = edited == "RDR_Object:Rx ESP_VehicleSpeed:Tx ACC_Status:Tx" && project.BusEcusUnderTest is ["RADAR"];
+            reopened.Bus.SetEcuRole("RADAR", false);
+            reopened.Bus.SetEcuRole("ACC", true);
+            bool backToDefault = reopened.Bus.ConfiguredEcusUnderTest() is null;
+
+            // An imported matrix starts with every ECU simulated.
+            var imported = new VirtualCanBus(DbcDatabase.Parse(DbcDatabase.SampleDbc + "\nCM_ \"imported\";\n"), VirtualCanBus.DefaultMappings());
+            bool importedDefault = imported.EcusUnderTest.Count == 0;
+            bool rejected;
+            project.BusEcusUnderTest = ["GATEWAY"];
+            try { HilProject.FromJson(project.ToJson()); rejected = false; }
+            catch (InvalidDataException) { rejected = true; }
+            return (defaults && asc && unchanged && saved && backToDefault && importedDefault && rejected,
+                $"training matrix: {training}; ASC directions={asc}; edited and reopened: {edited}; default not stored={unchanged && backToDefault}; imported matrix all simulated={importedDefault}; unknown node rejected={rejected}");
+        });
+
         test("ASC-REPLAY-001", "An armed ASC log replaces the restbus and drives the mapped model input", () =>
         {
             // RDR_Object (0x300) every 20 ms: RDR_ObjValid (byte 4, bit 0) is 0 for the first six frames, then 1.
@@ -121,7 +157,7 @@ public static partial class VirtualTestSuite
             bool spacing = replayed.Length >= 9 && Math.Abs(replayed[0].Time - 0.1) < 1e-9 && Math.Abs(replayed[1].Time - 0.12) < 1e-9;
             bench.Bus.StopReplay();
             bench.Run(0.1);
-            bool resumed = bench.Bus.ReplaySummary is null && bench.Bus.Trace.Last().Direction == "Tx";
+            bool resumed = bench.Bus.ReplaySummary is null && bench.Bus.Trace.Reverse().Take(8).Any(f => f.Direction == "Tx");
             return (before == 1 && during == 0 && mode == Simulation.ModeRadarLost && after == 1 && spacing && resumed &&
                     summary?.Contains("15 CAN frame(s)") == true,
                 $"radar validity before/during/after replay = {before}/{during}/{after}; mode during='{mode}'; replay spacing kept={spacing}; restbus resumed={resumed}");

@@ -59,7 +59,9 @@ public sealed class BusManagerView : UserControl, ISelfCheck
                     Ui.Command("Import DBC", Glyph.Open, ImportDbc),
                     Ui.Command("Import LIN LDF", Glyph.Open, ImportLdf),
                     Ui.Command("Sample LIN", Glyph.Reset, () => ShowLdf(LdfPreview.Example, "Synthetic lamp example")),
-                    Ui.Command("Sample matrix", Glyph.Reset, () => Load(DbcDatabase.Parse(DbcDatabase.SampleDbc), VirtualCanBus.DefaultMappings())))
+                    Ui.Command("Sample matrix", Glyph.Reset, () => Load(DbcDatabase.Parse(DbcDatabase.SampleDbc), VirtualCanBus.DefaultMappings()))),
+                Ui.Group("ECU role",
+                    Ui.Command("Toggle ECU role", Glyph.Check, ToggleEcuRole))
             }),
             ("Mapping", new[]
             {
@@ -156,7 +158,7 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         var cluster = new TreeViewItem { Header = "Cluster VCAN 1 (CAN, 500 kbit/s)", IsExpanded = true };
         foreach (var node in bus.Database.Nodes.DefaultIfEmpty("(no nodes)"))
         {
-            var ecu = new TreeViewItem { Header = $"ECU {node}{(node == "ACC" ? "  (device under test)" : "  (restbus)")}", IsExpanded = true };
+            var ecu = new TreeViewItem { Header = $"ECU {node}{(bus.IsUnderTest(node) ? "  (device under test, frames Rx)" : "  (restbus, frames Tx)")}", IsExpanded = true, Tag = node };
             foreach (var m in bus.Database.Messages.Where(m => m.Sender == node))
             {
                 var msg = new TreeViewItem { Header = $"0x{m.CanId:X3} {m.Name}  [{m.Dlc} B, {m.ScheduleDescription}]", IsExpanded = false, Tag = m };
@@ -213,6 +215,22 @@ public sealed class BusManagerView : UserControl, ISelfCheck
         }
         bus.ConfigureAliveCounters(configured);
         ShowCounters();
+    }
+
+    /// <summary>Switches the selected ECU between simulated (restbus, Tx) and real ECU under test (Rx).</summary>
+    void ToggleEcuRole()
+    {
+        if (vm is null) return;
+        if (vm.IsRunning) throw new InvalidOperationException("Stop the virtual platform before changing an ECU role.");
+        var bus = vm.Bench.Bus;
+        if (matrix.SelectedItem is not TreeViewItem { Tag: string node } || !bus.Database.Nodes.Contains(node))
+            throw new InvalidOperationException("Select an ECU in the communication matrix first.");
+        bool underTest = !bus.IsUnderTest(node);
+        bus.SetEcuRole(node, underTest);
+        vm.Log(underTest
+            ? $"ECU {node} is now the device under test: its frames are logged as Rx."
+            : $"ECU {node} is now simulated by the restbus: its frames are logged as Tx.");
+        Rebuild();
     }
 
     void RefreshLive()

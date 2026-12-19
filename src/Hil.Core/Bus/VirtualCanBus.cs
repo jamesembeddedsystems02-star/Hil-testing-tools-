@@ -54,6 +54,37 @@ public sealed class VirtualCanBus
     Dictionary<string, AliveCounterConfig>? counters;
     public List<AliveCounterConfig>? ConfiguredAliveCounters() => counters?.Values.ToList();
 
+    // ---- ECU roles: which nodes of the matrix are real ECUs under test, and which are simulated (restbus).
+    // The simulator transmits the frames of simulated ECUs (Tx) and receives those of the ECU under test (Rx).
+    HashSet<string>? ecusUnderTest; // null = default for the loaded matrix
+    static readonly string[] SampleEcusUnderTest = ["ACC"];
+    IReadOnlyCollection<string> DefaultEcusUnderTest => useSampleAliveCounter ? SampleEcusUnderTest : [];
+    /// <summary>Nodes whose frames the simulator receives. The training matrix defaults to ACC; imported matrices to none.</summary>
+    public IReadOnlyCollection<string> EcusUnderTest => ecusUnderTest ?? DefaultEcusUnderTest;
+    public bool IsUnderTest(string node) => EcusUnderTest.Contains(node);
+    /// <summary>Explicit role selection for the project file; null while the matrix default applies.</summary>
+    public List<string>? ConfiguredEcusUnderTest() => ecusUnderTest?.Order(StringComparer.Ordinal).ToList();
+
+    public void ConfigureEcusUnderTest(IEnumerable<string>? nodes)
+    {
+        if (nodes is null) { ecusUnderTest = null; return; }
+        var next = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var node in nodes)
+            if (node is null || !Database.Nodes.Contains(node) || !next.Add(node))
+                throw new InvalidDataException($"ECU under test '{node}' must be a unique node of the communication matrix.");
+        ecusUnderTest = next;
+    }
+
+    public void SetEcuRole(string node, bool underTest)
+    {
+        var next = EcusUnderTest.ToList();
+        next.Remove(node);
+        if (underTest) next.Add(node);
+        ConfigureEcusUnderTest(next);
+        // Back on the matrix default: store nothing, so an unchanged project stays unchanged.
+        if (ecusUnderTest!.SetEquals(DefaultEcusUnderTest)) ecusUnderTest = null;
+    }
+
     /// <summary>Compare configuration only, not runtime trace, overrides or switch states.</summary>
     internal bool ConfigurationEquals(VirtualCanBus other)
     {
@@ -215,6 +246,7 @@ public sealed class VirtualCanBus
         Mappings.Clear();
         Mappings.AddRange(mappings);
         counters = null;
+        ecusUnderTest = null;
         Overrides.Clear();
         DisabledMessages.Clear();
         Reset();
@@ -488,7 +520,7 @@ public sealed class VirtualCanBus
                 if (counterNext is int advanced) aliveCounters[msg.Id] = advanced;
                 if (msg.HasChangeSchedule) lastChangePayload[msg.Id] = data.ToArray();
                 lastTxMs[msg.Id] = entry.Due;
-                Deliver(msg, sentAt, data, selectorValue, activeSignals, "Tx");
+                Deliver(msg, sentAt, data, selectorValue, activeSignals, IsUnderTest(msg.Sender) ? "Rx" : "Tx");
             }
         }
 

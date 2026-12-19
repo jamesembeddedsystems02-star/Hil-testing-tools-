@@ -58,6 +58,9 @@ public sealed class HilProject
     }
     public string DbcText { get; set; } = DbcDatabase.SampleDbc;
     public List<AliveCounterConfig>? BusAliveCounters { get; set; }
+    /// <summary>Nodes of the matrix that are real ECUs under test (their frames are Rx); null = matrix default.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? BusEcusUnderTest { get; set; }
     public List<SignalMapping> BusMappings { get; set; } = VirtualCanBus.DefaultMappings().ToList();
     public bool RestbusEnabled { get; set; } = true;
     /// <summary>Bus Navigator run-time manipulation (experiment state, not bus configuration); null = none.</summary>
@@ -167,7 +170,9 @@ public sealed class HilProject
         p.ValidateReadableContent();
         if (AutomationVariableAliases.Validate(p.AutomationAliases) is { } aliasProblem)
             throw new InvalidDataException(aliasProblem);
-        new VirtualCanBus(DbcDatabase.Parse(p.DbcText), p.BusMappings).ConfigureAliveCounters(p.BusAliveCounters);
+        var bus = new VirtualCanBus(DbcDatabase.Parse(p.DbcText), p.BusMappings);
+        bus.ConfigureAliveCounters(p.BusAliveCounters);
+        bus.ConfigureEcusUnderTest(p.BusEcusUnderTest);
         return p;
     }
 
@@ -246,6 +251,7 @@ public sealed class HilProject
     {
         var snapshot = (HilProject)MemberwiseClone();
         snapshot.BusAliveCounters = bench.Bus.ConfiguredAliveCounters();
+        snapshot.BusEcusUnderTest = bench.Bus.ConfiguredEcusUnderTest();
         snapshot.BusMappings = bench.Bus.ConfiguredMappings();
         snapshot.DbcText = bench.Bus.Database.SourceText;
         snapshot.RestbusEnabled = bench.Bus.Enabled;
@@ -304,6 +310,7 @@ public sealed class HilProject
         }
         var candidateBus = new VirtualCanBus(database, active);
         candidateBus.ConfigureAliveCounters(BusAliveCounters);
+        candidateBus.ConfigureEcusUnderTest(BusEcusUnderTest);
         var problems = candidateBus.ValidateMappings(scratch.Variables).ToArray();
         if (problems.Length > 0) throw new InvalidDataException(string.Join(" ", problems));
         if (BusNavigator?.Validate(database) is { } navigatorProblem) throw new InvalidDataException(navigatorProblem);
@@ -312,6 +319,7 @@ public sealed class HilProject
         bench.UnloadApplication();
         bench.Bus.Load(database, active, pending);
         bench.Bus.ConfigureAliveCounters(BusAliveCounters);
+        bench.Bus.ConfigureEcusUnderTest(BusEcusUnderTest);
         bench.Bus.Enabled = RestbusEnabled;
         BusNavigator?.ApplyTo(bench.Bus);
         bench.Model.Parameters = Calibration;

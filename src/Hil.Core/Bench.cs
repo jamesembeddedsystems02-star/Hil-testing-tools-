@@ -57,7 +57,15 @@ public sealed class Bench
     }
 
     /// <summary>Project changes invalidate the old loaded application.</summary>
-    public void UnloadApplication() { applicationCanInputs = null; applicationCanOutputs = null; simulatedInputs = []; simulatedRadarInput = false; IoRack.Unload(); PowerSupply.Release(Variables); PowerSupply.Configure(new()); PowerSupply.Reset(); }
+    public void UnloadApplication()
+    {
+        applicationCanInputs = null; applicationCanOutputs = null;
+        simulatedInputs = []; simulatedRadarInput = false;
+        IoRack.Unload();
+        PowerSupply.Release(Variables); PowerSupply.Configure(new()); PowerSupply.Reset();
+        // Unloaded applications must not continue executing their old observer tasks.
+        LoadObserverTasks(new VirtualTaskSchedule([]));
+    }
     public void LoadObserverTasks(VirtualTaskSchedule schedule)
     {
         ObserverTasks = schedule ?? throw new ArgumentNullException(nameof(schedule));

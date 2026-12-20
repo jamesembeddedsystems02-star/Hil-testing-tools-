@@ -24,6 +24,7 @@ public sealed class ApplicationConfigurationSnapshot
     {
         if (chain.ApplicationName != current.ApplicationName || chain.Platform != current.Platform ||
             chain.ModelName != current.ModelName || chain.StrictCanOutputRoutes != current.StrictCanOutputRoutes ||
+            chain.PowerSupply != current.PowerSupply ||
             current.InstalledBoards is null || chain.InstalledBoards.Count != current.InstalledBoards.Count ||
             chain.Devices.Count != current.Devices.Count || chain.Functions.Count != current.Functions.Count ||
             chain.Ports.Count != current.Ports.Count || chain.ObserverTasks.Count != current.ObserverTasks.Count)

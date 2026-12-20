@@ -153,6 +153,8 @@ internal static class RegressionBaseline
         "POWER-002",
         "POWER-003",
         "POWER-004",
+        "CFG-POWER-LIFECYCLE-001",
+        "CFG-OBSERVER-UNLOAD-001",
         "PRJ-001",
         "PRJ-003",
         "PRJ-004",

@@ -288,6 +288,62 @@ public static partial class VirtualTestSuite
             bool manual = !legacy.PowerSupply.Enabled && v.Read("Power/Active") == 0 && v.Read("Vehicle/Input/SupplyVoltage") == 8;
             return (loaded && crank && reset && rejected && manual, $"loaded={loaded}; crank={crank}; reset={reset}; rejected={rejected}; legacy/manual={manual}");
         });
+        Test("CFG-POWER-LIFECYCLE-001", "Power default edits invalidate the application; only rebuild changes compiled defaults", () =>
+        {
+            var cfg = SignalChainProject.Default();
+            var b = new Bench();
+            var v = b.Variables;
+            cfg.PowerSupply = new() { Enabled = true, NominalVoltage = 13.5, CrankVoltage = 7 };
+            bool built = b.LoadApplication(cfg).Success;
+            var original = cfg.PowerSupply;
+            var snapshot = new ApplicationConfigurationSnapshot(cfg, b.Bus);
+            var variants = new[] {
+                original with { Enabled = false }, original with { NominalVoltage = 12 },
+                original with { CrankVoltage = 6 }, original with { Ignition = false },
+                original with { GroundConnected = false }
+            };
+            bool allStale = true;
+            foreach (var edited in variants) { cfg.PowerSupply = edited; allStale &= !snapshot.Matches(cfg, b.Bus); }
+            cfg.PowerSupply = original with { };
+            bool equal = snapshot.Matches(cfg, b.Bus);
+            v.Write("Power/Crank", 1); b.Step();
+            bool runtimeCurrent = snapshot.Matches(cfg, b.Bus) && v.Read("Power/KL30") == 7;
+            cfg.PowerSupply = original with { NominalVoltage = 12, CrankVoltage = 6, Ignition = false };
+            b.Reset();
+            bool stillOld = v.Read("Power/KL30") == 13.5 && v.Read("Power/KL15") == 13.5;
+            bool rebuilt = b.LoadApplication(cfg).Success && v.Read("Power/KL30") == 12 && v.Read("Power/KL15") == 0;
+            var replacement = new ApplicationConfigurationSnapshot(cfg, b.Bus);
+            bool current = replacement.Matches(cfg, b.Bus) && !snapshot.Matches(cfg, b.Bus);
+            cfg.PowerSupply = original with { NominalVoltage = 5, CrankVoltage = 7 };
+            bool rejected = !b.LoadApplication(cfg).Success && !replacement.Matches(cfg, b.Bus) && v.Read("Power/KL30") == 12;
+            return (built && allStale && equal && runtimeCurrent && stillOld && rebuilt && current && rejected,
+                $"built={built}; all five edits stale={allStale}; equivalent={equal}; runtime current={runtimeCurrent}; old until rebuild={stillOld}; rebuilt={rebuilt}; current={current}; invalid rejected={rejected}");
+        });
+        Test("CFG-OBSERVER-UNLOAD-001", "Unload discards old observer tasks; a new application or project owns its own schedule", () =>
+        {
+            var b = new Bench();
+            var config = SignalChainProject.Default();
+            config.ObserverTasks = [new("Old", 5, 0, "Plant/EgoSpeed")];
+            bool loaded = b.LoadApplication(config).Success;
+            b.Run(.1);
+            bool executed = b.ObserverTasks.Snapshot().Single().Releases == 20;
+            b.UnloadApplication();
+            b.Run(.1);
+            bool unloaded = !b.HasLoadedApplication && b.ObserverTasks.Snapshot().Count == 0;
+            config.ObserverTasks = [new("New", 10, 0, "Plant/EgoSpeed")];
+            bool rebuilt = b.LoadApplication(config).Success;
+            b.Run(.1);
+            var next = b.ObserverTasks.Snapshot().Single();
+            bool fresh = next.Name == "New" && next.Releases == 10;
+            var project = new HilProject();
+            project.Configuration.ObserverTasks = [new("Preview", 20, 0)];
+            project.ApplyTo(b);
+            b.Run(.1);
+            var preview = b.ObserverTasks.Snapshot().Single();
+            bool previewOnly = !b.HasLoadedApplication && preview.Name == "Preview" && preview.Releases == 5;
+            return (loaded && executed && unloaded && rebuilt && fresh && previewOnly,
+                $"loaded={loaded}; old releases={executed}; unloaded={unloaded}; new only={fresh}; incoming preview={previewOnly}");
+        });
         Test("POWER-003", "Offline Automation drives power commands and verifies actual diagnostic evidence", () =>
         {
             var seq = new TestSequence { Name = "Power cycling", Blocks = {

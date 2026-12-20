@@ -135,6 +135,46 @@ public static partial class VirtualTestSuite
                 $"training matrix: {training}; ASC directions={asc}; edited and reopened: {edited}; default not stored={unchanged && backToDefault}; imported matrix all simulated={importedDefault}; unknown node rejected={rejected}");
         });
 
+        test("BUS-ROLE-002", "ECU roles are retained in offline Automation, configuration snapshots and evidence", () =>
+        {
+            var bench = new Bench();
+            var config = SignalChainProject.Default();
+            var recipe = new TestSequence { Name = "Role evidence", Blocks = [
+                new TestBlock { Kind = BlockKind.Wait, Time = .1 },
+                new TestBlock { Kind = BlockKind.Check, Variable = "Plant/EgoSpeed", Operator = ">=", Value = 0 }
+            ] };
+            var snapshot = new ApplicationConfigurationSnapshot(config, bench.Bus);
+            string Build() => SequenceRunner.ApplicationBuildFingerprint(config, bench.Bus);
+            string Setup() => AutomationRunEvidence.SetupFingerprint(ScenarioLibrary.BuiltIn(),
+                bench.Model.Parameters, bench.Bus, bench.Scenario);
+            string initialBuild = Build(), initialSetup = Setup();
+            var initial = SequenceRunner.Run(recipe, projectBus: bench.Bus);
+            bench.Bus.ConfigureEcusUnderTest(["RADAR"]);
+            bool stale = !snapshot.Matches(config, bench.Bus) && Build() != initialBuild && Setup() != initialSetup &&
+                initial.Evidence is { } previous && !previous.Matches(recipe, Setup());
+            var editedSnapshot = new ApplicationConfigurationSnapshot(config, bench.Bus);
+            string editedBuild = Build(), editedSetup = Setup();
+            var edited = SequenceRunner.Run(recipe, projectBus: bench.Bus);
+            bool copied = initial.Verdict == Verdict.Passed && edited.Verdict == Verdict.Passed &&
+                initial.Evidence?.EcusUnderTest.SequenceEqual(["ACC"]) == true &&
+                edited.Evidence is { } editedEvidence && editedEvidence.EcusUnderTest.SequenceEqual(["RADAR"]) &&
+                editedEvidence.SetupSha256 == editedSetup &&
+                SequenceRunner.HtmlReport(new[] { edited }).Contains("Virtual ECUs under test (Rx): RADAR");
+            bool rejected = false;
+            try { bench.Bus.SetEcuRole("UNKNOWN", false); }
+            catch (InvalidDataException) { rejected = true; }
+            bool stable = editedSnapshot.Matches(config, bench.Bus) && Build() == editedBuild && Setup() == editedSetup;
+            bench.Bus.ConfigureEcusUnderTest([]);
+            var none = SequenceRunner.Run(recipe, projectBus: bench.Bus);
+            bool empty = none.Verdict == Verdict.Passed && none.Evidence?.EcusUnderTest.Count == 0 &&
+                bench.Bus.ConfiguredEcusUnderTest() is { Count: 0 };
+            bench.Bus.ConfigureEcusUnderTest(["ACC"]);
+            bool reset = snapshot.Matches(config, bench.Bus) && Build() == initialBuild &&
+                Setup() == initialSetup && bench.Bus.ConfiguredEcusUnderTest() is null;
+            return (stale && copied && rejected && stable && empty && reset,
+                $"stale={stale}; offline roles={copied}; invalid node={rejected}; unchanged={stable}; explicit empty={empty}; default restored={reset}");
+        });
+
         test("ASC-REPLAY-001", "An armed ASC log replaces the restbus and drives the mapped model input", () =>
         {
             // RDR_Object (0x300) every 20 ms: RDR_ObjValid (byte 4, bit 0) is 0 for the first six frames, then 1.

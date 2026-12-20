@@ -13,6 +13,8 @@ public sealed record AutomationRunEvidence(Guid RunId, DateTime StartedUtc, stri
     public required AutomationBusManipulation BusManipulation { get; init; }
     public IReadOnlyList<KeyValuePair<string, string>> VariableAliases { get; init; } = Array.Empty<KeyValuePair<string, string>>();
 
+    public IReadOnlyList<string> EcusUnderTest { get; init; } = Array.Empty<string>();
+
     static readonly JsonSerializerOptions Json = new()
     {
         NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals
@@ -27,7 +29,7 @@ public sealed record AutomationRunEvidence(Guid RunId, DateTime StartedUtc, stri
         bool includeLiveBusManipulations = false, IReadOnlyDictionary<string, string>? variableAliases = null,
         IReadOnlyList<CalculatedVariableDefinition>? calculatedVariables = null) => Hash(new
     {
-        Schema = 6,
+        Schema = 7,
         CalculatedVariables = calculatedVariables?.ToArray() ?? Array.Empty<CalculatedVariableDefinition>(),
         VariableAliases = AutomationVariableAliases.Snapshot(variableAliases),
         Simulation.StepSeconds,
@@ -38,6 +40,7 @@ public sealed record AutomationRunEvidence(Guid RunId, DateTime StartedUtc, stri
         bus.Enabled,
         Mappings = bus.Mappings.ToArray(),
         AliveCounters = bus.ConfiguredAliveCounters()?.OrderBy(c => c.Signal, StringComparer.Ordinal).ToArray(),
+        EcusUnderTest = bus.EcusUnderTest.Order(StringComparer.Ordinal).ToArray(),
         PendingMappings = bus.PendingMappings.ToArray(),
         IncludeLiveBusManipulations = includeLiveBusManipulations,
         Overrides = includeLiveBusManipulations && bus.Enabled ? bus.Overrides.OrderBy(x => x.Key, StringComparer.Ordinal).ToArray()

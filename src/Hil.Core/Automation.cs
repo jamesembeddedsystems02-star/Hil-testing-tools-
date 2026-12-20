@@ -151,7 +151,8 @@ public static class SequenceRunner
     public static string ApplicationBuildFingerprint(SignalChainProject application, Bus.VirtualCanBus bus) =>
         Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(
             string.Concat(application.ToJson(), "\n", bus.Database.SourceText, "\n",
-                JsonSerializer.Serialize(bus.ConfiguredMappings()), "\n", JsonSerializer.Serialize(bus.ConfiguredAliveCounters())))));
+                JsonSerializer.Serialize(bus.ConfiguredMappings()), "\n", JsonSerializer.Serialize(bus.ConfiguredAliveCounters()),
+                bus.ConfiguredEcusUnderTest() is { } roles ? "\n" + JsonSerializer.Serialize(roles) : ""))));
 
     public static bool Compare(double actual, string op, double expected, double tolerance = 0) => op switch
     {
@@ -207,6 +208,7 @@ public static class SequenceRunner
             // Always use the project's communication setup. Only apply transient operator inputs by opt-in.
             bench.Bus.Load(projectBus.Database, projectBus.Mappings, projectBus.PendingMappings);
             bench.Bus.Enabled = projectBus.Enabled;
+            bench.Bus.ConfigureEcusUnderTest(projectBus.ConfiguredEcusUnderTest());
             if (manipulation.Applied)
             {
                 foreach (var (signal, value) in manipulation.Overrides) bench.Bus.Overrides[signal] = value;
@@ -215,7 +217,8 @@ public static class SequenceRunner
         }
         var evidence = new AutomationRunEvidence(Guid.NewGuid(), DateTime.UtcNow, AutomationRunEvidence.SequenceFingerprint(sequence),
             AutomationRunEvidence.SetupFingerprint(library, bench.Model.Parameters, projectBus ?? bench.Bus, initialScenario ?? bench.Scenario, includeLiveBusManipulations, aliases, live ? bench.CalculatedVariables : calculatedVariables),
-            (initialScenario ?? bench.Scenario).Name) { BusManipulation = manipulation, VariableAliases = aliasSnapshot };
+            (initialScenario ?? bench.Scenario).Name) { BusManipulation = manipulation, VariableAliases = aliasSnapshot,
+                EcusUnderTest = bench.Bus.EcusUnderTest.Order(StringComparer.Ordinal).ToArray() };
         string applicationName = application?.ApplicationName ?? "Standalone offline (no loaded application)";
         string? applicationSha = application is null ? null : ApplicationBuildFingerprint(application, projectBus ?? bench.Bus);
         var results = new List<BlockResult>();
@@ -910,7 +913,9 @@ public static class SequenceRunner
                 b.Append("<p>Run ID: ").Append(e.RunId).Append(" · UTC start: ").Append(e.StartedUtc.ToString("O", CultureInfo.InvariantCulture))
                  .Append(" · Initial scenario: ").Append(E(e.InitialScenario)).Append("<br>Sequence SHA-256: <code>").Append(e.SequenceSha256)
                  .Append("</code><br>Setup SHA-256: <code>").Append(e.SetupSha256)
-                 .Append("</code><br>").Append(E(e.BusManipulation.Describe())).Append("<br>Automation aliases: ")
+                 .Append("</code><br>").Append(E(e.BusManipulation.Describe()))
+                 .Append("<br>Virtual ECUs under test (Rx): ").Append(E(e.EcusUnderTest.Count == 0 ? "none" : string.Join(", ", e.EcusUnderTest)))
+                 .Append("<br>Automation aliases: ")
                  .Append(E(e.VariableAliases.Count == 0 ? "none" :
                      string.Join(", ", e.VariableAliases.Select(x => "$" + x.Key + " → " + x.Value)))).Append("</p>");
             if (o.IncludeStepSummary && r.Steps.Count > 0)

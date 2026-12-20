@@ -72,17 +72,17 @@ public sealed class VirtualCanBus
         foreach (var node in nodes)
             if (node is null || !Database.Nodes.Contains(node) || !next.Add(node))
                 throw new InvalidDataException($"ECU under test '{node}' must be a unique node of the communication matrix.");
-        ecusUnderTest = next;
+        ecusUnderTest = next.SetEquals(DefaultEcusUnderTest) ? null : next;
     }
 
     public void SetEcuRole(string node, bool underTest)
     {
+        if (node is null || !Database.Nodes.Contains(node))
+            throw new InvalidDataException($"ECU '{node}' is not a node of the communication matrix.");
         var next = EcusUnderTest.ToList();
         next.Remove(node);
         if (underTest) next.Add(node);
         ConfigureEcusUnderTest(next);
-        // Back on the matrix default: store nothing, so an unchanged project stays unchanged.
-        if (ecusUnderTest!.SetEquals(DefaultEcusUnderTest)) ecusUnderTest = null;
     }
 
     /// <summary>Compare configuration only, not runtime trace, overrides or switch states.</summary>
@@ -92,6 +92,8 @@ public sealed class VirtualCanBus
         if (Database.SourceText != other.Database.SourceText || Mappings.Count != other.Mappings.Count ||
             pendingMappings.Count != other.pendingMappings.Count || (counters is null) != (other.counters is null))
             return false;
+        if ((ecusUnderTest is null) != (other.ecusUnderTest is null) ||
+            (ecusUnderTest is not null && !ecusUnderTest.SetEquals(other.ecusUnderTest!))) return false;
         for (int i = 0; i < Mappings.Count; i++) if (Mappings[i] != other.Mappings[i]) return false;
         for (int i = 0; i < pendingMappings.Count; i++)
         {

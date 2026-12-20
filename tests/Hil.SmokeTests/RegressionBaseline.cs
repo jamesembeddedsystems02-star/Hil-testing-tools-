@@ -268,6 +268,7 @@ internal static class RegressionBaseline
         "ASC-IMPORT-002",
         "ASC-IMPORT-003",
         "BUS-ROLE-001",
+        "BUS-ROLE-002",
         "ASC-REPLAY-001",
     ];
 }

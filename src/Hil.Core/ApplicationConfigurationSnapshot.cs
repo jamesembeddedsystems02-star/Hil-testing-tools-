@@ -17,6 +17,7 @@ public sealed class ApplicationConfigurationSnapshot
         bus.Load(source.Database, source.Mappings, source.PendingMappings.Select(p =>
             p with { Candidates = p.Candidates.ToArray() }));
         bus.ConfigureAliveCounters(source.ConfiguredAliveCounters());
+        bus.ConfigureEcusUnderTest(source.ConfiguredEcusUnderTest());
     }
 
     public bool Matches(SignalChainProject current, VirtualCanBus currentBus)

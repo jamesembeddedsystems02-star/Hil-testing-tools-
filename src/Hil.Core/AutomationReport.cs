@@ -427,7 +427,8 @@ public static class AutomationReport
                 setup.Append($"\nExecution application: {r.ApplicationName} · build SHA-256: {r.ApplicationBuildSha256 ?? "not applicable (standalone offline)"}");
                 if (r.Evidence is { } e)
                     setup.Append($"\nRun ID: {e.RunId} · UTC start: {e.StartedUtc.ToString("O", CultureInfo.InvariantCulture)} · Initial scenario: {e.InitialScenario}")
-                         .Append($"\nSequence SHA-256: {e.SequenceSha256}\nSetup SHA-256: {e.SetupSha256}\n{e.BusManipulation.Describe()}");
+                         .Append($"\nSequence SHA-256: {e.SequenceSha256}\nSetup SHA-256: {e.SetupSha256}\n{e.BusManipulation.Describe()}")
+                         .Append("\nVirtual ECUs under test (Rx): ").Append(e.EcusUnderTest.Count == 0 ? "none" : string.Join(", ", e.EcusUnderTest));
             }
             flow.Paragraph(setup.ToString(), 8.5);
             if (o.IncludeStepSummary && r.Steps.Count > 0)

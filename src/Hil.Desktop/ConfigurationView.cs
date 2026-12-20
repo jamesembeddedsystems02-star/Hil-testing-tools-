@@ -914,6 +914,21 @@ public sealed class ConfigurationView : UserControl, ISelfCheck
         supplyEnable.IsChecked = false; ApplyPowerCommands(); vm.Bench.Step(); vm.Bench.Reset();
         LoadPowerDefaults();
         yield return "POWER-UI: real power editor commands, crank dip, synthetic DTC qualification and recovery verified.";
+        var savedPower = Chain.PowerSupply;
+        supplyEnable.IsChecked = true; supplyNominal.Text = "12"; supplyCrankVoltage.Text = "6";
+        supplyGround.IsChecked = true; supplyIgnition.IsChecked = false;
+        SavePowerDefaults();
+        vm.Start.Execute(null);
+        if (vm.IsRunning || vm.ApplicationState != "Out of date")
+            throw new InvalidOperationException("POWER-BUILD-UI: edited defaults did not invalidate the loaded application.");
+        if (!vm.BuildAndLoadApplication(Chain).Success || !vm.IsApplicationCurrent ||
+            vm.Bench.Variables.Read("Power/KL30") != 12 || vm.Bench.Variables.Read("Power/KL15") != 0)
+            throw new InvalidOperationException("POWER-BUILD-UI: rebuild did not install the changed defaults.");
+        Chain.PowerSupply = savedPower;
+        if (!vm.BuildAndLoadApplication(Chain).Success || !vm.IsApplicationCurrent)
+            throw new InvalidOperationException("POWER-BUILD-UI: original defaults could not be restored.");
+        LoadPowerDefaults();
+        yield return "POWER-BUILD-UI: saved defaults block stale start, rebuild applies KL30/KL15, original restored.";
         string fmuFixture = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"hil-smoke-{Guid.NewGuid():N}.fmu");
         try
         {

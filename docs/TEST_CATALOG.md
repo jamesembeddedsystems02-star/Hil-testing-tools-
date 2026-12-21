@@ -69,6 +69,10 @@ This illustrative subset helps readers learn what to look for in a CSV. The exam
 
 Groups: SIM/ACC/AEB/FI/CFG-001/MOT — original model tests (unchanged). PAR calibration · COL collision · TRF traffic · SCN scenarios · VAR variable access · REC/MDF recorder, trigger and MF4 · DBC/CAN/RBS/ASC bus · AUT automation sequences and control flow · CFG-002/003 signal chain · PRJ project file.
 
+## Practical ECU test recipes
+
+[Practical HIL labs](PRACTICAL_HIL_LABS.md) documents six executable learner cases. The `PRACTICAL-LAB_*` regressions cover project roundtrip, offline and shared virtual execution, measured capture/report and a deliberately wrong expected value that must fail. Windows GUI smoke exercises repeated creation and execution. These supplement, not replace, the existing ADAS samples and separate safety acceptance.
+
 ## Windows GUI smoke test
 
 ```powershell

@@ -43,6 +43,8 @@ Save everything with *File ▸ Save project* (`.gshil`).
 
 **Calibration:** in Measurement set `Parameters/TimeGap` to 2.5 on the working page and run *Manual follow*: the following distance grows. `TC_CAL_TimeGap` automates this.
 
+**Multi-ECU practical labs:** Automation → Project → Practical ECU labs adds six runnable examples with separate fixtures and measured captures. See the [practical lab guide](PRACTICAL_HIL_LABS.md) for BMS, ECM, ABS, BCM, gateway and voltage diagnostic procedures, expected results and limitations.
+
 ## 6. Automated verification
 - Model and toolchain tests: `dotnet run --project tests/Hil.SmokeTests/Hil.SmokeTests.csproj -c Release -- results.csv` (exit code 0 = all checks passed), or *Automation ▸ Home ▸ Regression suite*.
 - GUI smoke test (Windows): `dotnet run --project tests/Hil.UiSmoke/Hil.UiSmoke.csproj -c Release -- screenshots`.

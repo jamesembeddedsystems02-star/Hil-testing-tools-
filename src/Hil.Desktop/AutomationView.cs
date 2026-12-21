@@ -85,7 +85,8 @@ public sealed class AutomationView : UserControl, ISelfCheck
                     Ui.Command("New from template", Glyph.New, () => NewFromTemplate(0), "Setup / Stimulus / Evaluation / Cleanup test (Cleanup always runs)"),
                     Ui.Command("Evaluation example", Glyph.New, () => NewFromTemplate(1), "Lead vehicle brakes: band, reference, event delay, rise time and settling"),
                     Ui.Command("AEB regression example", Glyph.New, NewAebReferenceRegression, "Create 20/40/50 km/h stationary-target scenarios and 500 ms radar CAN loss; trace-based checks, not a UDS DTC test"),
-                    Ui.Command("Controlled AEB lab", Glyph.New, () => NewControlledAebLab(), "Create three measured trigger-positive virtual exercises; synthetic lead-speed step, not physical braking or safety qualification"))
+                    Ui.Command("Controlled AEB lab", Glyph.New, () => NewControlledAebLab(), "Create three measured trigger-positive virtual exercises; synthetic lead-speed step, not physical braking or safety qualification"),
+                    Ui.Command("Practical ECU labs", Glyph.New, () => NewPracticalEcuLabs(), "Add six independent educational ECU test recipes with scenario fixtures and recorded evidence"))
             }),
             ("Sequence", new[]
             {
@@ -827,6 +828,27 @@ public sealed class AutomationView : UserControl, ISelfCheck
         return created;
     }
 
+    IReadOnlyList<TestSequence> NewPracticalEcuLabs()
+    {
+        if (vm is null) return Array.Empty<TestSequence>();
+        vm.RequireNoLiveAutomation();
+        var created = new List<TestSequence>();
+        var names = new HashSet<string>(vm.Project.Scenarios.Select(s => s.Name), StringComparer.OrdinalIgnoreCase);
+        foreach (var (sequence, scenario) in PracticalEcuLabs.Create())
+        {
+            string root = scenario.Name;
+            for (int i = 2; !names.Add(scenario.Name); i++) scenario.Name = $"{root} ({i})";
+            sequence.Name = Unique(sequence.Name);
+            sequence.Blocks[0].Text = scenario.Name;
+            vm.RegisterScenario(scenario);
+            vm.Project.Sequences.Add(sequence);
+            created.Add(sequence);
+        }
+        FillProject(created[0]); Open(created[0]);
+        vm.Log("Added six practical ECU labs. Use a default built application with optional power source disabled. Execute offline or run on the virtual platform and inspect recorded signal evidence; reset after an interrupted run.");
+        return created;
+    }
+
     void NewFromTemplate(int index)
     {
         var template = TestTemplates.All[index];
@@ -1248,6 +1270,35 @@ public sealed class AutomationView : UserControl, ISelfCheck
                 results.Remove(fixture);
                 vm.Project.Sequences.Remove(fixture);
                 vm.Project.Scenarios.RemoveAll(s => s.Name == fixture.Blocks[0].Text);
+            }
+            Open(vm.Project.Sequences.FirstOrDefault()); FillProject(current);
+        }
+        var practical = NewPracticalEcuLabs().Concat(NewPracticalEcuLabs()).ToArray();
+        try
+        {
+            if (practical.Length != 12 || practical.Select(s => s.Name).Distinct().Count() != 12 ||
+                practical.Select(s => s.Blocks[0].Text).Distinct(StringComparer.OrdinalIgnoreCase).Count() != 12)
+                throw new InvalidOperationException("AUT-PRACTICAL-UI: nonunique recipes or fixtures.");
+            foreach (var recipe in practical.Take(6))
+            {
+                Open(recipe);
+                var run = Execute(recipe);
+                if (run.Verdict != Verdict.Passed || run.TriggeredCaptures.LastOrDefault()?.Data is not { SampleCount: >= 3 })
+                    throw new InvalidOperationException($"AUT-PRACTICAL-UI: {recipe.Name}: {run.Summary}");
+            }
+            var persisted = HilProject.FromJson(vm.Project.CaptureLiveState(vm.Bench).ToJson());
+            if (practical.Any(s => !persisted.Sequences.Any(x => x.Name == s.Name && x.Blocks[0].Text == s.Blocks[0].Text) ||
+                !persisted.Scenarios.Any(x => x.Name == s.Blocks[0].Text)))
+                throw new InvalidOperationException("AUT-PRACTICAL-UI: project roundtrip lost fixtures.");
+            yield return "AUT-PRACTICAL-UI: all six practical ECU recipes passed, measured captures and repeated creation/project roundtrip verified.";
+        }
+        finally
+        {
+            foreach (var recipe in practical)
+            {
+                results.Remove(recipe);
+                vm.Project.Sequences.Remove(recipe);
+                vm.Project.Scenarios.RemoveAll(s => s.Name == recipe.Blocks[0].Text);
             }
             Open(vm.Project.Sequences.FirstOrDefault()); FillProject(current);
         }

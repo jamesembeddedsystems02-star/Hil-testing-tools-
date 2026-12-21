@@ -572,6 +572,37 @@ public static partial class VirtualTestSuite
                 VehicleEcuSimulation.Domains.All(d=>dashboards.Any(i=>i.Variables.Contains("ECU/"+d+"/FaultActive")));
             return (all && dashboards.Select(i=>i.Layout).Distinct().Count()==6, $"ECU instruments={dashboards.Count}; layouts={dashboards.Select(i=>i.Layout).Distinct().Count()}");
         });
+        foreach (var (recipe, scenario) in PracticalEcuLabs.Create())
+        {
+            Test("PRACTICAL-" + recipe.Name, "Learner ECU lab: offline/shared bench, captured evidence, persisted recipe and negative control", () =>
+            {
+                var project = new HilProject { Sequences = [recipe], Scenarios = [scenario], ActiveScenario = scenario.Name };
+                var reopened = HilProject.FromJson(project.ToJson());
+                var b = new Bench();
+                reopened.ApplyTo(b);
+                bool build = b.LoadApplication(reopened.Configuration).Success;
+                var seq = reopened.Sequences.Single();
+                var offline = SequenceRunner.Run(seq, reopened.Scenarios, b.Model.Parameters,
+                    b.Bus, b.Scenario, application: reopened.Configuration);
+                var live = SequenceRunner.RunOnPlatformAsync(seq, b, reopened.Configuration, reopened.Scenarios).GetAwaiter().GetResult();
+                bool Evidence(SequenceResult run)
+                {
+                    var data = run.TriggeredCaptures.LastOrDefault()?.Data;
+                    return run.Verdict == Verdict.Passed && data is not null && data.SampleCount >= 3 &&
+                        data.Channels.Select(c => c.Path).SequenceEqual(seq.TriggeredCapture!.Channels) &&
+                        data.Values.All(v => v.All(double.IsFinite)) &&
+                        data.Values.Any(v => v.Max() > v.Min()) &&
+                        SequenceRunner.HtmlReport([run]).Contains("Triggered capture (separate from default evidence)");
+                }
+                var negative = seq.Clone();
+                var check = negative.Blocks.First(x => x.Kind == BlockKind.Check);
+                check.Operator = "=="; check.Value = 999999; check.Tolerance = 0;
+                var bad = SequenceRunner.Run(negative, reopened.Scenarios, application: reopened.Configuration);
+                bool negativeRejected = bad.Verdict == Verdict.Failed && bad.Blocks.Any(x => x.Verdict == Verdict.Failed);
+                return (build && Evidence(offline) && Evidence(live) && negativeRejected,
+                    $"build={build}; offline={offline.Verdict}; shared={live.Verdict}; capture offline/shared={Evidence(offline)}/{Evidence(live)}; wrong expectation={bad.Verdict}; failed blocks={string.Join("; ", offline.Blocks.Concat(live.Blocks).Where(x => x.Verdict is Verdict.Failed or Verdict.Error).Select(x => x.Evidence))}");
+            });
+        }
         AddVehicleDynamicsTests(Test);
         AddFmuMetadataTests(Test);
         AddToolchainTests(Test);

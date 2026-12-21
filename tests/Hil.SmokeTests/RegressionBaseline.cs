@@ -272,5 +272,11 @@ internal static class RegressionBaseline
         "BUS-ROLE-001",
         "BUS-ROLE-002",
         "ASC-REPLAY-001",
+        "PRACTICAL-LAB_BMS_ChargeInterlock",
+        "PRACTICAL-LAB_ECM_ThrottleFault",
+        "PRACTICAL-LAB_ABS_LowGrip",
+        "PRACTICAL-LAB_BCM_Switches",
+        "PRACTICAL-LAB_Gateway_Recovery",
+        "PRACTICAL-LAB_Supply_Diagnostic",
     ];
 }
